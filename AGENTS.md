@@ -10,7 +10,7 @@ expensive to change, before changing a boundary. `CLAUDE.md` links to this file.
 | --- | --- |
 | `Common/Ghostty`, `iOS/Terminal*` | Ghostty runtime, SSH-to-renderer bridge, terminal lifecycle and geometry |
 | `Common/SSH`, `Common/Config` | SSH transports, saved hosts, Keychain keys/passwords, trust and routing |
-| `iOS/Keyboard` | Input encoding, touch/hardware keyboards, dictation and library consent/spool |
+| `iOS/Keyboard` | Input encoding, touch/hardware keyboards, dictation and library spool |
 | `Common/Notifications` | App-side relay APIs, verified artifact cache and atomic host provisioning |
 | `Common/Access`, `Common/Analytics` | StoreKit entitlement/trial policy and production analytics outbox |
 | `NotificationsShared`, `NotificationServiceExtension` | Notification parsing and delivery traces |
@@ -46,9 +46,13 @@ App source paths above are relative to `AgenTTY/Sources`.
   never compiles the local main-unlock flag in a release. Dev/Exp secrets are
   optional, ignored local input. Preserve official app identities and storage
   namespaces when changing build configuration.
+- Whatever the app or SpeechKit can do automatically (dictation sync,
+  ownership, uploads, storage, retries) happens without a control; keep a
+  control only for a genuine user decision, such as the sync toggle.
 - The trial counts foreground usage with monotonic time. A verified lifetime
   entitlement cannot be downgraded by an entitlement lookup miss.
-- Dictation library sharing defaults off. Account changes never adopt another
+- Dictation library participation follows the Mumla profile's sync setting;
+  there is no AgenTTY opt-in. Account changes never adopt another
   account's captures. Keep unpublished originals durable; insertion success
   and provider-cache cleanup are not permission to delete archival originals.
 - The backend owns hosted admission and persistent service budgets, and meters
