@@ -10,7 +10,7 @@ import Testing
 struct DictationLibraryPublicationTests {
     @Test
     func launchPassRecoversAndPublishesAnInterruptedCapture() async throws {
-        let fixture = try LibraryFixture()
+        let fixture = LibraryFixture()
         defer { fixture.cleanUp() }
         do {
             let killed = fixture.library(try fixture.makeStore())
@@ -34,7 +34,7 @@ struct DictationLibraryPublicationTests {
 
     @Test
     func captureBeforeVerificationStaysPendingUntilTheStoreRetries() async throws {
-        let fixture = try LibraryFixture()
+        let fixture = LibraryFixture()
         defer { fixture.cleanUp() }
         _ = try await fixture.makeStore().refresh()
         await fixture.cloud.setReachable(false)
@@ -85,7 +85,7 @@ struct DictationLibraryPublicationTests {
 
     @Test
     func backgroundExpiryLetsTheRequestedPassFinish() async throws {
-        let fixture = try LibraryFixture()
+        let fixture = LibraryFixture()
         defer { fixture.cleanUp() }
         let store = try fixture.makeStore()
         var outcomes = await store.publicationOutcomes().makeAsyncIterator()
@@ -110,7 +110,7 @@ struct DictationLibraryPublicationTests {
 
     @Test
     func dictationWithoutAudioLeavesNothingBehind() async throws {
-        let fixture = try LibraryFixture()
+        let fixture = LibraryFixture()
         defer { fixture.cleanUp() }
         let store = try fixture.makeStore()
         var outcomes = await store.publicationOutcomes().makeAsyncIterator()
@@ -130,7 +130,7 @@ struct DictationLibraryPublicationTests {
 
     @Test
     func anUnavailableProfileArchivesNothing() async throws {
-        let fixture = try LibraryFixture()
+        let fixture = LibraryFixture()
         defer { fixture.cleanUp() }
         await fixture.cloud.setReachable(false)
         let store = try fixture.makeStore()
@@ -146,7 +146,7 @@ struct DictationLibraryPublicationTests {
 
     @Test
     func theSyncToggleWritesArchivingToTheSharedProfile() async throws {
-        let fixture = try LibraryFixture()
+        let fixture = LibraryFixture()
         defer { fixture.cleanUp() }
         let library = fixture.library(try fixture.makeStore())
         await library.refreshProfile()
