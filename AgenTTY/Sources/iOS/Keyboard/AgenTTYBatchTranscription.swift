@@ -41,7 +41,7 @@ nonisolated enum AgenTTYBatchTranscription {
         case .assemblyAIUniversal35Pro, .assemblyAIUniversal35ProRealtime:
             let configuration = try AssemblyAIProviderConfiguration(
                 access: .router(AgenTTYDictation.router()),
-                pollIntervalSeconds: 1
+                pollInterval: .seconds(1)
             )
             return TranscriptionEngine(provider: AssemblyAITranscriptionProvider(configuration: configuration))
         case .azureMAITranscribe2:

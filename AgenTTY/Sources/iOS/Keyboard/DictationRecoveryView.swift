@@ -34,7 +34,7 @@ struct DictationRecoveryView: View {
                 if let failure = snapshot.publication.failures.first {
                     Section("Recordings Needing Attention") {
                         LabeledContent("Failed", value: String(snapshot.publication.failures.count))
-                        Text(failure.message).foregroundStyle(.red)
+                        Text(failure.error.localizedDescription).foregroundStyle(.red)
                     }
                 }
                 Section("Local Storage") {
@@ -72,7 +72,7 @@ struct DictationRecoveryView: View {
                     }
                 }
                 if !snapshot.canAdopt && !snapshot.captures.isEmpty {
-                    Text("Confirm your iCloud account and enable archiving in AgenTTY and WisprClone to assign recordings.")
+                    Text("Confirm your iCloud account and enable archiving in AgenTTY and Mumla to assign recordings.")
                         .foregroundStyle(.secondary)
                 }
                 if snapshot.otherAccountCount > 0 {

@@ -198,7 +198,7 @@ struct TerminalSettingsSheet: View {
                     TerminalSettingsRow(
                         icon: "icloud",
                         iconTint: .purple,
-                        title: "WisprClone Library",
+                        title: "Mumla Library",
                         subtitle: dictationLibrary.status ?? "Share your dictionary and save recordings in your private iCloud library."
                     ) {
                         Toggle("", isOn: $dictationLibraryEnabled)
@@ -206,7 +206,8 @@ struct TerminalSettingsSheet: View {
                             .tint(.purple)
                     }
                     .onChange(of: dictationLibraryEnabled) { _, enabled in
-                        if enabled { Task { await dictationLibrary.resumePublication() } }
+                        if enabled { Task { await dictationLibrary.activate() } }
+                        else { dictationLibrary.deactivate() }
                     }
 
                     NavigationLink {
@@ -280,7 +281,7 @@ struct TerminalSettingsSheet: View {
             .scrollContentBackground(.hidden)
             .contentMargins(.top, 4, for: .scrollContent)
             .containerBackground(.clear, for: .navigation)
-            .task { if dictationLibraryEnabled { await dictationLibrary.resumePublication() } }
+            .task { if dictationLibraryEnabled { await dictationLibrary.refreshProfile() } }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .overlayPreferenceValue(FontSizeThumbPreferenceKey.self) { data in

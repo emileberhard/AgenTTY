@@ -44376,7 +44376,7 @@ Located in ./vendor/QRCode
 
 ==============================================================================
 SpeechKit
-Source: https://github.com/emileberhard/SpeechKit/tree/b19151541c70788b6ebed9dc808edfce42da8e86
+Source: https://github.com/emileberhard/SpeechKit/tree/bb0fc80a8b2c3d8b1c04177bf26e5edfdef56ca3
 ==============================================================================
 
 MIT License
@@ -58283,7 +58283,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ==============================================================================
-Swift: speechkit @ b19151541c70788b6ebed9dc808edfce42da8e86
+Swift: speechkit @ bb0fc80a8b2c3d8b1c04177bf26e5edfdef56ca3
 Source: https://github.com/emileberhard/SpeechKit.git
 ==============================================================================
 

@@ -1,4 +1,5 @@
-import DictationLibrary
+@testable import DictationLibrary
+import Foundation
 import Testing
 @testable import AgenTTY_iOS
 
@@ -46,6 +47,27 @@ struct DictationLibraryPolicyTests {
         #expect(plan.archiveEnabled)
         #expect(plan.effectiveModel == backend.libraryIdentifier)
         #expect(!plan.cleanupEnabled)
+    }
+
+    @Test
+    func confirmingTheExpectedAccountKeepsAnUnverifiedDictation() {
+        var fence = DictationAccountFence(accountIdentifier: "account-a", confirmed: false)
+        let beforeVerification = fence.admits(nil)
+        let verified = fence.admits(DictationAccountSession(accountIdentifier: "account-a", epoch: UUID()))
+        let signedOut = fence.admits(nil)
+        #expect(beforeVerification)
+        #expect(verified)
+        #expect(!signedOut)
+    }
+
+    @Test
+    func anotherAccountOrASignOutEndsADictation() {
+        var unverified = DictationAccountFence(accountIdentifier: "account-a", confirmed: false)
+        let otherAccount = unverified.admits(DictationAccountSession(accountIdentifier: "account-b", epoch: UUID()))
+        var verified = DictationAccountFence(accountIdentifier: "account-a", confirmed: true)
+        let signedOut = verified.admits(nil)
+        #expect(!otherAccount)
+        #expect(!signedOut)
     }
 
     @Test
