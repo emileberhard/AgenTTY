@@ -97,7 +97,7 @@ sent to that SSH host, just like typed text.
 
 ## Optional private iCloud dictation library
 
-WisprClone Library is off by default. If enabled, AgenTTY uses SpeechKit's
+Mumla Library is off by default. If enabled, AgenTTY uses SpeechKit's
 DictationLibrary to read your shared dictionary/profile and save original
 recordings and independent result records into your private CloudKit database.
 The official build uses the WisprClone container. This includes audio,

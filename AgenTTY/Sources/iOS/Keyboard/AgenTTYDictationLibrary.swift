@@ -154,16 +154,16 @@ final class AgenTTYDictationLibrary {
             fence = DictationAccountFence(accountIdentifier: snapshot.accountIdentifier, confirmed: plan.accountSession != nil)
         } catch DictationLibraryError.notConfigured {
             plan = localPlan
-            profileNotice = "Enable your dictation library in WisprClone first."
+            profileNotice = "Enable your dictation library in Mumla first."
         } catch {
             plan = Self.heldPlan(backend: backend, capabilities: capabilities)
             profileNotice = "The shared profile is unavailable. New recordings will remain held on this device until you confirm their ownership."
         }
         var resolvedBackend = try backend.resolvingLibraryModel(plan.effectiveModel)
         if plan.usesFallbackModel {
-            profileNotice = "WisprClone’s preferred model is unavailable here. Using \(resolvedBackend.libraryDisplayName)."
+            profileNotice = "Mumla’s preferred model is unavailable here. Using \(resolvedBackend.libraryDisplayName)."
         } else if fence != nil {
-            profileNotice = "Using \(resolvedBackend.libraryDisplayName) from WisprClone." + (plan.archiveEnabled ? "" : " Archiving is disabled in WisprClone.")
+            profileNotice = "Using \(resolvedBackend.libraryDisplayName) from Mumla." + (plan.archiveEnabled ? "" : " Archiving is disabled in Mumla.")
         }
         var writer: DictationCaptureWriter?
         var archiveWarning: String?

@@ -198,7 +198,7 @@ struct TerminalSettingsSheet: View {
                     TerminalSettingsRow(
                         icon: "icloud",
                         iconTint: .purple,
-                        title: "WisprClone Library",
+                        title: "Mumla Library",
                         subtitle: dictationLibrary.status ?? "Share your dictionary and save recordings in your private iCloud library."
                     ) {
                         Toggle("", isOn: $dictationLibraryEnabled)
