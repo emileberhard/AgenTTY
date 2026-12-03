@@ -368,7 +368,7 @@ final class TerminalInputRouter {
         deactivateAudioSession()
 
         dictationProcessingTask = Task(priority: .userInitiated) { @MainActor [self] in
-            async let archiveWarning = AgenTTYDictationLibrary.shared.finishOriginal(capture)
+            async let originalSealed: Void = AgenTTYDictationLibrary.shared.finishOriginal(capture)
             var recording: DictationRecording<String>?
             var messages: [String] = []
             defer {
@@ -408,12 +408,11 @@ final class TerminalInputRouter {
                         contextWasUsed: context != nil
                     )
                 }
-                let resultWarning = await AgenTTYDictationLibrary.shared.record(
+                await AgenTTYDictationLibrary.shared.record(
                     capture, text: output.text, kind: output.kind, model: output.model,
                     contextWasUsed: output.contextWasUsed
                 )
                 guard generation == dictationGeneration else { throw DictationLibraryError.accountChanged }
-                messages += [capture.archiveWarning, resultWarning].compactMap { $0 }
                 let text = output.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !text.isEmpty {
                     let fallbackBytes = utf8Bytes(for: text)
@@ -437,7 +436,7 @@ final class TerminalInputRouter {
                     for: error, hasLifetimeAccess: lifetimeAccessController?.hasLifetimeAccess == true, now: Date()
                 ))
             }
-            if let archiveWarning = await archiveWarning { messages.append(archiveWarning) }
+            await originalSealed
             if !messages.isEmpty { dictationAlert = .failed(messages.joined(separator: "\n\n")) }
             if let recording { try? await store.discard(recording) }
         }

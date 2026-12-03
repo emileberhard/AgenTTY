@@ -46,24 +46,14 @@ final class AgenTTYDictationLibrary {
     private static let containerIdentifier = AgenTTYBuildConfiguration.cloudKitContainerIdentifier
 
     static let shared = AgenTTYDictationLibrary(
-        defaults: AgenTTYSharedDefaults.store,
         background: ApplicationBackgroundExecution(),
         openStore: AgenTTYDictationLibrary.openApplicationStore
     )
-    static let consentKey = "wisprCloneLibraryEnabled"
     private(set) var profile: DictationProfile?
     private(set) var isSavingSettings = false
-    private var profileNotice: String?
-    private var publicationNotice: String?
-    var status: String? {
-        let value = [profileNotice, publicationNotice].compactMap { $0 }.joined(separator: "\n")
-        return value.isEmpty ? nil : value
-    }
-    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let background: any DictationBackgroundExecution
     @ObservationIgnored private let openStore: @MainActor () throws -> DictationLibraryStore
     @ObservationIgnored private var store: DictationLibraryStore?
-    @ObservationIgnored private weak var retiredStore: DictationLibraryStore?
     @ObservationIgnored private var opening: Task<DictationLibraryStore, any Error>?
     @ObservationIgnored private var observers: [Task<Void, Never>] = []
     @ObservationIgnored private var profileAccount: DictationAccountSession?
@@ -73,8 +63,7 @@ final class AgenTTYDictationLibrary {
     @ObservationIgnored private var backgroundHeld = false
     @ObservationIgnored private var heldCaptureCount: Int?
 
-    init(defaults: UserDefaults, background: any DictationBackgroundExecution, openStore: @escaping @MainActor () throws -> DictationLibraryStore) {
-        self.defaults = defaults
+    init(background: any DictationBackgroundExecution, openStore: @escaping @MainActor () throws -> DictationLibraryStore) {
         self.background = background
         self.openStore = openStore
     }
@@ -84,7 +73,6 @@ final class AgenTTYDictationLibrary {
         let backend: AgenTTYDictation.Backend
         let writer: DictationCaptureWriter?
         let accountFence: DictationAccountFence?
-        let archiveWarning: String?
         fileprivate let store: DictationLibraryStore?
         fileprivate let sealing = DictationOriginalSealing()
     }
@@ -92,10 +80,8 @@ final class AgenTTYDictationLibrary {
     fileprivate enum Seal {
         case sealed
         case empty
-        case failed(String)
+        case failed
     }
-
-    private var isEnabled: Bool { defaults.bool(forKey: Self.consentKey) }
 
     static func localProfile(backend: AgenTTYDictation.Backend) -> DictationProfile {
         DictationProfile(
@@ -123,83 +109,50 @@ final class AgenTTYDictationLibrary {
         )
     }
 
-    static func heldPlan(backend: AgenTTYDictation.Backend, capabilities: DictationCapabilities) -> DictationPlan {
-        var profile = localProfile(backend: backend)
-        profile.archiveEnabled = true
-        return DictationPlan(unverifiedProfile: profile, context: .terminal, capabilities: capabilities)
-    }
-
     func prepare(backend: AgenTTYDictation.Backend) async throws -> Capture {
         let capabilities = try Self.capabilities(backend: backend)
         let localPlan = DictationPlan(unverifiedProfile: Self.localProfile(backend: backend), context: .terminal, capabilities: capabilities)
-        guard isEnabled else {
-            profileNotice = nil
-            publicationNotice = nil
-            return Capture(plan: localPlan, backend: backend, writer: nil, accountFence: nil, archiveWarning: nil, store: nil)
-        }
         let store: DictationLibraryStore
         do { store = try await libraryStore() }
         catch {
-            let warning = "This recording will not be archived: \(Self.errorMessage(error))"
-            publicationNotice = warning
-            return Capture(plan: localPlan, backend: backend, writer: nil, accountFence: nil, archiveWarning: warning, store: nil)
+            EsmaLog.terminal.error("dictation library unavailable error=\(String(describing: error), privacy: .public)")
+            return Capture(plan: localPlan, backend: backend, writer: nil, accountFence: nil, store: nil)
         }
         _ = try? await store.refresh()
         await syncProfile(store)
-        var plan: DictationPlan
+        let plan: DictationPlan
         var fence: DictationAccountFence?
         do {
             plan = try await store.makePlan(context: .terminal, capabilities: capabilities)
             guard case .ready(let snapshot) = await store.profileState() else { throw DictationLibraryError.accountChanged }
             fence = DictationAccountFence(accountIdentifier: snapshot.accountIdentifier, confirmed: plan.accountSession != nil)
-        } catch DictationLibraryError.notConfigured {
-            plan = localPlan
-            profileNotice = "Enable your dictation library in Mumla first."
         } catch {
-            plan = Self.heldPlan(backend: backend, capabilities: capabilities)
-            profileNotice = "The shared profile is unavailable. New recordings will remain held on this device until you confirm their ownership."
+            return Capture(plan: localPlan, backend: backend, writer: nil, accountFence: nil, store: store)
         }
-        var resolvedBackend = try backend.resolvingLibraryModel(plan.effectiveModel)
-        if plan.usesFallbackModel {
-            profileNotice = "Mumla’s preferred model is unavailable here. Using \(resolvedBackend.libraryDisplayName)."
-        } else if fence != nil {
-            profileNotice = "Using \(resolvedBackend.libraryDisplayName) from Mumla." + (plan.archiveEnabled ? "" : " Archiving is disabled in Mumla.")
-        }
+        let resolvedBackend = try backend.resolvingLibraryModel(plan.effectiveModel)
         var writer: DictationCaptureWriter?
-        var archiveWarning: String?
         if plan.archiveEnabled {
             do { writer = try await store.beginCapture(plan: plan) }
-            catch DictationLibraryError.accountChanged {
-                plan = Self.heldPlan(backend: backend, capabilities: capabilities)
+            catch {
                 fence = nil
-                resolvedBackend = backend
-                do { writer = try await store.beginCapture(plan: plan) }
-                catch { archiveWarning = "This recording will not be archived: \(Self.errorMessage(error))" }
-                profileNotice = "The iCloud account changed. This recording will remain held on this device."
-            } catch {
-                archiveWarning = "This recording will not be archived: \(Self.errorMessage(error))"
+                EsmaLog.terminal.error("dictation library capture not started error=\(String(describing: error), privacy: .public)")
             }
         }
-        if let archiveWarning { publicationNotice = archiveWarning }
-        return Capture(plan: plan, backend: resolvedBackend, writer: writer, accountFence: fence, archiveWarning: archiveWarning, store: store)
+        return Capture(plan: plan, backend: resolvedBackend, writer: writer, accountFence: fence, store: store)
     }
 
     func accountEvents(for capture: Capture) async -> AsyncStream<DictationAccountSession?>? {
         await capture.store?.accountEvents()
     }
 
-    @discardableResult
-    func finishOriginal(_ capture: Capture) async -> String? {
-        guard let writer = capture.writer else { return nil }
-        guard case .failed(let warning) = await seal(capture, writer: writer).value else { return nil }
-        publicationNotice = warning
-        return warning
+    func finishOriginal(_ capture: Capture) async {
+        guard let writer = capture.writer else { return }
+        _ = await seal(capture, writer: writer).value
     }
 
-    @discardableResult
-    func record(_ capture: Capture, text: String, kind: DictationResultKind, model: String, contextWasUsed: Bool) async -> String? {
-        guard let writer = capture.writer, let store = capture.store else { return nil }
-        if case .empty = await seal(capture, writer: writer).value { return nil }
+    func record(_ capture: Capture, text: String, kind: DictationResultKind, model: String, contextWasUsed: Bool) async {
+        guard let writer = capture.writer, let store = capture.store else { return }
+        if case .empty = await seal(capture, writer: writer).value { return }
         beginWork()
         defer { endWork() }
         do {
@@ -209,20 +162,16 @@ final class AgenTTYDictationLibrary {
                 plan: try Self.resultPlan(capture.plan, model: model)
             ))
             requestPublication()
-            return nil
         } catch {
-            let warning = "The original is retained; this result could not be saved: \(Self.errorMessage(error))"
-            publicationNotice = warning
-            return warning
+            EsmaLog.terminal.error("dictation library result not saved error=\(String(describing: error), privacy: .public)")
         }
     }
 
     func activate() async {
-        guard isEnabled else { return }
         let store: DictationLibraryStore
         do { store = try await libraryStore() }
         catch {
-            publicationNotice = "Library sync needs attention: \(Self.errorMessage(error))"
+            EsmaLog.terminal.error("dictation library unavailable error=\(String(describing: error), privacy: .public)")
             return
         }
         _ = try? await store.refresh()
@@ -230,23 +179,8 @@ final class AgenTTYDictationLibrary {
         requestPublication()
     }
 
-    func deactivate() {
-        for task in observers { task.cancel() }
-        for task in publications.values { task.cancel() }
-        observers = []
-        opening?.cancel()
-        opening = nil
-        if let store { retiredStore = store }
-        store = nil
-        profile = nil
-        profileAccount = nil
-        profileNotice = nil
-        publicationNotice = nil
-        heldCaptureCount = nil
-    }
-
     func refreshProfile() async {
-        guard isEnabled, let store = try? await libraryStore() else { return }
+        guard let store = try? await libraryStore() else { return }
         _ = try? await store.refresh()
         await syncProfile(store)
     }
@@ -265,7 +199,8 @@ final class AgenTTYDictationLibrary {
                 requestPublication()
                 return .empty
             } catch {
-                return .failed("The original recording needs recovery: \(Self.errorMessage(error))")
+                EsmaLog.terminal.error("dictation library original needs recovery error=\(String(describing: error), privacy: .public)")
+                return .failed
             }
         }
         capture.sealing.task = sealing
@@ -273,7 +208,7 @@ final class AgenTTYDictationLibrary {
     }
 
     private func requestPublication() {
-        guard isEnabled, let store else { return }
+        guard let store else { return }
         let id = UUID()
         beginWork()
         publications[id] = Task {
@@ -315,7 +250,6 @@ final class AgenTTYDictationLibrary {
             EsmaLog.terminal.error(
                 "dictation library publication failed trigger=\(String(describing: outcome.trigger), privacy: .public) duration_ms=\(milliseconds, privacy: .public) error=\(String(describing: error), privacy: .public) next_attempt_s=\(nextAttempt, privacy: .public)"
             )
-            publicationNotice = "Library sync needs attention: \(Self.errorMessage(error))"
             return
         }
         guard let status = outcome.status else { return }
@@ -331,7 +265,6 @@ final class AgenTTYDictationLibrary {
             )
         }
         heldCaptureCount = status.heldCaptureCount
-        publicationNotice = status.heldCaptureCount > 0 ? "\(status.heldCaptureCount) recording(s) are held on this device until their ownership is resolved." : nil
     }
 
     private func syncProfile(_ store: DictationLibraryStore) async {
@@ -346,7 +279,15 @@ final class AgenTTYDictationLibrary {
     }
 
     func setPreferredModel(_ model: AgenTTYDictation.Model) {
-        guard !isSavingSettings, let account = profileAccount, isEnabled else { return }
+        updateProfile { $0.preferredModel = model.libraryIdentifier }
+    }
+
+    func setArchiveEnabled(_ enabled: Bool) {
+        updateProfile { $0.archiveEnabled = enabled }
+    }
+
+    private func updateProfile(_ update: @escaping @Sendable (inout DictationProfile) -> Void) {
+        guard !isSavingSettings, let account = profileAccount else { return }
         isSavingSettings = true
         settingsTask = Task {
             defer { isSavingSettings = false; settingsTask = nil }
@@ -358,57 +299,15 @@ final class AgenTTYDictationLibrary {
                 }
                 try store.validateAccountSession(account)
                 var value = snapshot.profile
-                value.preferredModel = model.libraryIdentifier
+                update(&value)
                 try await store.saveProfile(value, session: account)
                 try store.validateAccountSession(account)
                 profileAccount = account
                 profile = value
-            } catch { profileNotice = "Shared settings could not be saved: \(Self.errorMessage(error))" }
+            } catch {
+                EsmaLog.terminal.error("dictation profile not saved error=\(String(describing: error), privacy: .public)")
+            }
         }
-    }
-
-    struct RecoverySnapshot {
-        let captures: [DictationHeldCapture]
-        let otherAccountCount: Int
-        let account: DictationAccountSession?
-        let canAdopt: Bool
-        let publication: DictationPublicationStatus
-        let notice: String?
-    }
-
-    func recoverySnapshot() async throws -> RecoverySnapshot {
-        let store = try await libraryStore()
-        var notice: String?
-        do { _ = try await store.refresh() }
-        catch { notice = Self.errorMessage(error) }
-        let account = store.accountSession()
-        let held = try await store.heldCaptures()
-        let publication = try await store.status()
-        var archiveEnabled = false
-        if case .ready(let snapshot) = await store.profileState() { archiveEnabled = snapshot.profile.archiveEnabled }
-        if let account { try store.validateAccountSession(account) }
-        return RecoverySnapshot(
-            captures: held.filter { $0.reason == .unverifiedPlan },
-            otherAccountCount: held.filter { $0.reason == .otherAccount }.count,
-            account: account,
-            canAdopt: account != nil && archiveEnabled && isEnabled,
-            publication: publication, notice: notice
-        )
-    }
-
-    func adoptHeldCapture(id: UUID, account: DictationAccountSession) async throws {
-        let store = try await libraryStore()
-        try store.validateAccountSession(account)
-        guard case .ready(let snapshot) = await store.profileState(), snapshot.profile.archiveEnabled else {
-            throw DictationLibraryError.archiveDisabled
-        }
-        try await store.reconcileHeldCapture(id: id, session: account)
-        requestPublication()
-    }
-
-    func freeUploadedLocalAudio(account: DictationAccountSession, cutoff: Date) async throws -> DictationReleaseReport {
-        let store = try await libraryStore()
-        return try await store.releasePublishedOriginals(finishedBefore: cutoff, session: account)
     }
 
     private static func resultPlan(_ capturePlan: DictationPlan, model: String) throws -> DictationPlan {
@@ -438,18 +337,7 @@ final class AgenTTYDictationLibrary {
         for task in publications.values { task.cancel() }
     }
 
-    private static func errorMessage(_ error: any Error) -> String {
-        if case DictationLibraryError.capacityExceeded = error {
-            return "The 512 MiB library storage limit is full. Pending originals have been retained."
-        }
-        if case DictationLibraryError.accountChanged = error { return "The iCloud account changed." }
-        if case DictationLibraryError.accountUnavailable = error { return "The iCloud account could not be confirmed." }
-        if case DictationLibraryError.noAudio = error { return "No microphone audio was saved." }
-        return error.localizedDescription
-    }
-
     private func libraryStore() async throws -> DictationLibraryStore {
-        guard isEnabled else { throw DictationLibraryError.archiveDisabled }
         let opening = self.opening ?? open()
         self.opening = opening
         do { return try await opening.value }
@@ -461,7 +349,7 @@ final class AgenTTYDictationLibrary {
 
     private func open() -> Task<DictationLibraryStore, any Error> {
         Task {
-            let store = try retiredStore ?? openStore()
+            let store = try openStore()
             let outcomes = await store.publicationOutcomes()
             let accounts = await store.accountEvents()
             try Task.checkCancellation()
@@ -485,12 +373,18 @@ final class AgenTTYDictationLibrary {
     private static func openApplicationStore() throws -> DictationLibraryStore {
         let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appending(path: "DictationLibrary", directoryHint: .isDirectory)
-        guard let source = Bundle.main.bundleIdentifier else { throw DictationLibraryError.invalidConfiguration }
+        guard isSignedWithAppEntitlements, let source = Bundle.main.bundleIdentifier else {
+            throw DictationLibraryError.invalidConfiguration
+        }
         return try DictationLibraryStore(
             directory: directory, source: source,
             capacityBytes: 512 * 1_024 * 1_024,
             containerIdentifier: containerIdentifier
         )
+    }
+
+    private static var isSignedWithAppEntitlements: Bool {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AgenTTYSharedDefaults.appGroupIdentifier) != nil
     }
 }
 
