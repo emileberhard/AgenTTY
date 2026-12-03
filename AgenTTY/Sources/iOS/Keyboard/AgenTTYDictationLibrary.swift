@@ -85,14 +85,14 @@ final class AgenTTYDictationLibrary {
         var sharedProfileAvailable = false
         do {
             let snapshot = try await store.refresh()
-            profileAccount = await store.accountSession()
+            profileAccount = store.accountSession()
             profile = snapshot?.profile
-            account = await store.accountSession()
+            account = store.accountSession()
             if let snapshot {
                 guard account?.accountIdentifier == snapshot.accountIdentifier else { throw DictationLibraryError.accountChanged }
                 shouldArchive = snapshot.profile.archiveEnabled
                 plan = try await store.makePlan(context: .terminal, capabilities: capabilities)
-                if let account { try await store.validateAccountSession(account) }
+                if let account { try store.validateAccountSession(account) }
                 sharedProfileAvailable = true
                 profileNotice = shouldArchive ? nil : "Archiving is disabled in WisprClone."
             } else {
@@ -100,17 +100,17 @@ final class AgenTTYDictationLibrary {
             }
         } catch DictationLibraryError.archiveDisabled {
             plan = localPlan
-            account = await store.accountSession()
+            account = store.accountSession()
             shouldArchive = false
             profileNotice = "Archiving is disabled in WisprClone."
         } catch DictationLibraryError.notConfigured {
             plan = localPlan
-            account = await store.accountSession()
+            account = store.accountSession()
             shouldArchive = false
             profileNotice = "Enable your dictation library in WisprClone first."
         } catch {
             plan = Self.heldPlan(backend: backend, capabilities: capabilities)
-            account = await store.accountSession()
+            account = store.accountSession()
             shouldArchive = true
             profileNotice = "The shared profile is unavailable. New recordings will remain held on this device until you confirm their ownership."
         }
@@ -126,7 +126,7 @@ final class AgenTTYDictationLibrary {
             do { writer = try await store.beginCapture(plan: plan) }
             catch DictationLibraryError.accountChanged {
                 plan = Self.heldPlan(backend: backend, capabilities: capabilities)
-                account = await store.accountSession()
+                account = store.accountSession()
                 resolvedBackend = backend
                 do { writer = try await store.beginCapture(plan: plan) }
                 catch { archiveWarning = "This recording will not be archived: \(Self.errorMessage(error))" }
@@ -200,7 +200,7 @@ final class AgenTTYDictationLibrary {
         do {
             let store = try libraryStore()
             let snapshot = try await store.refresh()
-            profileAccount = await store.accountSession()
+            profileAccount = store.accountSession()
             profile = snapshot?.profile
             let publication = try await store.publishPending()
             publicationNotice = publication.heldCaptureCount > 0 ? "\(publication.heldCaptureCount) recording(s) are held on this device until their ownership is resolved." : nil
@@ -217,15 +217,15 @@ final class AgenTTYDictationLibrary {
             defer { isSavingSettings = false; settingsTask = nil }
             do {
                 let store = try libraryStore()
-                try await store.validateAccountSession(account)
+                try store.validateAccountSession(account)
                 guard let snapshot = try await store.refresh(), snapshot.accountIdentifier == account.accountIdentifier else {
                     throw DictationLibraryError.profileUnavailable
                 }
-                try await store.validateAccountSession(account)
+                try store.validateAccountSession(account)
                 var value = snapshot.profile
                 value.preferredModel = model.libraryIdentifier
                 try await store.saveProfile(value, session: account)
-                try await store.validateAccountSession(account)
+                try store.validateAccountSession(account)
                 profileAccount = account
                 profile = value
             } catch { profileNotice = "Shared settings could not be saved: \(Self.errorMessage(error))" }
@@ -246,14 +246,14 @@ final class AgenTTYDictationLibrary {
         var notice: String?
         do { _ = try await store.refresh() }
         catch { notice = Self.errorMessage(error) }
-        let account = await store.accountSession()
+        let account = store.accountSession()
         _ = try await store.recoverInterruptedCaptures()
         let held = try await store.heldCaptures()
         let publication = try await store.status()
         let profile = await store.profileState()
         var archiveEnabled = false
         if case .ready(let snapshot) = profile { archiveEnabled = snapshot.profile.archiveEnabled }
-        if let account { try await store.validateAccountSession(account) }
+        if let account { try store.validateAccountSession(account) }
         return RecoverySnapshot(
             captures: held.filter { $0.reason == .unverifiedPlan },
             otherAccountCount: held.filter { $0.reason == .otherAccount }.count,
@@ -266,7 +266,7 @@ final class AgenTTYDictationLibrary {
     func adoptHeldCapture(id: UUID, account: DictationAccountSession) async throws {
         guard AgenTTYSharedDefaults.store.bool(forKey: Self.consentKey) else { throw DictationLibraryError.archiveDisabled }
         let store = try libraryStore()
-        try await store.validateAccountSession(account)
+        try store.validateAccountSession(account)
         guard case .ready(let snapshot) = await store.profileState(), snapshot.profile.archiveEnabled else {
             throw DictationLibraryError.archiveDisabled
         }
