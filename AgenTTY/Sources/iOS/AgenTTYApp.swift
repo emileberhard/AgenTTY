@@ -455,7 +455,7 @@ struct AgenTTYiOSApp: App {
             }
         }
         .task {
-            await AgenTTYDictationLibrary.shared.resumePublication()
+            await AgenTTYDictationLibrary.shared.activate()
         }
         .onChange(of: scenePhase) { _, newPhase in
             lifetimeAccessController.setSceneActive(newPhase == .active)
@@ -469,10 +469,7 @@ struct AgenTTYiOSApp: App {
                 )
             }
             guard newPhase == .active else { return }
-            Task {
-                await AgenTTYDictationLibrary.shared.resumePublication()
-                await lifetimeAccessController.refreshForForeground()
-            }
+            Task { await lifetimeAccessController.refreshForForeground() }
         }
         .onChange(of: lifetimeAccessController.hasLifetimeAccess) { _, _ in
             Task { await AgenTTYDictationRelayClient.shared.invalidateSession() }

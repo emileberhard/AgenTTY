@@ -159,6 +159,7 @@
                 { "path": "ContractFixtureTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "DictationErrorPresentationTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "DictationLibraryPolicyTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
+                { "path": "DictationLibraryPublicationTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "HardwareKeyMappingTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "HostConnectionMethodTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "RealtimeDictationFallbackTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },

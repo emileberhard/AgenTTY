@@ -456,8 +456,8 @@ final class TerminalInputRouter {
         do {
             let preparedCapture = try await AgenTTYDictationLibrary.shared.prepare(backend: AgenTTYDictation.currentBackend())
             capture = preparedCapture
-            let accountEvents = preparedCapture.writer != nil || preparedCapture.account != nil
-                ? await AgenTTYDictationLibrary.shared.accountEvents() : nil
+            let accountEvents = preparedCapture.accountFence != nil
+                ? await AgenTTYDictationLibrary.shared.accountEvents(for: preparedCapture) : nil
             registerDictationAudioSessionObserversIfNeeded()
             let hapticsEnabled = try await audioSessionBoundary.activateForRecording()
             if !hapticsEnabled { EsmaLog.terminal.error("dictation recording-session haptics are not enabled") }
@@ -492,11 +492,12 @@ final class TerminalInputRouter {
             realtimeDictation = dictation
             realtimeRecordingWriter = providerWriter
             activeDictationCapture = preparedCapture
-            if let accountEvents {
+            if let accountEvents, let accountFence = preparedCapture.accountFence {
                 libraryAccountMonitor = Task { @MainActor [weak self] in
+                    var fence = accountFence
                     for await session in accountEvents {
                         guard !Task.isCancelled else { break }
-                        if preparedCapture.account != session {
+                        if !fence.admits(session) {
                             guard let self else { break }
                             dictationGeneration = UUID()
                             if isDictationProcessing { dictationProcessingTask?.cancel() }
