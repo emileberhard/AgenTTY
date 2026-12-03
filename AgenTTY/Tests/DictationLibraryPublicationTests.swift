@@ -48,14 +48,13 @@ struct DictationLibraryPublicationTests {
         #expect(capture.plan.accountSession == nil)
         #expect(try await store.ownership(ofCapture: writer.id) == .awaitingVerification)
         try appendAudio(to: writer)
-        #expect(await library.finishOriginal(capture) == nil)
-        #expect(await library.record(capture, text: "Synthetic result", kind: .providerOutput, model: capture.backend.libraryIdentifier, contextWasUsed: false) == nil)
+        await library.finishOriginal(capture)
+        await library.record(capture, text: "Synthetic result", kind: .providerOutput, model: capture.backend.libraryIdentifier, contextWasUsed: false)
         await fixture.background.idle()
 
         let waiting = try await store.status()
         #expect(waiting.pendingCaptureCount == 1)
         #expect(waiting.heldCaptureCount == 0)
-        #expect(library.status?.contains("held") != true)
         let failed = try #require(await outcomes.next())
         #expect(failed.trigger == .request)
         #expect(failed.error == .accountUnavailable)
@@ -97,7 +96,7 @@ struct DictationLibraryPublicationTests {
         let capture = try await library.prepare(backend: .relayMAITranscribe2)
         try appendAudio(to: try #require(capture.writer))
         await fixture.cloud.holdNextCreate()
-        #expect(await library.finishOriginal(capture) == nil)
+        await library.finishOriginal(capture)
         await fixture.cloud.waitUntilHeld()
         fixture.background.expire()
         #expect(fixture.background.holds == fixture.background.releases)
@@ -110,27 +109,54 @@ struct DictationLibraryPublicationTests {
     }
 
     @Test
-    func dictationWithoutAudioNeedsNoRecovery() async throws {
+    func dictationWithoutAudioLeavesNothingBehind() async throws {
         let fixture = try LibraryFixture()
         defer { fixture.cleanUp() }
-        await fixture.cloud.setReachable(false)
         let store = try fixture.makeStore()
         var outcomes = await store.publicationOutcomes().makeAsyncIterator()
         let library = fixture.library(store)
 
         let capture = try await library.prepare(backend: .relayMAITranscribe2)
         let writer = try #require(capture.writer)
-        #expect(try await store.ownership(ofCapture: writer.id) == .held)
-        #expect(await library.finishOriginal(capture) == nil)
-        #expect(await library.record(capture, text: "cancelled", kind: .failure, model: capture.backend.libraryIdentifier, contextWasUsed: false) == nil)
+        #expect(try await store.ownership(ofCapture: writer.id) == .current)
+        await library.finishOriginal(capture)
+        await library.record(capture, text: "cancelled", kind: .failure, model: capture.backend.libraryIdentifier, contextWasUsed: false)
         _ = await outcomes.next()
         await fixture.background.idle()
 
         #expect(try await store.ownership(ofCapture: writer.id) == .unknown)
-        let snapshot = try await library.recoverySnapshot()
-        #expect(snapshot.captures.isEmpty)
-        #expect(snapshot.publication.failures.isEmpty)
-        #expect(library.status?.contains("recovery") != true)
+        #expect(try await store.status().failures.isEmpty)
+    }
+
+    @Test
+    func anUnavailableProfileArchivesNothing() async throws {
+        let fixture = try LibraryFixture()
+        defer { fixture.cleanUp() }
+        await fixture.cloud.setReachable(false)
+        let store = try fixture.makeStore()
+        let library = fixture.library(store)
+
+        let capture = try await library.prepare(backend: .relayMAITranscribe2)
+        #expect(capture.writer == nil)
+        #expect(!capture.plan.archiveEnabled)
+        let status = try await store.status()
+        #expect(status.pendingCaptureCount == 0)
+        #expect(status.heldCaptureCount == 0)
+    }
+
+    @Test
+    func theSyncToggleWritesArchivingToTheSharedProfile() async throws {
+        let fixture = try LibraryFixture()
+        defer { fixture.cleanUp() }
+        let library = fixture.library(try fixture.makeStore())
+        await library.refreshProfile()
+        #expect(library.profile?.archiveEnabled == true)
+
+        library.setArchiveEnabled(false)
+        for await saving in Observations({ @MainActor in library.isSavingSettings }) where !saving { break }
+        #expect(await fixture.cloud.savedProfiles.last?.archiveEnabled == false)
+        #expect(library.profile?.archiveEnabled == false)
+        #expect(library.profile?.preferredModel == AgenTTYDictation.Backend.relayMAITranscribe2.libraryIdentifier)
     }
 
     private func appendAudio(to writer: DictationCaptureWriter) throws {
@@ -149,30 +175,20 @@ struct DictationLibraryPublicationTests {
 
 @MainActor
 private struct LibraryFixture {
-    let root: URL
-    let defaultsName: String
-    let defaults: UserDefaults
+    let root = URL.temporaryDirectory.appending(path: "DictationLibraryPublicationTests.\(UUID().uuidString)", directoryHint: .isDirectory)
     let cloud = FixtureCloud()
     let background = FixtureBackground()
-
-    init() throws {
-        defaultsName = "DictationLibraryPublicationTests.\(UUID().uuidString)"
-        root = URL.temporaryDirectory.appending(path: defaultsName, directoryHint: .isDirectory)
-        defaults = try #require(UserDefaults(suiteName: defaultsName))
-        defaults.set(true, forKey: AgenTTYDictationLibrary.consentKey)
-    }
 
     func makeStore(schedule: PublicationSchedule? = nil) throws -> DictationLibraryStore {
         try DictationLibraryStore(directory: root, source: "synthetic", capacityBytes: 16 * 1_024 * 1_024, cloud: cloud, schedule: schedule)
     }
 
     func library(_ store: DictationLibraryStore) -> AgenTTYDictationLibrary {
-        AgenTTYDictationLibrary(defaults: defaults, background: background, openStore: { store })
+        AgenTTYDictationLibrary(background: background, openStore: { store })
     }
 
     func cleanUp() {
         try? FileManager.default.removeItem(at: root)
-        defaults.removePersistentDomain(forName: defaultsName)
     }
 }
 
@@ -238,6 +254,7 @@ private actor FixtureCloud: LibraryCloud {
     private(set) var profileReads = 0
     private(set) var captureRecords = 0
     private(set) var resultRecords = 0
+    private(set) var savedProfiles: [DictationProfile] = []
 
     func setReachable(_ value: Bool) { reachable = value }
     func holdNextCreate() { holdsNextCreate = true }
@@ -263,7 +280,10 @@ private actor FixtureCloud: LibraryCloud {
         return Self.profile
     }
 
-    func saveProfile(_ profile: DictationProfile) throws { try requireNetwork() }
+    func saveProfile(_ profile: DictationProfile) throws {
+        try requireNetwork()
+        savedProfiles.append(profile)
+    }
 
     func create(_ record: CKRecord) async throws {
         try requireNetwork()

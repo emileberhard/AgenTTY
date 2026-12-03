@@ -41,15 +41,6 @@ struct DictationLibraryPolicyTests {
     }
 
     @Test
-    func unavailableProfileCanPreserveAnUnownedCaptureAfterConsent() throws {
-        let backend = AgenTTYDictation.Backend.relayMAITranscribe2
-        let plan = AgenTTYDictationLibrary.heldPlan(backend: backend, capabilities: try AgenTTYDictationLibrary.capabilities(backend: backend))
-        #expect(plan.archiveEnabled)
-        #expect(plan.effectiveModel == backend.libraryIdentifier)
-        #expect(!plan.cleanupEnabled)
-    }
-
-    @Test
     func confirmingTheExpectedAccountKeepsAnUnverifiedDictation() {
         var fence = DictationAccountFence(accountIdentifier: "account-a", confirmed: false)
         let beforeVerification = fence.admits(nil)

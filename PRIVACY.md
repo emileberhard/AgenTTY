@@ -95,27 +95,32 @@ Provider recordings and temporary transcription files can exist locally while
 capturing, retrying or recovering a result. Text inserted into a terminal is
 sent to that SSH host, just like typed text.
 
-## Optional private iCloud dictation library
+## Private iCloud dictation library
 
-Mumla Library is off by default. If enabled, AgenTTY uses SpeechKit's
-DictationLibrary to read your shared dictionary/profile and save original
-recordings and independent result records into your private CloudKit database.
+AgenTTY follows the dictation profile you set up in Mumla for your iCloud
+account; there is no separate AgenTTY opt-in. Without such a profile it saves
+nothing to the library. While the profile's Sync Dictations Between Apps setting
+is on, AgenTTY uses SpeechKit's DictationLibrary to read your shared
+dictionary/profile and save original recordings and independent result records
+into your private CloudKit database. Turning that setting off in AgenTTY,
+Mumla or another app that uses the profile stops it everywhere. Earlier
+versions archived only after you enabled Mumla Library in AgenTTY.
 The official build uses the WisprClone container. This includes audio,
 transcribed text, model/source metadata, timing and capture outcomes. These
 records belong to your iCloud account; they are not published to other users.
 
 AgenTTY keeps a bounded 512 MiB local producer spool. It retains pending
-originals until they upload, retrying automatically when publication fails,
-and keeps held originals until you resolve their ownership. A recording made
-before iCloud confirms your account is kept for the account this device last
-confirmed and uploads only after that same account is confirmed again.
-Changing iCloud accounts never assigns another account's captures to the new
-account. Recording Recovery lets you confirm ownership of recordings made
-without a known account.
+originals until they upload, retrying automatically when publication fails.
+A recording made before iCloud confirms your account is kept for the account
+this device last confirmed and uploads only after that same account is
+confirmed again. Changing iCloud accounts never assigns another account's
+captures to the new account; they stay on the device until their account
+returns. Recordings from earlier versions without a recorded account upload to
+the confirmed account unless the device switched accounts after they were made,
+in which case they stay on the device.
 When the spool is over half full, publication automatically releases the oldest
 uploaded local originals after checking that their iCloud records still exist.
-Unuploaded or held audio is kept. The explicit Free Uploaded Local Audio action
-can also release acknowledged local originals; neither action deletes the iCloud
+Unuploaded or held audio is kept, and releasing never deletes the iCloud
 originals. Successful insertion into the terminal does not by itself delete
 archival audio.
 
@@ -140,14 +145,14 @@ records delivery diagnostics. You can disable alerts in iOS Settings.
 
 ## Your choices and deletion
 
-You can remove saved hosts and keys, turn off enhanced dictation or library
-sharing, revoke notification permission, and use your own builds and services.
+You can remove saved hosts and keys, turn off enhanced dictation or dictation
+sync, revoke notification permission, and use your own builds and services.
 Turning a feature off stops future use of it; it does not erase earlier
 provider, host, iCloud or server records. Contact the official operator for
 server-data access or deletion, and provide enough information to identify
 your installation without posting credentials publicly. For self-hosted
 services, contact that service's operator. Manage private library data through
-the library's controls and your iCloud account.
+Mumla and your iCloud account.
 
 AgenTTY does not sell personal information or use advertising trackers.
 Processing is for requested terminal/relay/AI features, purchase verification,

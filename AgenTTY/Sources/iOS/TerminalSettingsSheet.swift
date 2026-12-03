@@ -16,8 +16,6 @@ struct TerminalSettingsSheet: View {
     private var enhancedDictationEnabled: Bool = true
     @AppStorage(AgenTTYDictation.modelStorageKey, store: AgenTTYSharedDefaults.store)
     private var dictationModelRawValue: String?
-    @AppStorage(AgenTTYDictationLibrary.consentKey, store: AgenTTYSharedDefaults.store)
-    private var dictationLibraryEnabled = false
     @State private var dictationLibrary = AgenTTYDictationLibrary.shared
     @State private var navigation = SheetNavigationCoordinator<SettingsRoute>()
 
@@ -34,7 +32,7 @@ struct TerminalSettingsSheet: View {
     }
 
     private var selectedDictationModel: AgenTTYDictation.Model? {
-        if dictationLibraryEnabled, let profile = dictationLibrary.profile,
+        if let profile = dictationLibrary.profile,
            let model = AgenTTYDictation.Model.allCases.first(where: { $0.libraryIdentifier == profile.preferredModel }) {
             return model
         }
@@ -45,7 +43,7 @@ struct TerminalSettingsSheet: View {
     }
 
     private func selectDictationModel(_ model: AgenTTYDictation.Model) {
-        if dictationLibraryEnabled { dictationLibrary.setPreferredModel(model) }
+        if dictationLibrary.profile != nil { dictationLibrary.setPreferredModel(model) }
         else { dictationModelRawValue = model.rawValue }
     }
 
@@ -195,25 +193,20 @@ struct TerminalSettingsSheet: View {
                             .tint(.purple)
                     }
 
-                    TerminalSettingsRow(
-                        icon: "icloud",
-                        iconTint: .purple,
-                        title: "Mumla Library",
-                        subtitle: dictationLibrary.status ?? "Share your dictionary and save recordings in your private iCloud library."
-                    ) {
-                        Toggle("", isOn: $dictationLibraryEnabled)
+                    if let profile = dictationLibrary.profile {
+                        TerminalSettingsRow(
+                            icon: "icloud",
+                            iconTint: .purple,
+                            title: "Sync Dictations Between Apps"
+                        ) {
+                            Toggle("", isOn: Binding(
+                                get: { profile.archiveEnabled },
+                                set: { dictationLibrary.setArchiveEnabled($0) }
+                            ))
                             .labelsHidden()
                             .tint(.purple)
-                    }
-                    .onChange(of: dictationLibraryEnabled) { _, enabled in
-                        if enabled { Task { await dictationLibrary.activate() } }
-                        else { dictationLibrary.deactivate() }
-                    }
-
-                    NavigationLink {
-                        DictationRecoveryView(library: dictationLibrary)
-                    } label: {
-                        Label("Recording Recovery", systemImage: "waveform.badge.exclamationmark")
+                            .disabled(dictationLibrary.isSavingSettings)
+                        }
                     }
 
                     if modelSelectionAvailableInCurrentFlavor && enhancedDictationEnabled {
@@ -281,7 +274,7 @@ struct TerminalSettingsSheet: View {
             .scrollContentBackground(.hidden)
             .contentMargins(.top, 4, for: .scrollContent)
             .containerBackground(.clear, for: .navigation)
-            .task { if dictationLibraryEnabled { await dictationLibrary.refreshProfile() } }
+            .task { await dictationLibrary.refreshProfile() }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .overlayPreferenceValue(FontSizeThumbPreferenceKey.self) { data in
