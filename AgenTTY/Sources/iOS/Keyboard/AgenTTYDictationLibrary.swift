@@ -373,12 +373,18 @@ final class AgenTTYDictationLibrary {
     private static func openApplicationStore() throws -> DictationLibraryStore {
         let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appending(path: "DictationLibrary", directoryHint: .isDirectory)
-        guard let source = Bundle.main.bundleIdentifier else { throw DictationLibraryError.invalidConfiguration }
+        guard isSignedWithAppEntitlements, let source = Bundle.main.bundleIdentifier else {
+            throw DictationLibraryError.invalidConfiguration
+        }
         return try DictationLibraryStore(
             directory: directory, source: source,
             capacityBytes: 512 * 1_024 * 1_024,
             containerIdentifier: containerIdentifier
         )
+    }
+
+    private static var isSignedWithAppEntitlements: Bool {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AgenTTYSharedDefaults.appGroupIdentifier) != nil
     }
 }
 
