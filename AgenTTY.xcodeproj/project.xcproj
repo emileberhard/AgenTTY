@@ -21,7 +21,7 @@
       "kind": "remote",
       "repository": "https://github.com/apple/swift-nio.git",
       "version": {
-        "version": "2.104.0",
+        "version": "2.105.3",
       },
     }, {
       "kind": "remote",
@@ -39,7 +39,7 @@
       "kind": "remote",
       "repository": "https://github.com/getsentry/sentry-cocoa.git",
       "version": {
-        "version": "9.31.0",
+        "version": "9.36.1",
       },
     }, {
       "kind": "remote",
