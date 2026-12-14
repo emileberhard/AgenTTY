@@ -76,7 +76,7 @@ def load_accessibility(udid, deadline):
         if attempt.returncode == 0:
             return
         error = attempt.stderr
-        time.sleep(1)
+        time.sleep(min(1, max(0, deadline - time.monotonic())))
     raise SystemExit(f"AXe could not load the simulator's Accessibility before the deadline:\n{error}")
 
 
@@ -173,24 +173,35 @@ def capture(udid, bundle, output, screens, appearance, timeout):
     return json.loads(manifest.read_text())
 
 
-def present(udid, appearance):
+def present(udid, appearance, timeout):
     run("xcrun", "simctl", "ui", udid, "appearance", appearance)
-    run("xcrun", "simctl", "status_bar", udid, "override", *STATUS_BAR)
+    run("xcrun", "simctl", "status_bar", udid, "override", *STATUS_BAR, timeout=timeout)
+
+
+def restore(udid, previous):
+    failures = []
+    for command in (["status_bar", udid, "clear"], ["ui", udid, "appearance", previous]):
+        try:
+            run("xcrun", "simctl", *command, timeout=30)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as failure:
+            failures.append(failure)
+    return failures
 
 
 @contextmanager
-def presented(udid, appearance):
+def presented(udid, appearance, timeout):
     previous = run("xcrun", "simctl", "ui", udid, "appearance")
     if previous not in ("light", "dark"):
         raise RuntimeError(f"Could not read simulator appearance: {previous}")
-    present(udid, appearance)
     try:
+        present(udid, appearance, timeout)
         yield
-    finally:
-        try:
-            run("xcrun", "simctl", "status_bar", udid, "clear", timeout=30)
-        finally:
-            run("xcrun", "simctl", "ui", udid, "appearance", previous)
+    except BaseException as error:
+        for failure in restore(udid, previous):
+            error.add_note(f"Restoring the simulator also failed: {failure}")
+        raise
+    if failures := restore(udid, previous):
+        raise failures[0]
 
 
 @contextmanager
@@ -233,7 +244,7 @@ def previews(screens, appearance, device):
     built = time.monotonic()
     with warm_simulator(PREVIEW_DEVICES[device]) as udid:
         run("xcrun", "simctl", "install", udid, APP)
-        with presented(udid, appearance):
+        with presented(udid, appearance, timeout=90):
             ids = capture(udid, bundle, PREVIEWS, screens, appearance=appearance, timeout=90)
     print(json.dumps({
         "sheet": str(PREVIEWS / "sheet.jpg"),
@@ -270,7 +281,7 @@ def app_store():
             done(f"{display} boot")
             run("xcrun", "simctl", "install", udid, APP)
             done(f"{display} install")
-            present(udid, "dark")
+            present(udid, "dark", timeout=300)
             done(f"{display} appearance")
             capture(udid, bundle, ROOT / ".local/screenshot-captures" / display, APP_STORE_SCREENS, appearance="dark", timeout=300)
             done(f"{display} capture")
