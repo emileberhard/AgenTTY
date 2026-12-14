@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 import urllib.request
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -123,7 +123,6 @@ def capture(udid, bundle, output, screens, appearance, timeout):
     accessible = False
     app = None
     try:
-        run("xcrun", "simctl", "status_bar", udid, "override", *STATUS_BAR, timeout=max(0.001, deadline - time.monotonic()))
         with open(console, "w") as log:
             app = subprocess.Popen(launch, stdout=log, stderr=subprocess.STDOUT, env=env)
             while app.poll() is None:
@@ -155,20 +154,18 @@ def capture(udid, bundle, output, screens, appearance, timeout):
     except subprocess.TimeoutExpired:
         expired = True
     finally:
-        try:
-            if expired or app is None or app.poll() != 0 or not (output / "manifest.json").exists():
-                try:
+        if expired or app is None or app.poll() != 0 or not (output / "manifest.json").exists():
+            try:
+                with suppress(subprocess.TimeoutExpired):
                     subprocess.run(["xcrun", "simctl", "terminate", udid, bundle], capture_output=True, timeout=5)
-                finally:
-                    if app is not None and app.poll() is None:
-                        app.terminate()
-                        try:
-                            app.wait(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            app.kill()
-                            app.wait(timeout=5)
-        finally:
-            subprocess.run(["xcrun", "simctl", "status_bar", udid, "clear"], capture_output=True, timeout=5)
+            finally:
+                if app is not None and app.poll() is None:
+                    app.terminate()
+                    try:
+                        app.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        app.kill()
+                        app.wait(timeout=5)
     manifest = output / "manifest.json"
     if expired or app is None or app.returncode != 0 or not manifest.exists():
         reason = f"exceeded the {timeout}-second deadline" if expired else "exited before finishing"
@@ -176,16 +173,24 @@ def capture(udid, bundle, output, screens, appearance, timeout):
     return json.loads(manifest.read_text())
 
 
+def present(udid, appearance):
+    run("xcrun", "simctl", "ui", udid, "appearance", appearance)
+    run("xcrun", "simctl", "status_bar", udid, "override", *STATUS_BAR)
+
+
 @contextmanager
-def simulator_appearance(udid, appearance):
+def presented(udid, appearance):
     previous = run("xcrun", "simctl", "ui", udid, "appearance")
     if previous not in ("light", "dark"):
         raise RuntimeError(f"Could not read simulator appearance: {previous}")
-    run("xcrun", "simctl", "ui", udid, "appearance", appearance)
+    present(udid, appearance)
     try:
         yield
     finally:
-        run("xcrun", "simctl", "ui", udid, "appearance", previous)
+        try:
+            run("xcrun", "simctl", "status_bar", udid, "clear", timeout=30)
+        finally:
+            run("xcrun", "simctl", "ui", udid, "appearance", previous)
 
 
 @contextmanager
@@ -228,7 +233,7 @@ def previews(screens, appearance, device):
     built = time.monotonic()
     with warm_simulator(PREVIEW_DEVICES[device]) as udid:
         run("xcrun", "simctl", "install", udid, APP)
-        with simulator_appearance(udid, appearance):
+        with presented(udid, appearance):
             ids = capture(udid, bundle, PREVIEWS, screens, appearance=appearance, timeout=90)
     print(json.dumps({
         "sheet": str(PREVIEWS / "sheet.jpg"),
@@ -251,14 +256,24 @@ def stop():
 
 def app_store():
     runtime = latest_runtime(list(APP_STORE_DISPLAYS.values()))
+    started = time.monotonic()
+
+    def done(phase):
+        print(f"{phase} done after {time.monotonic() - started:.0f} s", flush=True)
+
     bundle = build()
+    done("build")
     for display, device in APP_STORE_DISPLAYS.items():
         udid = run("xcrun", "simctl", "create", "AgenTTY Screenshots", device, runtime)
         try:
             run("xcrun", "simctl", "bootstatus", udid, "-b")
+            done(f"{display} boot")
             run("xcrun", "simctl", "install", udid, APP)
-            with simulator_appearance(udid, "dark"):
-                capture(udid, bundle, ROOT / ".local/screenshot-captures" / display, APP_STORE_SCREENS, appearance="dark", timeout=300)
+            done(f"{display} install")
+            present(udid, "dark")
+            done(f"{display} appearance")
+            capture(udid, bundle, ROOT / ".local/screenshot-captures" / display, APP_STORE_SCREENS, appearance="dark", timeout=300)
+            done(f"{display} capture")
         finally:
             subprocess.run(["xcrun", "simctl", "shutdown", udid], capture_output=True)
             deletion = subprocess.run(["xcrun", "simctl", "delete", udid], capture_output=True)
@@ -271,6 +286,7 @@ def app_store():
         run("xcrun", "swift", ROOT / "AppStore/compose.swift", ROOT / ".local/screenshot-captures" / display, slides, display)
         for slide in sorted(slides.glob("*.png")):
             print(slide, flush=True)
+    done("compose")
 
 
 def main():
