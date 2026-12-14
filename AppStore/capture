@@ -70,14 +70,14 @@ def axe():
 
 
 def load_accessibility(udid, deadline):
-    for _ in range(3):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise subprocess.TimeoutExpired("describe-ui", 0)
+    error = "no attempt started before the deadline"
+    while (remaining := deadline - time.monotonic()) > 0:
         attempt = subprocess.run([axe(), "describe-ui", "--udid", udid], text=True, capture_output=True, timeout=remaining)
         if attempt.returncode == 0:
             return
-    raise SystemExit(f"AXe could not load the simulator's Accessibility:\n{attempt.stderr}")
+        error = attempt.stderr
+        time.sleep(1)
+    raise SystemExit(f"AXe could not load the simulator's Accessibility before the deadline:\n{error}")
 
 
 def settled_screenshot(udid, shot, deadline):
