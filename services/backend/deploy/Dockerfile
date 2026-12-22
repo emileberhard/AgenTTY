@@ -3,7 +3,7 @@ WORKDIR /src
 COPY . .
 RUN cargo build --manifest-path services/backend/Cargo.toml --release --locked
 
-FROM python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
+FROM python:3.14-slim-trixie@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76
 COPY --from=build /src/services/backend/target/release/agentty-backend /usr/local/bin/agentty-backend
 COPY services/backend/deploy/entrypoint /usr/local/bin/agentty-entrypoint
 USER 65534:65534
