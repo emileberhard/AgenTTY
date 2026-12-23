@@ -11,7 +11,6 @@ import signal
 import subprocess
 import tempfile
 import time
-import urllib.request
 from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
@@ -58,8 +57,7 @@ def latest_runtime(devices):
 def axe():
     if not AXE.exists():
         url = f"https://github.com/cameroncooke/AXe/releases/download/v{AXE_VERSION}/AXe-macOS-v{AXE_VERSION}-universal.tar.gz"
-        with urllib.request.urlopen(url, timeout=120) as response:
-            archive = response.read()
+        archive = subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--max-time", "120", "--retry", "3", url], check=True, stdout=subprocess.PIPE).stdout
         if hashlib.sha256(archive).hexdigest() != AXE_SHA256:
             raise SystemExit(f"AXe {AXE_VERSION} from {url} does not match its pinned SHA-256.")
         AXE.parent.parent.mkdir(parents=True, exist_ok=True)
