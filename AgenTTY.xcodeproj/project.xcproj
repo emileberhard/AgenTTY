@@ -41,12 +41,6 @@
       "version": {
         "version": "9.36.1",
       },
-    }, {
-      "kind": "remote",
-      "repository": "https://github.com/huggingface/AnyLanguageModel.git",
-      "version": {
-        "version": "1.1.0",
-      },
     },
   ],
   "files": [
@@ -247,9 +241,6 @@
       ],
       "package-product-members": [
         {
-          "product-name": "AnyLanguageModel",
-          "build-phase": { "build-phase": "frameworks" },
-        }, {
           "product-name": "Crypto",
           "build-phase": { "build-phase": "frameworks" },
         }, {
@@ -333,9 +324,6 @@
       ],
       "package-product-members": [
         {
-          "product-name": "AnyLanguageModel",
-          "build-phase": { "build-phase": "frameworks" },
-        }, {
           "product-name": "Crypto",
           "build-phase": { "build-phase": "frameworks" },
         }, {
@@ -465,9 +453,6 @@
       ],
       "package-product-members": [
         {
-          "product-name": "AnyLanguageModel",
-          "build-phase": { "build-phase": "frameworks" },
-        }, {
           "product-name": "Crypto",
           "build-phase": { "build-phase": "frameworks" },
         }, {
