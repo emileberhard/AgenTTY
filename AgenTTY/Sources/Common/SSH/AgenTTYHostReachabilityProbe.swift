@@ -78,18 +78,7 @@ nonisolated enum AgenTTYHostReachabilityGuidance {
             return AgenTTYSSHRecoveryDescription(
                 title: "Couldn't Reach Host",
                 message: error.localizedDescription,
-                suggestions: [
-                    AgenTTYSSHRecoverySuggestion(
-                        icon: "wifi",
-                        title: "Check the network path",
-                        subtitle: "Use the same LAN, a public address, or Tailscale on both devices."
-                    ),
-                    AgenTTYSSHRecoverySuggestion(
-                        icon: "point.3.connected.trianglepath.dotted",
-                        title: "Verify SSH is listening",
-                        subtitle: "Confirm that SSH is running on the selected port for this host."
-                    ),
-                ]
+                suggestions: AgenTTYSSHRecoveryGuidance.unreachableSuggestions
             )
         }
     }

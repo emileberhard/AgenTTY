@@ -395,20 +395,6 @@ set -e
         }
     }
 
-    struct TerminalWindowSize {
-        let columns: Int
-        let rows: Int
-        let widthPx: Int
-        let heightPx: Int
-
-        init(columns: Int, rows: Int, widthPx: Int, heightPx: Int) {
-            self.columns = max(columns, 1)
-            self.rows = max(rows, 1)
-            self.widthPx = max(widthPx, 0)
-            self.heightPx = max(heightPx, 0)
-        }
-    }
-
     struct ShellStateSignature: Equatable {
         let windowIds: [Int]
         let activePosition: Int
