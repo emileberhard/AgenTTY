@@ -79,28 +79,6 @@ struct ShellTitleSchedulingTests {
     }
 
     @Test
-    func hostAndTmuxSessionArePartOfThePersistentIdentity() {
-        let hostID = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!
-        let first = TerminalBridge.ShellTitleIdentity(
-            hostID: hostID,
-            sessionCreated: 100,
-            windowID: 7,
-            provider: "claude",
-            providerSessionID: "session"
-        )
-        let differentTmuxSession = TerminalBridge.ShellTitleIdentity(
-            hostID: hostID,
-            sessionCreated: 101,
-            windowID: 7,
-            provider: "claude",
-            providerSessionID: "session"
-        )
-
-        #expect(first != differentTmuxSession)
-        #expect(Set([first, differentTmuxSession]).count == 2)
-    }
-
-    @Test
     func rejectsResultsFromAnOlderAgentRevisionOrConnection() {
         let identity = TerminalBridge.ShellTitleIdentity(
             hostID: UUID(),

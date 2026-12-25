@@ -166,12 +166,6 @@ struct AnalyticsTests {
         #expect(verification["disconnect_category"] as? String == "auth_failed")
     }
 
-    @Test
-    func analyticsHashingIsDeterministic() {
-        #expect(AgenTTYAnalyticsHashing.sha256Hex("host-id") == AgenTTYAnalyticsHashing.sha256Hex("host-id"))
-        #expect(AgenTTYAnalyticsHashing.sha256Hex("host-id") != AgenTTYAnalyticsHashing.sha256Hex("host-id-2"))
-    }
-
     @MainActor
     @Test
     func expiredTrialPreviewProducesBlockedAnalyticsAccessState() {

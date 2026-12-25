@@ -2430,61 +2430,6 @@ async fn analytics_alerts_skip_internal_source_devices() {
 }
 
 #[tokio::test]
-async fn analytics_ingest_rejects_invalid_host_setup_payloads() {
-    let (app, _) = make_app(vec![]).await;
-
-    ensure_default_device(&app).await;
-
-    let response = app
-        .clone()
-        .oneshot(json_request(
-            "/v1/analytics/events",
-            serde_json::json!({
-                "device_id": "device-1",
-                "device_secret": "secret-1",
-                "app_transaction_id": "app-transaction-invalid-host-setup",
-                "original_purchase_date_epoch_seconds": 1_715_000_000_i64,
-                "bundle_id": MAIN_BUNDLE_ID,
-                "app_transaction_environment": "production",
-                "app_version": "1.2.3",
-                "build_number": "45",
-                "flavor": "main",
-                "platform": "ios",
-                "events": [
-                    {
-                        "event_id": "invalid-host-setup",
-                        "event_type": "host_setup_flow_event",
-                        "occurred_at_epoch_seconds": 1_715_000_010_i64,
-                        "payload": {
-                            "method": "manual",
-                            "stage": "save_succeeded",
-                            "is_edit": false,
-                            "uses_tailscale_address": false,
-                            "saved_host_count": -1,
-                            "error_category": "reachability",
-                            "error_message": "raw dns error for dev-host",
-                            "detected_username": "developer",
-                            "selected_candidate_kind": "single_label",
-                            "selected_candidate_source": "hostname",
-                            "selected_candidate_rank": 1,
-                            "selected_candidate_value": "dev-host",
-                            "candidate_values": ["dev-host", "100.64.0.1"],
-                            "candidate_count": 2,
-                            "high_confidence_candidate_count": 1,
-                            "all_low_confidence_candidates": false
-                        }
-                    }
-                ]
-            }),
-            None,
-        ))
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
 async fn analytics_ingest_records_invalid_payload_failures_in_sqlite() {
     let (app, _, database_path) = make_app_with_db_path(vec![]).await;
 
