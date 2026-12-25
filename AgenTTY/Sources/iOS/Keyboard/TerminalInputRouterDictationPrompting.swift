@@ -1,6 +1,6 @@
 import Foundation
 
-private nonisolated struct DictationPromptPayload: Codable, Sendable {
+nonisolated struct DictationPromptPayload: Codable, Sendable {
     let systemInstruction: String
     let terminalContextMessage: String?
 }

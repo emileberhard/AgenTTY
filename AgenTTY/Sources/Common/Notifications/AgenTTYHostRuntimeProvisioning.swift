@@ -284,10 +284,7 @@ private actor AgenTTYHostRuntimeBundleCache {
             hasher.update(data: data)
         }
 
-        let version = hasher.finalize().map {
-            let value = String($0, radix: 16)
-            return value.count < 2 ? "0" + value : value
-        }.joined()
+        let version = hasher.finalize().lowercaseHexString
 
         return AgenTTYLoadedHostRuntimeAssets(
             hostPlatform: hostPlatform,
@@ -1223,10 +1220,7 @@ enum AgenTTYHostRuntimeProvisioner {
     }
 
     private static func sha256Hex(_ data: Data) -> String {
-        SHA256.hash(data: data).map { byte in
-            let value = String(byte, radix: 16)
-            return value.count == 1 ? "0" + value : value
-        }.joined()
+        SHA256.hash(data: data).lowercaseHexString
     }
 
     private static func resolveHostPlatform(

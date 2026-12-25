@@ -1,9 +1,8 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use anyhow::Result;
 
 use crate::config::Settings;
 use crate::models::generate_pairing_host_token;
+use crate::storage::current_epoch_seconds;
 
 const CONNECTOR_CONTROL_TOKEN_TTL_SECONDS: i64 = 5 * 60;
 const CONNECTOR_SESSION_TOKEN_TTL_SECONDS: i64 = 5 * 60;
@@ -91,13 +90,6 @@ impl RelayTokenManager {
             ),
         }
     }
-}
-
-fn current_epoch_seconds() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 fn normalize_public_base_url(public_base_url: &str) -> Result<String> {

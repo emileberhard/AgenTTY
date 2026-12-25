@@ -17,26 +17,11 @@ import _CryptoExtras
 nonisolated final class AgenTTYAESCTRCipher {
     static let counterBlockSize = 16
 
-    private var key: SymmetricKey
-    private var initialCounterBlock: [UInt8]
+    private let key: SymmetricKey
+    private let initialCounterBlock: [UInt8]
     private var blocksConsumed: UInt64
 
     init(key: SymmetricKey, initialCounterBlock: [UInt8]) throws {
-        guard initialCounterBlock.count == Self.counterBlockSize else {
-            throw AgenTTYSSHTransportProtectionError.invalidInitialCounterBlockLength(
-                expected: Self.counterBlockSize,
-                actual: initialCounterBlock.count
-            )
-        }
-
-        self.key = key
-        self.initialCounterBlock = initialCounterBlock
-        blocksConsumed = 0
-    }
-
-    /// A rekey restarts the keystream completely: new key, new initial counter
-    /// block, and no residual block offset carried over from the previous epoch.
-    func reset(key: SymmetricKey, initialCounterBlock: [UInt8]) throws {
         guard initialCounterBlock.count == Self.counterBlockSize else {
             throw AgenTTYSSHTransportProtectionError.invalidInitialCounterBlockLength(
                 expected: Self.counterBlockSize,

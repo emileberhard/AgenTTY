@@ -89,7 +89,7 @@ export async function detectHostMetadata({
 }
 
 export function rankHostCandidates(
-  candidates: readonly (UnrankedHostCandidate | string | null | undefined)[]
+  candidates: readonly UnrankedHostCandidate[]
 ): HostCandidate[] {
   const uniqueCandidates: Array<{
     readonly source: HostCandidateSource | null;
@@ -98,9 +98,7 @@ export function rankHostCandidates(
   const seenValues = new Set<string>();
 
   for (const candidate of candidates) {
-    const normalizedValue = normalizeHostnameCandidate(
-      typeof candidate === "string" ? candidate : candidate?.value
-    );
+    const normalizedValue = normalizeHostnameCandidate(candidate.value);
     if (!normalizedValue) {
       continue;
     }
@@ -113,7 +111,7 @@ export function rankHostCandidates(
     seenValues.add(dedupeKey);
     uniqueCandidates.push({
       value: normalizedValue,
-      source: typeof candidate === "string" ? null : candidate?.source ?? null,
+      source: candidate.source ?? null,
     });
   }
 
@@ -272,10 +270,10 @@ async function detectHostCandidates({
   readonly hostname?: string | undefined;
   readonly platform: SupportedPlatform;
 }): Promise<HostCandidate[]> {
-  const candidates: UnrankedHostCandidate[] = [];
-
-  addCandidate(candidates, hostname, HOST_CANDIDATE_SOURCES.osHostname);
-  addCandidate(candidates, env.HOSTNAME, HOST_CANDIDATE_SOURCES.envHostname);
+  const candidates: UnrankedHostCandidate[] = [
+    { value: hostname ?? "", source: HOST_CANDIDATE_SOURCES.osHostname },
+    { value: env.HOSTNAME ?? "", source: HOST_CANDIDATE_SOURCES.envHostname },
+  ];
 
   for (const hostnameCommand of hostnameCommands(platform)) {
     try {
@@ -283,7 +281,7 @@ async function detectHostCandidates({
         hostnameCommand.command,
         hostnameCommand.args
       );
-      addCandidate(candidates, stdout, hostnameCommand.source);
+      candidates.push({ value: stdout, source: hostnameCommand.source });
     } catch {
       continue;
     }
@@ -293,32 +291,7 @@ async function detectHostCandidates({
 }
 
 function hostnameCommands(platform: SupportedPlatform): readonly HostnameCommand[] {
-  if (platform === SUPPORTED_PLATFORMS.macos) {
-    return [
-      {
-        command: "scutil",
-        args: ["--get", "HostName"],
-        source: HOST_CANDIDATE_SOURCES.scutilHostname,
-      },
-      {
-        command: "scutil",
-        args: ["--get", "LocalHostName"],
-        source: HOST_CANDIDATE_SOURCES.scutilLocalhostname,
-      },
-      {
-        command: "hostname",
-        args: ["-f"],
-        source: HOST_CANDIDATE_SOURCES.hostnameFQDN,
-      },
-      {
-        command: "hostname",
-        args: [],
-        source: HOST_CANDIDATE_SOURCES.hostname,
-      },
-    ];
-  }
-
-  return [
+  const commands: HostnameCommand[] = [
     {
       command: "hostname",
       args: ["-f"],
@@ -330,26 +303,25 @@ function hostnameCommands(platform: SupportedPlatform): readonly HostnameCommand
       source: HOST_CANDIDATE_SOURCES.hostname,
     },
   ];
-}
-
-function addCandidate(
-  candidates: UnrankedHostCandidate[],
-  value: string | undefined,
-  source: HostCandidateSource
-): void {
-  const normalized = normalizeHostnameCandidate(value);
-  if (!normalized) {
-    return;
+  if (platform === SUPPORTED_PLATFORMS.macos) {
+    commands.unshift(
+      {
+        command: "scutil",
+        args: ["--get", "HostName"],
+        source: HOST_CANDIDATE_SOURCES.scutilHostname,
+      },
+      {
+        command: "scutil",
+        args: ["--get", "LocalHostName"],
+        source: HOST_CANDIDATE_SOURCES.scutilLocalhostname,
+      }
+    );
   }
-
-  candidates.push({
-    value: normalized,
-    source,
-  });
+  return commands;
 }
 
-function normalizeHostnameCandidate(value: string | undefined): string | null {
-  const normalized = value?.trim();
+function normalizeHostnameCandidate(value: string): string | null {
+  const normalized = value.trim();
   return normalized || null;
 }
 

@@ -4,6 +4,7 @@
 !rust-toolchain.toml
 !scripts
 !scripts/resolve-build-metadata
+!scripts/rust-build-identity.rs
 !services
 !services/backend
 !services/backend/**

@@ -402,43 +402,10 @@ pub enum AnalyticsHostSetupErrorCategory {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AnalyticsHostCandidateKind {
-    TailscaleShort,
-    TailscaleFqdn,
-    Fqdn,
-    SingleLabel,
-    LocalDomain,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AnalyticsHostCandidateSource {
-    ScutilHostname,
-    ScutilLocalhostname,
-    HostnameFqdn,
-    Hostname,
-    OsHostname,
-    EnvHostname,
-    TailscaleShort,
-    TailscaleMagicdns,
-    LegacyHostnameCandidates,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AnalyticsHostEnvironmentFlag {
-    Container,
-    Wsl,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AnalyticsHostPlatform {
-    Linux,
-    Macos,
-}
+pub type AnalyticsHostCandidateKind = PairingHostCandidateKind;
+pub type AnalyticsHostCandidateSource = PairingHostCandidateSource;
+pub type AnalyticsHostEnvironmentFlag = PairingHostEnvironmentFlag;
+pub type AnalyticsHostPlatform = PairingPlatform;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2123,9 +2090,6 @@ impl AnalyticsIngestRequest {
         if self.bundle_id.as_str() != MAIN_BUNDLE_ID {
             return Err(AnalyticsValidationError::UnsupportedBundle);
         }
-        if self.flavor != AnalyticsFlavor::Main {
-            return Err(AnalyticsValidationError::UnsupportedFlavor);
-        }
         let events = self
             .events
             .into_iter()
@@ -2937,8 +2901,6 @@ pub enum AnalyticsValidationError {
     NonPositiveOriginalPurchaseDate,
     #[error("Analytics ingestion requires the main production bundle.")]
     UnsupportedBundle,
-    #[error("Analytics ingestion requires the main flavor.")]
-    UnsupportedFlavor,
     #[error("Analytics event timestamps must be positive.")]
     NonPositiveEventTimestamp,
     #[error("Unsupported analytics payload_version {0}.")]

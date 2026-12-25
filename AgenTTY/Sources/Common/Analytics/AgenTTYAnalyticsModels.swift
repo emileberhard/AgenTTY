@@ -535,10 +535,7 @@ nonisolated struct AgenTTYAnalyticsResolvedIdentity: Sendable {
 
 nonisolated enum AgenTTYAnalyticsHashing {
     static func sha256Hex(_ value: String) -> String {
-        SHA256.hash(data: Data(value.utf8)).map { byte in
-            let value = String(byte, radix: 16)
-            return value.count == 1 ? "0" + value : value
-        }.joined()
+        SHA256.hash(data: Data(value.utf8)).lowercaseHexString
     }
 }
 

@@ -2,21 +2,12 @@ import Foundation
 import SwiftUI
 
 extension KeyboardState {
-    private static let slideChordFrameComparisonTolerance: CGFloat = 0.5
-
     struct SlideChordTarget {
         let id: String
         let action: KeyAction
         let style: KeyDefinition.KeyStyle
         let label: String
         let frame: CGRect
-    }
-
-    static func isApproximatelyEqual(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
-        abs(lhs.origin.x - rhs.origin.x) <= slideChordFrameComparisonTolerance
-            && abs(lhs.origin.y - rhs.origin.y) <= slideChordFrameComparisonTolerance
-            && abs(lhs.size.width - rhs.size.width) <= slideChordFrameComparisonTolerance
-            && abs(lhs.size.height - rhs.size.height) <= slideChordFrameComparisonTolerance
     }
 
     static func modifierPreviewLabel(_ modifier: ModifierKey) -> String {

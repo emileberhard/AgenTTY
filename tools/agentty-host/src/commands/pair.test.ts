@@ -28,18 +28,7 @@ test("runPairCommand creates, renders, installs, and completes a pairing session
         renderedPayloads.push(payload);
       },
       sleepImpl: async () => {},
-      execFileImpl: async (command, args) => {
-        if (command === "ssh-keyscan") {
-          return { stdout: "[127.0.0.1]:22 ssh-ed25519 AAAAHOSTKEY\n" };
-        }
-        if (command === "hostname" && args[0] === "-f") {
-          return { stdout: "agentty.local\n" };
-        }
-        if (command === "hostname") {
-          return { stdout: "agentty\n" };
-        }
-        throw new Error("unexpected command");
-      },
+      execFileImpl: basicExecFile,
       fetchImpl: async (url, options = {}) => {
         requests.push({
           url: url.toString(),
@@ -79,15 +68,7 @@ test("runPairCommand creates, renders, installs, and completes a pairing session
 
         return okJson({ status: "completed" });
       },
-      fsImpl: {
-        async mkdir() {},
-        async chmod() {},
-        async readFile() {
-          throw errorWithCode("missing", "ENOENT");
-        },
-        async writeFile() {},
-        async appendFile() {},
-      },
+      fsImpl: successfulFs(),
       homeDirectory: "/tmp/agentty-test-home",
     }
   );
@@ -151,59 +132,14 @@ test("runPairCommand records relay metadata when connector provisioning succeeds
       promptImpl: async () => false,
       qrRenderer: async () => {},
       sleepImpl: async () => {},
-      execFileImpl: async (command, args) => {
-        if (command === "ssh-keyscan") {
-          return { stdout: "[127.0.0.1]:22 ssh-ed25519 AAAAHOSTKEY\n" };
-        }
-        if (command === "hostname" && args[0] === "-f") {
-          return { stdout: "agentty.local\n" };
-        }
-        if (command === "hostname") {
-          return { stdout: "agentty\n" };
-        }
-        throw new Error("unexpected command");
-      },
-      fetchImpl: async (url, options = {}) => {
-        requests.push({
-          url: url.toString(),
-          method: options.method ?? "GET",
-          body: parseRequestBody(options.body),
-        });
-
-        if (url.toString().endsWith("/v1/pairing-sessions")) {
-          return okJson({
-            session_id: "session-1",
-            pairing_code: "ABCD-EFGH",
-            qr_payload: "agentty://pair?code=ABCD-EFGH",
-            host_token: "host-token",
-            expires_at_epoch_seconds: 123,
-          });
-        }
-
-        if (url.toString().includes("/host-status")) {
-          return okJson({
-            session_id: "session-1",
-            status: "claimed",
-            public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test",
-            connector_bootstrap: {
-              token: "bootstrap-token",
-              expires_at_epoch_seconds: 321,
-            },
-            expires_at_epoch_seconds: 123,
-          });
-        }
-
-        return okJson({ status: "completed" });
-      },
-      fsImpl: {
-        async mkdir() {},
-        async chmod() {},
-        async readFile() {
-          throw errorWithCode("missing", "ENOENT");
+      execFileImpl: basicExecFile,
+      fetchImpl: basicPairingFetch(requests, {
+        connector_bootstrap: {
+          token: "bootstrap-token",
+          expires_at_epoch_seconds: 321,
         },
-        async writeFile() {},
-        async appendFile() {},
-      },
+      }),
+      fsImpl: successfulFs(),
       homeDirectory: "/tmp/agentty-test-home",
     }
   );
@@ -483,59 +419,14 @@ test("runPairCommand falls back to direct SSH when connector provisioning fails"
       promptImpl: async () => false,
       qrRenderer: async () => {},
       sleepImpl: async () => {},
-      execFileImpl: async (command, args) => {
-        if (command === "ssh-keyscan") {
-          return { stdout: "[127.0.0.1]:22 ssh-ed25519 AAAAHOSTKEY\n" };
-        }
-        if (command === "hostname" && args[0] === "-f") {
-          return { stdout: "agentty.local\n" };
-        }
-        if (command === "hostname") {
-          return { stdout: "agentty\n" };
-        }
-        throw new Error("unexpected command");
-      },
-      fetchImpl: async (url, options = {}) => {
-        requests.push({
-          url: url.toString(),
-          method: options.method ?? "GET",
-          body: parseRequestBody(options.body),
-        });
-
-        if (url.toString().endsWith("/v1/pairing-sessions")) {
-          return okJson({
-            session_id: "session-1",
-            pairing_code: "ABCD-EFGH",
-            qr_payload: "agentty://pair?code=ABCD-EFGH",
-            host_token: "host-token",
-            expires_at_epoch_seconds: 123,
-          });
-        }
-
-        if (url.toString().includes("/host-status")) {
-          return okJson({
-            session_id: "session-1",
-            status: "claimed",
-            public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test",
-            connector_bootstrap: {
-              token: "bootstrap-token",
-              expires_at_epoch_seconds: 321,
-            },
-            expires_at_epoch_seconds: 123,
-          });
-        }
-
-        return okJson({ status: "completed" });
-      },
-      fsImpl: {
-        async mkdir() {},
-        async chmod() {},
-        async readFile() {
-          throw errorWithCode("missing", "ENOENT");
+      execFileImpl: basicExecFile,
+      fetchImpl: basicPairingFetch(requests, {
+        connector_bootstrap: {
+          token: "bootstrap-token",
+          expires_at_epoch_seconds: 321,
         },
-        async writeFile() {},
-        async appendFile() {},
-      },
+      }),
+      fsImpl: successfulFs(),
       homeDirectory: "/tmp/agentty-test-home",
     }
   );
@@ -609,34 +500,7 @@ test("runPairCommand reports install failures upstream", async () => {
         }
         return { stdout: "agentty.local\n" };
       },
-      fetchImpl: async (url, options = {}) => {
-        requests.push({
-          url: url.toString(),
-          method: options.method ?? "GET",
-          body: parseRequestBody(options.body),
-        });
-
-        if (url.toString().endsWith("/v1/pairing-sessions")) {
-          return okJson({
-            session_id: "session-1",
-            pairing_code: "ABCD-EFGH",
-            qr_payload: "agentty://pair?code=ABCD-EFGH",
-            host_token: "host-token",
-            expires_at_epoch_seconds: 123,
-          });
-        }
-
-        if (url.toString().includes("/host-status")) {
-          return okJson({
-            session_id: "session-1",
-            status: "claimed",
-            public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test",
-            expires_at_epoch_seconds: 123,
-          });
-        }
-
-        return okJson({ status: "failed" });
-      },
+      fetchImpl: basicPairingFetch(requests),
       fsImpl: {
         async mkdir() {
           throw new Error("disk full");
@@ -722,51 +586,10 @@ test("runPairCommand prefers the short Tailscale hostname when the user opts in"
             }),
           };
         }
-        if (command === "hostname" && args[0] === "-f") {
-          return { stdout: "agentty.local\n" };
-        }
-        if (command === "hostname") {
-          return { stdout: "agentty\n" };
-        }
-        throw new Error("unexpected command");
+        return basicExecFile(command, args);
       },
-      fetchImpl: async (url, options = {}) => {
-        requests.push({
-          url: url.toString(),
-          method: options.method ?? "GET",
-          body: parseRequestBody(options.body),
-        });
-
-        if (url.toString().endsWith("/v1/pairing-sessions")) {
-          return okJson({
-            session_id: "session-1",
-            pairing_code: "ABCD-EFGH",
-            qr_payload: "agentty://pair?code=ABCD-EFGH",
-            host_token: "host-token",
-            expires_at_epoch_seconds: 123,
-          });
-        }
-
-        if (url.toString().includes("/host-status")) {
-          return okJson({
-            session_id: "session-1",
-            status: "claimed",
-            public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test",
-            expires_at_epoch_seconds: 123,
-          });
-        }
-
-        return okJson({ status: "completed" });
-      },
-      fsImpl: {
-        async mkdir() {},
-        async chmod() {},
-        async readFile() {
-          throw errorWithCode("missing", "ENOENT");
-        },
-        async writeFile() {},
-        async appendFile() {},
-      },
+      fetchImpl: basicPairingFetch(requests),
+      fsImpl: successfulFs(),
       homeDirectory: "/tmp/agentty-test-home",
     }
   );
@@ -846,51 +669,10 @@ test("runPairCommand falls back when Tailscale is installed but no MagicDNS host
         if (command === "tailscale" && args[0] === "status") {
           throw errorWithStdout("daemon unavailable", "");
         }
-        if (command === "hostname" && args[0] === "-f") {
-          return { stdout: "agentty.local\n" };
-        }
-        if (command === "hostname") {
-          return { stdout: "agentty\n" };
-        }
-        throw new Error("unexpected command");
+        return basicExecFile(command, args);
       },
-      fetchImpl: async (url, options = {}) => {
-        requests.push({
-          url: url.toString(),
-          method: options.method ?? "GET",
-          body: parseRequestBody(options.body),
-        });
-
-        if (url.toString().endsWith("/v1/pairing-sessions")) {
-          return okJson({
-            session_id: "session-1",
-            pairing_code: "ABCD-EFGH",
-            qr_payload: "agentty://pair?code=ABCD-EFGH",
-            host_token: "host-token",
-            expires_at_epoch_seconds: 123,
-          });
-        }
-
-        if (url.toString().includes("/host-status")) {
-          return okJson({
-            session_id: "session-1",
-            status: "claimed",
-            public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test",
-            expires_at_epoch_seconds: 123,
-          });
-        }
-
-        return okJson({ status: "completed" });
-      },
-      fsImpl: {
-        async mkdir() {},
-        async chmod() {},
-        async readFile() {
-          throw errorWithCode("missing", "ENOENT");
-        },
-        async writeFile() {},
-        async appendFile() {},
-      },
+      fetchImpl: basicPairingFetch(requests),
+      fsImpl: successfulFs(),
       homeDirectory: "/tmp/agentty-test-home",
     }
   );

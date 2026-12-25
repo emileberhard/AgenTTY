@@ -247,7 +247,7 @@ struct SSHKeyImportDecryptionTests {
         "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCm8d0e2dDCM60G3"
         + "dBjCsQXkPp6Vk8xwlA2nO6fYhcvs2xZnk2ats/6sirf3ghJGq2sl6UNzAIuM24wApZC5yL4="
 
-    private static let ed25519PlaintextKey = [
+    static let ed25519PlaintextKey = [
         "-----BEGIN OPENSSH PRIVATE KEY-----",
         "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",
         "QyNTUxOQAAACBXZLTHhM8UgAM9ymCsM4LSxwbbGPXLKj73QWA4vB4ffQAAAKCZKug1mSro",

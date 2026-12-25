@@ -60,7 +60,7 @@ pub struct AnalyticsEventRecord {
     pub payload_json: String,
     pub access_state: Option<AnalyticsAccessStatePayload>,
     pub saved_host_count: Option<i64>,
-    pub sensitive_context: Option<AnalyticsSensitiveEventContextInput>,
+    pub sensitive_context: Option<crate::models::AnalyticsSensitiveContext>,
 }
 
 #[derive(Debug, Clone)]
@@ -70,15 +70,6 @@ pub struct AnalyticsDeviceContextRecord {
     pub device_family: Option<String>,
     pub locale_identifier: Option<String>,
     pub preferred_languages_json: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct AnalyticsSensitiveEventContextInput {
-    pub raw_detected_username: Option<String>,
-    pub raw_selected_candidate_value: Option<String>,
-    pub raw_candidate_values_json: Option<String>,
-    pub raw_disconnect_reason: Option<String>,
-    pub raw_error_detail: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -204,11 +195,6 @@ pub struct AnalyticsIssueCandidate {
     pub first_seen_at_epoch_seconds: i64,
     pub last_seen_at_epoch_seconds: i64,
     pub occurrence_count: i64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AnalyticsIssueAlertDecision {
-    pub should_send_alert: bool,
 }
 
 #[derive(Clone)]
@@ -1780,10 +1766,10 @@ impl Database {
         issue: AnalyticsIssueCandidate,
         cooldown_seconds: i64,
         now: i64,
-    ) -> Result<AnalyticsIssueAlertDecision> {
+    ) -> Result<bool> {
         self.connection
             .call(
-                move |connection| -> rusqlite::Result<AnalyticsIssueAlertDecision> {
+                move |connection| -> rusqlite::Result<bool> {
                     let existing_row = connection
                         .query_row(
                             r#"
@@ -1861,7 +1847,7 @@ impl Database {
                         ],
                     )?;
 
-                    Ok(AnalyticsIssueAlertDecision { should_send_alert })
+                    Ok(should_send_alert)
                 },
             )
             .await
@@ -2659,7 +2645,7 @@ fn analytics_issue_candidate_from_row(
     })
 }
 
-fn current_epoch_seconds() -> i64 {
+pub(crate) fn current_epoch_seconds() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)

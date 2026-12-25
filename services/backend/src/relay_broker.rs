@@ -1,12 +1,14 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::{CloseFrame, Message, close_code};
 use serde::Serialize;
 use thiserror::Error;
 use tokio::sync::mpsc;
+
+use crate::storage::current_epoch_seconds;
 
 const BUFFER_LIMIT_BYTES: usize = 256 * 1024;
 
@@ -472,13 +474,6 @@ impl RelayBrokerState {
                 || session.expires_at_epoch_seconds > now
         });
     }
-}
-
-fn current_epoch_seconds() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

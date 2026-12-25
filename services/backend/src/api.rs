@@ -43,8 +43,8 @@ use crate::relay_broker::{RelayBrokerError, relay_peer_channel};
 use crate::relay_tokens::RelayTokenKind;
 use crate::storage::{
     AnalyticsDeviceContextRecord, AnalyticsEventRecord, AnalyticsIngestFailureRecord,
-    AnalyticsIssueCandidate, AnalyticsIssueSeverity, AnalyticsSensitiveEventContextInput,
-    CompletePairingSessionResult, HostPairingSessionLookupResult, hash_text,
+    AnalyticsIssueCandidate,
+    CompletePairingSessionResult, HostPairingSessionLookupResult, current_epoch_seconds, hash_text,
 };
 
 // The relay receives dictation audio as base64-encoded JSON, so the request
@@ -546,16 +546,6 @@ fn analytics_event_record(
         .parsed_payload
         .into_storage_payload()
         .map_err(ApiError::from)?;
-    let sensitive_context =
-        stored_payload
-            .sensitive_context
-            .map(|context| AnalyticsSensitiveEventContextInput {
-                raw_detected_username: context.raw_detected_username,
-                raw_selected_candidate_value: context.raw_selected_candidate_value,
-                raw_candidate_values_json: context.raw_candidate_values_json,
-                raw_disconnect_reason: context.raw_disconnect_reason,
-                raw_error_detail: context.raw_error_detail,
-            });
     Ok(AnalyticsEventRecord {
         event_id: event.event_id.into_inner(),
         event_type: event.event_type,
@@ -563,7 +553,7 @@ fn analytics_event_record(
         payload_json: stored_payload.payload_json,
         access_state,
         saved_host_count,
-        sensitive_context,
+        sensitive_context: stored_payload.sensitive_context,
     })
 }
 
@@ -614,19 +604,15 @@ async fn process_analytics_alerts(
 
     let now = current_epoch_seconds();
     for issue in issues {
-        let decision = state
+        let should_send_alert = state
             .database
             .upsert_analytics_issue_candidate(
                 issue.clone(),
                 state.analytics_alerts.cooldown_seconds,
                 now,
             )
-            .await
-            .map_err(ApiError::from)?;
-        if !decision.should_send_alert {
-            continue;
-        }
-        if !matches!(issue.issue_severity, AnalyticsIssueSeverity::Blocked) {
+            .await?;
+        if !should_send_alert {
             continue;
         }
 
@@ -688,13 +674,6 @@ fn analytics_alert_push_request(
         source: None,
         tmux_window_id: None,
     }
-}
-
-fn current_epoch_seconds() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or_default()
 }
 
 async fn create_pairing_session(
@@ -1129,26 +1108,15 @@ async fn app_ssh_relay_session_websocket(
     Path(relay_session_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let permit = state.admission.socket_permit()?;
-    let ws = ws.max_message_size(64 * 1024).max_frame_size(64 * 1024);
-    let Some(token) = state
-        .database
-        .consume_relay_attach_token(bearer_token(&headers)?, RelayTokenKind::AppSession)
-        .await
-        .map_err(ApiError::from)?
-    else {
-        return Err(ApiError::unauthorized("Invalid relay websocket token."));
-    };
-    let Some(token_relay_session_id) = token.relay_session_id else {
-        return Err(ApiError::unauthorized("Invalid relay websocket token."));
-    };
-    if token_relay_session_id != relay_session_id {
-        return Err(ApiError::unauthorized("Invalid relay websocket token."));
-    }
-    Ok(ws.on_upgrade(move |socket| async move {
-        let _permit = permit;
-        handle_app_session_socket(state, socket, token_relay_session_id).await
-    }))
+    relay_session_websocket(
+        ws,
+        state,
+        relay_session_id,
+        headers,
+        RelayTokenKind::AppSession,
+        RelaySessionSocketSide::App,
+    )
+    .await
 }
 
 async fn connector_session_websocket(
@@ -1157,25 +1125,37 @@ async fn connector_session_websocket(
     Path(relay_session_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    relay_session_websocket(
+        ws,
+        state,
+        relay_session_id,
+        headers,
+        RelayTokenKind::ConnectorSession,
+        RelaySessionSocketSide::Connector,
+    )
+    .await
+}
+
+async fn relay_session_websocket(
+    ws: WebSocketUpgrade,
+    state: AppState,
+    relay_session_id: String,
+    headers: HeaderMap,
+    token_kind: RelayTokenKind,
+    side: RelaySessionSocketSide,
+) -> Result<Response, ApiError> {
     let permit = state.admission.socket_permit()?;
     let ws = ws.max_message_size(64 * 1024).max_frame_size(64 * 1024);
-    let Some(token) = state
+    let token = state
         .database
-        .consume_relay_attach_token(bearer_token(&headers)?, RelayTokenKind::ConnectorSession)
-        .await
-        .map_err(ApiError::from)?
-    else {
-        return Err(ApiError::unauthorized("Invalid relay websocket token."));
-    };
-    let Some(token_relay_session_id) = token.relay_session_id else {
-        return Err(ApiError::unauthorized("Invalid relay websocket token."));
-    };
-    if token_relay_session_id != relay_session_id {
+        .consume_relay_attach_token(bearer_token(&headers)?, token_kind)
+        .await?;
+    if token.and_then(|token| token.relay_session_id).as_ref() != Some(&relay_session_id) {
         return Err(ApiError::unauthorized("Invalid relay websocket token."));
     }
     Ok(ws.on_upgrade(move |socket| async move {
         let _permit = permit;
-        handle_connector_session_socket(state, socket, token_relay_session_id).await
+        handle_relay_session_socket(state, socket, relay_session_id, side).await
     }))
 }
 
@@ -2418,24 +2398,6 @@ async fn handle_connector_control_probe_socket(socket: WebSocket) {
             Err(_) => break,
         }
     }
-}
-
-async fn handle_app_session_socket(state: AppState, socket: WebSocket, relay_session_id: String) {
-    handle_relay_session_socket(state, socket, relay_session_id, RelaySessionSocketSide::App).await;
-}
-
-async fn handle_connector_session_socket(
-    state: AppState,
-    socket: WebSocket,
-    relay_session_id: String,
-) {
-    handle_relay_session_socket(
-        state,
-        socket,
-        relay_session_id,
-        RelaySessionSocketSide::Connector,
-    )
-    .await;
 }
 
 async fn handle_relay_session_socket(

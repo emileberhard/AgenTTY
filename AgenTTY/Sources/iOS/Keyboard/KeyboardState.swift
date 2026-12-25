@@ -298,19 +298,13 @@ final class KeyboardState {
         label: String,
         frame: CGRect
     ) {
-        guard frame.origin.x.isFinite,
-              frame.origin.y.isFinite,
-              frame.width.isFinite,
-              frame.height.isFinite else {
-            return
-        }
         guard frame.width > 0, frame.height > 0 else { return }
 
         if let existing = slideChordTargetsByKeyID[id],
            existing.action == action,
            existing.style == style,
            existing.label == label,
-           Self.isApproximatelyEqual(existing.frame, frame) {
+           existing.frame.isApproximatelyEqual(to: frame, tolerance: Self.frameComparisonTolerance) {
             return
         }
 

@@ -62,27 +62,17 @@ nonisolated enum AgenTTYSSHKeyMaterialError: LocalizedError, Equatable {
 }
 
 struct AgenTTYStoredSSHPrivateKey: Sendable {
-    enum Kind: String, Codable, Sendable {
-        case ed25519
-        case ecdsaP256
-        case ecdsaP384
-        case ecdsaP521
-        case rsa
+    nonisolated enum Kind: UInt8, Sendable {
+        case ed25519 = 1
+        case ecdsaP256 = 2
+        case ecdsaP384 = 3
+        case ecdsaP521 = 4
+        case rsa = 5
     }
 
     let kind: Kind
     /// Curve keys store their scalar; `.rsa` stores the PKCS#1 DER produced by `derRepresentation`.
     let rawRepresentation: Data
-
-    nonisolated private var kindTag: UInt8 {
-        switch kind {
-        case .ed25519: 1
-        case .ecdsaP256: 2
-        case .ecdsaP384: 3
-        case .ecdsaP521: 4
-        case .rsa: 5
-        }
-    }
 
     var sshKeyType: SSHKeyType {
         switch kind {
@@ -120,28 +110,17 @@ struct AgenTTYStoredSSHPrivateKey: Sendable {
     }
 
     nonisolated func encodePayload() -> Data {
-        var payload = Data([kindTag])
+        var payload = Data([kind.rawValue])
         payload.append(rawRepresentation)
         return payload
     }
 
     nonisolated static func decodePayload(_ payload: Data) -> AgenTTYStoredSSHPrivateKey? {
         guard let kindTag = payload.first else { return nil }
-        guard let kind = kind(from: kindTag) else { return nil }
+        guard let kind = Kind(rawValue: kindTag) else { return nil }
         let raw = Data(payload.dropFirst())
         guard !raw.isEmpty else { return nil }
         return AgenTTYStoredSSHPrivateKey(kind: kind, rawRepresentation: raw)
-    }
-
-    nonisolated private static func kind(from tag: UInt8) -> Kind? {
-        switch tag {
-        case 1: .ed25519
-        case 2: .ecdsaP256
-        case 3: .ecdsaP384
-        case 4: .ecdsaP521
-        case 5: .rsa
-        default: nil
-        }
     }
 
     nonisolated static func bootstrapSeedMaterial() throws -> AgenTTYStoredSSHPrivateKey {

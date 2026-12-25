@@ -221,7 +221,7 @@ extension AgenTTYBuildFlavor {
     }
 }
 
-private extension Digest {
+extension Digest {
     nonisolated var lowercaseHexString: String {
         map {
             let value = String($0, radix: 16)
@@ -477,11 +477,6 @@ actor AgenTTYHostRuntimeArtifactStore {
             rootURL = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("HostRuntimeArtifacts", isDirectory: true)
         }
-        try fileManager.createDirectory(
-            at: rootURL,
-            withIntermediateDirectories: true,
-            attributes: nil
-        )
         return rootURL
     }
 
@@ -511,14 +506,7 @@ actor AgenTTYHostRuntimeArtifactStore {
             withIntermediateDirectories: true,
             attributes: nil
         )
-        let temporaryURL = destinationURL
-            .deletingLastPathComponent()
-            .appendingPathComponent(UUID().uuidString)
-        try data.write(to: temporaryURL, options: .atomic)
-        if fileManager.fileExists(atPath: destinationURL.path) {
-            try fileManager.removeItem(at: destinationURL)
-        }
-        try fileManager.moveItem(at: temporaryURL, to: destinationURL)
+        try data.write(to: destinationURL, options: .atomic)
     }
 
     private func isExpectedDigest(_ data: Data, expectedHex: String) -> Bool {
