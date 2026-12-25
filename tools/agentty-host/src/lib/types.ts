@@ -153,26 +153,6 @@ export type ExecFileLike = (
   args: readonly string[]
 ) => Promise<ExecFileResult>;
 
-export interface FileSystemLike {
-  appendFile(path: string, data: string, options?: BufferEncoding): Promise<void>;
-  chmod(path: string, mode: number): Promise<void>;
-  mkdir(
-    path: string,
-    options?: {
-      mode?: number;
-      recursive?: boolean;
-    }
-  ): Promise<void | string | undefined>;
-  readFile(path: string, encoding: BufferEncoding): Promise<string>;
-  writeFile(
-    path: string,
-    data: string,
-    options?: {
-      mode?: number;
-    }
-  ): Promise<void>;
-}
-
 export interface CommandIO {
   readonly stderr: Writable;
   readonly stdin?: NodeJS.ReadableStream & {
@@ -191,12 +171,3 @@ export type FetchLike = (
   input: URL,
   init?: RequestInit
 ) => Promise<JSONResponseLike>;
-
-export interface TailscalePromptOptions {
-  readonly io: CommandIO;
-  readonly preferredHostname: string;
-}
-
-export type TailscalePrompt = (
-  options: TailscalePromptOptions
-) => Promise<boolean>;
