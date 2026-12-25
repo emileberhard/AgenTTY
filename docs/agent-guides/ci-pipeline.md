@@ -51,8 +51,8 @@ backend deploy.
 1. `admit` checks the tag, that it is the newest version and on `main`, and
    that its annotation is a Markdown list of release notes. The builds start
    right after it. `ci` waits for the successful push CI run of the same commit
-   and never reruns it; `backend` and `testflight` need it, and every other job
-   with an outside effect follows one of them. Tag as soon as `main` is pushed.
+   and never reruns it. Every publication depends on `backend` and therefore
+   on `ci`. Tag as soon as `main` is pushed.
 2. `backend` deploys the tag to the Linux host over the tailnet (see
    [backend deployment](../backend.md)). The app, the GitHub release and the
    npm package all need it, so no client ships before its server.
@@ -71,8 +71,14 @@ backend deploy.
    out and then each app bundle with its entitlements (`Config/entitlements.json`).
    It holds no App Store Connect key. A tar artifact preserves the archive's
    permissions, signatures and symlinks.
-6. `testflight` joins the build jobs and `ci`, and exports while the backend
-   deploys. GitHub's step history
+6. `github-release` waits for `backend`, `runtime`, `archive` and `npm-candidate`.
+   It attaches the complete runtime in its `gh release create`
+   call, which stages the assets before publication. The release uses the bare
+   version, the annotated tag message verbatim as its notes, and Latest only
+   while it is the newest version tag. Published assets are immutable. A retry
+   skips a published release with the same title and notes, and fails on a
+   mismatch without editing it.
+7. `testflight` waits for `github-release`. GitHub's step history
    fences any earlier attempt that started `Upload to TestFlight`: such a rerun
    reuses that build, or waits up to 15 minutes for Apple to list it, and never
    uploads again. Otherwise it restores the same-run archive, uploads the Sentry
@@ -81,9 +87,9 @@ backend deploy.
    signature, waits until the public `/healthz` reports this version or newer,
    and uploads exactly that IPA with `altool`. Its build-number output makes the
    later jobs select that exact build.
-7. `testflight-notes` sets What to Test from the tag message. The workflow
+8. `testflight-notes` sets What to Test from the tag message. The workflow
    never distributes to beta groups or submits for beta review.
-8. `screenshots` holds no credentials. Alongside `archive`, it captures each
+9. `screenshots` holds no credentials. Alongside `archive`, it captures each
    display's slides on its own runner and uploads them as artifacts. The
    iPhone's runner builds the app for both; the iPad's boots meanwhile, because
    a fresh iPad simulator takes four to nine minutes before it installs an app.
@@ -95,13 +101,7 @@ backend deploy.
    every captured placement group and attaches the build, then, once the app
    has a release, submits it for App Review. A version waiting for or in review
    is never withdrawn; the newer tag waits until it is released.
-9. `github-release` attaches the complete runtime in its `gh release create`
-   call, which stages the assets before publication. The release uses the bare
-   version, the annotated tag message verbatim as its notes, and Latest only
-   while it is the newest version tag. Published assets are immutable. A retry
-   skips a published release with the same title and notes, and fails on a
-   mismatch without editing it.
-10. `npm` publishes the candidate with OIDC and provenance.
+10. After TestFlight upload, `npm` publishes the candidate with OIDC and provenance.
 
 The workflow-wide `testflight` concurrency group covers build-number reservation,
 archive handoff and upload, with cancellation disabled. Splitting jobs therefore
@@ -163,11 +163,9 @@ Changes to the three release workflows also exercise the complete reusable
 host-runtime build on pull requests with version `0.0.0`, alongside ordinary
 unsigned iOS CI. That path has no release credentials and publishes no release.
 
-The runtime is built and checksummed before the app is exported, and the
-release that publishes it follows a successful TestFlight upload; the build
-jobs hold read-only repository permissions and only `github-release` can write.
-GitHub and App Store Connect cannot publish atomically: if Apple accepts an
-upload but a later job fails, inspect both services and rerun that job.
+A fresh install needs that manifest before it can prepare its first host.
+Only `github-release` can publish it. If upload fails after publication, keep
+the immutable release and rerun the failed jobs on the same tag.
 
 Dev, Exp and development pairing CLIs read the mutable latest channel on R2.
 `just publish-host-runtime` builds the platform artifacts on the Mac and

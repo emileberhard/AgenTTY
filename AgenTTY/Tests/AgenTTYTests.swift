@@ -770,7 +770,7 @@ struct AgenTTYTests {
     func tmuxCommandBuildersUseBundledWrapperPath() {
         #expect(AgenTTYHostRuntime.tmuxWrapperRemotePath == "$HOME/.agentty/bin/tmux")
         #expect(TerminalBridge.tmuxListWindowsCommand.contains(AgenTTYHostRuntime.tmuxWrapperShellLiteral))
-        #expect(SSHClientSession.tmuxDictationInsertCommand(for: "hello")
+        #expect(SSHClientSession.tmuxDictationInsertCommand(for: "hello", paneID: 0)
                 .contains(AgenTTYHostRuntime.tmuxWrapperShellLiteral))
     }
 

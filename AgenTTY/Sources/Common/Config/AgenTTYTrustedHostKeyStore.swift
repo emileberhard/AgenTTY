@@ -123,19 +123,16 @@ nonisolated final class AgenTTYTrustedHostKeyStore: @unchecked Sendable {
         let acceptedPublicKeys = acceptedOpenSSHPublicKeys.isEmpty
             ? []
             : try Self.normalizeOpenSSHPublicKeys(acceptedOpenSSHPublicKeys)
-        let expectedAcceptedFingerprint = try acceptedPublicKeys.first.map(Self.makeFingerprint)
+        if let expected = try acceptedPublicKeys.first.map(Self.makeFingerprint),
+           !acceptedPublicKeys.contains(openSSHPublicKey) {
+            throw AgenTTYTrustedHostKeyValidationError.hostKeyMismatch(
+                expectedFingerprint: expected,
+                receivedFingerprint: fingerprint
+            )
+        }
 
         try queue.sync {
             guard let existing = recordsByHostID[hostID] else {
-                if !acceptedPublicKeys.isEmpty {
-                    guard acceptedPublicKeys.contains(openSSHPublicKey) else {
-                        throw AgenTTYTrustedHostKeyValidationError.hostKeyMismatch(
-                            expectedFingerprint: expectedAcceptedFingerprint ?? "unknown",
-                            receivedFingerprint: fingerprint
-                        )
-                    }
-                }
-
                 if storesValidatedKey {
                     recordsByHostID[hostID] = AgenTTYTrustedHostKeyRecord(
                         hostID: hostID,

@@ -786,7 +786,7 @@ func verifyHostConnection(
     hostID: UUID,
     keyStore: AgenTTYSSHKeyStore,
     trustedHostKeyStore: AgenTTYTrustedHostKeyStore,
-    pinnedSSHHostPublicKeys: [String] = []
+    pinnedSSHHostPublicKeys: [String]
 ) async throws -> AgenTTYHostConnectionVerificationResult {
     guard case .key(let keyID) = hostDraft.authentication else {
         preconditionFailure("Host verification only supports key-based host drafts.")

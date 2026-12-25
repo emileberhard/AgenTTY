@@ -55,6 +55,27 @@ final class SSHFailureSurfacingTests {
     }
 
     @Test
+    func pairingAndSavedHostMustBothRecognizeThePresentedKey() throws {
+        let store = makeTrustedHostKeyStore()
+        let saved = NIOSSHPrivateKey(ed25519Key: .init()).publicKey
+        let paired = NIOSSHPrivateKey(ed25519Key: .init()).publicKey
+        try store.validateAndStore(hostID: hostID, address: "host", port: 22, hostKey: saved)
+
+        try store.validateAndStore(
+            hostID: hostID, address: "host", port: 22, hostKey: saved,
+            acceptedOpenSSHPublicKeys: [String(openSSHPublicKey: saved)], storesValidatedKey: false
+        )
+        for key in [saved, paired] {
+            #expect(throws: AgenTTYTrustedHostKeyValidationError.self) {
+                try store.validateAndStore(
+                    hostID: hostID, address: "host", port: 22, hostKey: key,
+                    acceptedOpenSSHPublicKeys: [String(openSSHPublicKey: paired)], storesValidatedKey: false
+                )
+            }
+        }
+    }
+
+    @Test
     func hostPreparationStartsOnlyAfterAuthenticationAndKeepsItsCause() async throws {
         let server = try await LoopbackSSHServer.start(
             hostKey: NIOSSHPrivateKey(ed25519Key: .init()),

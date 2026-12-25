@@ -593,18 +593,8 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
         #endif
     }
 
-    func insertDictationText(_ text: String, fallbackBytes: [UInt8]) {
-        guard !text.isEmpty else { return }
-        guard let bridge else {
-            sendTerminalBytes(fallbackBytes)
-            return
-        }
-        bridge.insertDictationText(text, fallbackBytes: fallbackBytes)
-    }
-
-    func captureDictationShellContext(maxLines: Int) async -> String? {
-        guard let bridge else { return nil }
-        return await bridge.captureActiveTmuxPaneTail(maxLines: maxLines)
+    var dictationDestination: TerminalBridge.DictationDestination? {
+        bridge?.dictationDestination
     }
 
     func insertClipboardText(_ text: String, fallbackBytes: [UInt8]) {

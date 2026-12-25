@@ -73,7 +73,6 @@ struct HostDetailView: View {
     @State private var storedPasswordAvailable = false
     @State private var showReachabilityTroubleshooting = false
     @State private var localHostSetupFlowID = UUID().uuidString.lowercased()
-    @State private var resolvedConnectionStatus: AgenTTYHostConnectionStatusResolution?
 
     private enum SaveStep {
         case editing
@@ -214,36 +213,19 @@ struct HostDetailView: View {
         )
     }
 
+    private var liveConnectionMethod: AgenTTYHostConnectionMethod? {
+        guard let host = mode.existing, host.id == hostStore.activeHostID,
+              inputRouter.hostConnectionPhase.allowsHostInteraction else { return nil }
+        return inputRouter.hostConnectionMethod
+    }
+
+    private var reachabilityTracker: HostListReachabilityTracker? {
+        guard let host = mode.existing else { return nil }
+        return reachabilityMonitor.trackersByHostID[host.id]
+    }
+
     private var reachabilityIndicatorState: HostReachabilityIndicatorState {
-        guard case .edit(let host) = mode else { return .checking }
-        if host.id == hostStore.activeHostID, inputRouter.hostConnectionPhase == .connected {
-            return .reachable
-        }
-        if let resolvedConnectionStatus {
-            return resolvedConnectionStatus.isReachable ? .reachable : .unreachable
-        }
-        return HostReachabilityIndicatorState(tracker: reachabilityMonitor.trackersByHostID[host.id])
-    }
-
-    private var reachabilityFailureMessage: String? {
-        if let resolvedConnectionStatus, !resolvedConnectionStatus.isReachable {
-            return resolvedConnectionStatus.failureMessage
-        }
-        guard case .edit(let host) = mode else { return nil }
-        return reachabilityMonitor.trackersByHostID[host.id]?.lastFailureMessage
-    }
-
-    private var connectionMethod: AgenTTYHostConnectionMethod? {
-        guard case .edit = mode else { return nil }
-        return resolvedConnectionStatus?.method
-    }
-
-    private var canRetryReachability: Bool {
-        mode.existing != nil && reachabilityIndicatorState != .checking
-    }
-
-    private var shouldShowReachabilityActions: Bool {
-        reachabilityIndicatorState == .unreachable
+        liveConnectionMethod == nil ? HostReachabilityIndicatorState(tracker: reachabilityTracker) : .reachable
     }
 
     private var tailscaleReachabilityReminder: String {
@@ -344,7 +326,7 @@ struct HostDetailView: View {
         .navigationDestination(isPresented: $showReachabilityTroubleshooting) {
             HostReachabilityTroubleshootingView(
                 draft: draft,
-                failureMessage: reachabilityFailureMessage,
+                failureMessage: reachabilityTracker?.lastFailureMessage,
                 validationFailure: lastValidationFailure
             )
         }
@@ -402,34 +384,6 @@ struct HostDetailView: View {
             .environment(hostStore)
             .esmaTermSheetBackground()
         }
-        .task(id: connectionMethodResolutionTaskID) {
-            guard case .edit(let host) = mode else {
-                resolvedConnectionStatus = nil
-                return
-            }
-            resolvedConnectionStatus = await AgenTTYHostConnectionMethodResolver.resolveCurrentStatus(
-                for: host,
-                liveMethod: inputRouter.hostConnectionMethod,
-                isActiveHostConnected: host.id == hostStore.activeHostID
-                    && inputRouter.hostConnectionPhase == .connected
-            )
-        }
-    }
-
-    private var connectionMethodResolutionTaskID: String? {
-        guard case .edit(let host) = mode else { return nil }
-        var components = [
-            host.id.uuidString.lowercased(),
-            AgenTTYHostStore.normalizedAddress(host.address),
-            host.connectionRoutePolicy.rawValue,
-            host.relayHostID ?? "no-relay",
-            host.usesTailscaleAddress ? "tailscale" : "direct",
-        ]
-        if host.id == hostStore.activeHostID {
-            components.append(String(describing: inputRouter.hostConnectionPhase))
-            components.append(inputRouter.hostConnectionMethod?.rawValue ?? "no-live-method")
-        }
-        return components.joined(separator: "|")
     }
 
     @ViewBuilder
@@ -501,11 +455,11 @@ struct HostDetailView: View {
     private var reachabilityStatusSection: some View {
         Section {
             reachabilityStatusRow
-            if let connectionMethod {
-                connectionMethodStatusRow(method: connectionMethod)
+            if let liveConnectionMethod {
+                connectionMethodStatusRow(method: liveConnectionMethod)
             }
 
-            if shouldShowReachabilityActions {
+            if reachabilityIndicatorState == .unreachable {
                 reachabilityActionsRow
             }
         } header: {
@@ -520,7 +474,7 @@ struct HostDetailView: View {
                 .foregroundStyle(AppTheme.secondaryText)
                 .frame(width: 18)
 
-            Text("Reachability")
+            Text(liveConnectionMethod == nil ? "Direct SSH" : "Reachability")
                 .foregroundStyle(AppTheme.primaryText)
 
             Spacer(minLength: 4)
@@ -557,16 +511,15 @@ struct HostDetailView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(canRetryReachability ? AppTheme.secondaryText : AppTheme.secondaryText.opacity(0.5))
+                        .foregroundStyle(AppTheme.secondaryText)
                     Text("Retry")
                         .font(.callout.weight(.medium))
-                        .foregroundStyle(canRetryReachability ? AppTheme.primaryText : AppTheme.secondaryText.opacity(0.7))
+                        .foregroundStyle(AppTheme.primaryText)
                 }
                 .frame(maxWidth: .infinity, minHeight: 32)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .disabled(!canRetryReachability)
 
             Rectangle()
                 .fill(AppTheme.surfaceOrnamentStroke)
@@ -1140,7 +1093,8 @@ struct HostDetailView: View {
             hostDraft: hostDraft,
             hostID: hostID,
             keyStore: keyStore,
-            trustedHostKeyStore: trustedHostKeyStore
+            trustedHostKeyStore: trustedHostKeyStore,
+            pinnedSSHHostPublicKeys: draft.pinnedSSHHostPublicKeys
         )
         try Task.checkCancellation()
         switch result {

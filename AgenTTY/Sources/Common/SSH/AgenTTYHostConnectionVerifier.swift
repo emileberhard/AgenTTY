@@ -5,7 +5,7 @@ enum AgenTTYHostConnectionVerifier {
         connectionTarget: AgenTTYConnectionTarget,
         userAuthentication: AgenTTYSSHUserAuthentication,
         trustedHostKeyStore: AgenTTYTrustedHostKeyStore,
-        acceptedOpenSSHPublicKeys: [String] = [],
+        acceptedOpenSSHPublicKeys: [String],
         preShellProvisioner: (@Sendable (SSHClientSession) async throws -> Void)? = nil
     ) async throws -> AgenTTYHostConnectionVerificationResult {
         let verification = AgenTTYSSHOneShotSession<AgenTTYHostConnectionVerificationResult>()

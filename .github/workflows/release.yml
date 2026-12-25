@@ -154,7 +154,8 @@ jobs:
           trap 'rm -f "$APP_STORE_CONNECT_KEY_PATH"' EXIT
           printf '%s' "$APP_STORE_CONNECT_KEY_P8" > "$APP_STORE_CONNECT_KEY_PATH"
           scripts/app-store-connect check-version "$VERSION"
-          echo "build=$(scripts/app-store-connect next-build-number)" >> "$GITHUB_OUTPUT"
+          build=$(scripts/app-store-connect next-build-number)
+          echo "build=$build" >> "$GITHUB_OUTPUT"
 
   archive:
     needs: [admit, numbers]
@@ -209,7 +210,7 @@ jobs:
           if-no-files-found: error
 
   testflight:
-    needs: [ci, numbers, archive, runtime, npm-candidate]
+    needs: [numbers, github-release]
     runs-on: xcode-27
     environment: testflight
     outputs:
@@ -453,7 +454,7 @@ jobs:
           scripts/app-store-connect app-store "$VERSION" "$BUILD_NUMBER" AppStore/metadata .local/screenshots "$RUNNER_TEMP/notes.md"
 
   github-release:
-    needs: [runtime, backend, testflight]
+    needs: [backend, runtime, archive, npm-candidate]
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -485,7 +486,7 @@ jobs:
           fi
 
   npm:
-    needs: [backend, github-release, npm-candidate]
+    needs: testflight
     runs-on: ubuntu-24.04
     environment: testflight
     timeout-minutes: 10

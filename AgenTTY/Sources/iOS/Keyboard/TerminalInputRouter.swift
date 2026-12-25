@@ -9,11 +9,10 @@ import UIKit
 @MainActor
 protocol TerminalInputSink: AnyObject {
     func sendTerminalBytes(_ bytes: [UInt8])
-    func insertDictationText(_ text: String, fallbackBytes: [UInt8])
+    var dictationDestination: TerminalBridge.DictationDestination? { get }
     func insertClipboardText(_ text: String, fallbackBytes: [UInt8])
     func insertClipboardImages(_ imagePayloads: [TerminalClipboardImagePayload], fallbackBytes: [UInt8])
     func insertClipboardFiles(_ fileProviders: [any TerminalClipboardItemProvider], fallbackBytes: [UInt8])
-    func captureDictationShellContext(maxLines: Int) async -> String?
     func setDirectionalPadCursorStyle(active: Bool)
     func dismissConnectionRecovery()
     func retryActiveConnection()
@@ -40,11 +39,13 @@ extension TerminalInputSink {
 
 enum AgenTTYDictationAlert: Equatable {
     case microphoneAccessOff
+    case manualPaste(String)
     case failed(String)
 
     var title: String {
         switch self {
         case .microphoneAccessOff: "Microphone Access Off"
+        case .manualPaste: String(localized: "Copy Dictation?")
         case .failed: "Dictation Error"
         }
     }
@@ -52,6 +53,7 @@ enum AgenTTYDictationAlert: Equatable {
     var message: String {
         switch self {
         case .microphoneAccessOff: "Allow microphone access in Settings to use dictation."
+        case .manualPaste: String(localized: "AgenTTY couldn’t confirm the paste in the original shell. Check it before pasting manually.")
         case .failed(let message): message
         }
     }
@@ -90,7 +92,9 @@ final class TerminalInputRouter {
     @ObservationIgnored
     private var realtimeRecordingStore: DictationRecordingStore<String>?
     @ObservationIgnored
-    private var activeDictationCapture: AgenTTYDictationLibrary.Capture?
+    private var activeDictationCapture: (
+        capture: AgenTTYDictationLibrary.Capture, destination: TerminalBridge.DictationDestination?
+    )?
     @ObservationIgnored
     private var libraryAccountMonitor: Task<Void, Never>?
     @ObservationIgnored
@@ -276,13 +280,6 @@ final class TerminalInputRouter {
         return nil
     }
 
-    private func utf8Bytes(for text: String) -> [UInt8] {
-        let normalized = text
-            .replacingOccurrences(of: "\r\n", with: "\r")
-            .replacingOccurrences(of: "\n", with: "\r")
-        return Array(normalized.utf8)
-    }
-
     private func sendBytes(_ bytes: [UInt8]) {
         guard !bytes.isEmpty else { return }
         sink?.sendTerminalBytes(bytes)
@@ -350,8 +347,9 @@ final class TerminalInputRouter {
 
     private func beginArmingDictation() {
         isDictationArming = true
+        let destination = sink?.dictationDestination
         Task(priority: .userInitiated) { @MainActor [weak self] in
-            await self?.startDictation()
+            await self?.startDictation(destination: destination)
         }
     }
 
@@ -363,7 +361,7 @@ final class TerminalInputRouter {
     private func beginStoppingDictation(_ ending: DictationCaptureEnd) {
         guard let audioCapture = realtimeAudioCapture,
               let writer = realtimeRecordingWriter,
-              let capture = activeDictationCapture,
+              let (capture, destination) = activeDictationCapture,
               let store = realtimeRecordingStore else { return }
         let dictation = realtimeDictation
         let generation = dictationGeneration
@@ -405,7 +403,8 @@ final class TerminalInputRouter {
                     )
                 } else {
                     guard let recording else { throw SpeechKitError.invalidRequest("Dictation recording is unavailable") }
-                    let context = capture.backend.promptFormat == .unsupported ? nil : await captureDictationShellContext()
+                    let context = capture.backend.promptFormat == .unsupported ? nil :
+                        Self.normalizeDictationShellContext(await destination?.captureContext(maxLines: Self.dictationShellContextLineCount))
                     let instructions = Self.dictationInstructions(for: capture.backend, shellContext: context)
                     let engine = try await AgenTTYBatchTranscription.engine(for: capture.backend.model)
                     let audio = try await recording.transcriptionAudio(maximumByteCount: engine.maximumAudioByteCount)
@@ -426,10 +425,8 @@ final class TerminalInputRouter {
                 )
                 guard generation == dictationGeneration else { throw DictationLibraryError.accountChanged }
                 let text = output.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty {
-                    let fallbackBytes = utf8Bytes(for: text)
-                    if let sink { sink.insertDictationText(text, fallbackBytes: fallbackBytes) }
-                    else { sendBytes(fallbackBytes) }
+                if !text.isEmpty, await destination?.insert(text) != true, generation == dictationGeneration {
+                    dictationAlert = .manualPaste(text)
                 }
             } catch {
                 await dictation?.cancel()
@@ -454,7 +451,7 @@ final class TerminalInputRouter {
         }
     }
 
-    private func startDictation() async {
+    private func startDictation(destination: TerminalBridge.DictationDestination?) async {
         let permissionWasDenied = audioSessionBoundary.recordPermission == .denied
         guard await ensureMicrophonePermission() else {
             isDictationArming = false
@@ -502,7 +499,7 @@ final class TerminalInputRouter {
             realtimeAudioCapture = audioCapture
             realtimeDictation = dictation
             realtimeRecordingWriter = providerWriter
-            activeDictationCapture = preparedCapture
+            activeDictationCapture = (preparedCapture, destination)
             if let accountEvents, let accountFence = preparedCapture.accountFence {
                 libraryAccountMonitor = Task { @MainActor [weak self] in
                     var fence = accountFence
@@ -534,21 +531,6 @@ final class TerminalInputRouter {
             deactivateAudioSession()
         }
         isDictationArming = false
-    }
-
-    private func captureDictationShellContext() async -> String? {
-        guard let sink else { return nil }
-        let rawContext = await sink.captureDictationShellContext(maxLines: Self.dictationShellContextLineCount)
-        let normalizedContext = Self.normalizeDictationShellContext(rawContext)
-        guard let normalizedContext else {
-            EsmaLog.terminal.debug("dictation context capture unavailable")
-            return nil
-        }
-        let lineCount = normalizedContext.split(whereSeparator: \.isNewline).count
-        EsmaLog.terminal.debug(
-            "dictation context captured lines=\(lineCount) chars=\(normalizedContext.count)"
-        )
-        return normalizedContext
     }
 
     private func ensureMicrophonePermission() async -> Bool {

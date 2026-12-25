@@ -113,14 +113,14 @@ does not release an original recording. The app bounds its producer spool.
 - **Builds start at the tag, effects wait for CI.** The archive, runtime, npm
   candidate and slides depend only on the tag check, because they change nothing
   outside their run. `ci` waits for `main`'s green run on the commit, and
-  `backend` and `testflight` need it. Waiting with everything cost the length of
+  `backend` needs it. Waiting with everything cost the length of
   CI on each release. Releases restore no compiler or package cache, so nothing
   another run wrote can reach a shipped binary.
-- **Backend before clients.** `github-release` and `npm` need the `backend`
-  deploy. `testflight` exports beside it and, before the upload, waits until
-  the public `/healthz` reports this version or newer, so no client ships
-  before its server. The backend keeps
-  compatibility lanes, so installed older apps keep working against it.
+- **Backend and host runtime before the app.** A fresh install needs the
+  manifest on its tag's GitHub release. Publish it after deployment and the
+  candidate builds succeed, then export and upload to TestFlight. The runtime
+  stays public if Apple upload fails. A health check alone can pass before
+  a rollback. Compatibility lanes keep older apps working during deployment.
 - **Release runtimes on GitHub, the latest channel on R2.** A main-flavor app
   reads the host runtime attached to its own tag's GitHub release. Dev, Exp and
   development pairing CLIs read R2's mutable latest channel, so the publisher
