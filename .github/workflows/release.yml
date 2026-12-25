@@ -154,7 +154,8 @@ jobs:
           trap 'rm -f "$APP_STORE_CONNECT_KEY_PATH"' EXIT
           printf '%s' "$APP_STORE_CONNECT_KEY_P8" > "$APP_STORE_CONNECT_KEY_PATH"
           scripts/app-store-connect check-version "$VERSION"
-          echo "build=$(scripts/app-store-connect next-build-number)" >> "$GITHUB_OUTPUT"
+          build=$(scripts/app-store-connect next-build-number)
+          echo "build=$build" >> "$GITHUB_OUTPUT"
 
   archive:
     needs: [admit, numbers]
