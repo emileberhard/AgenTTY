@@ -5,7 +5,6 @@ struct KeyGridView: View {
     let inputRouter: TerminalInputRouter
 
     private let keyHeight: CGFloat = 45
-    private let bottomRowHeight: CGFloat = 45
 
     private var currentRows: [[KeyDefinition]] {
         switch keyboardState.layer {
@@ -32,7 +31,7 @@ struct KeyGridView: View {
                             keys: row,
                             rowIndex: rowIndex,
                             availableWidth: availableWidth,
-                            keyHeight: rowIndex == currentRows.count - 1 ? bottomRowHeight : keyHeight,
+                            keyHeight: keyHeight,
                             keyboardState: keyboardState,
                             inputRouter: inputRouter
                         )
@@ -56,7 +55,7 @@ struct KeyGridView: View {
         let rowCount = CGFloat(currentRows.count)
         let spacing: CGFloat = 8
         let padding: CGFloat = 12
-        return (rowCount - 1) * keyHeight + bottomRowHeight + (rowCount - 1) * spacing + padding
+        return rowCount * keyHeight + (rowCount - 1) * spacing + padding
     }
 }
 
@@ -64,19 +63,7 @@ private struct KeyRowDepthWrapper<Content: View>: View {
     let rowIndex: Int
     let rowCount: Int
     let keyboardState: KeyboardState
-    let content: Content
-
-    init(
-        rowIndex: Int,
-        rowCount: Int,
-        keyboardState: KeyboardState,
-        @ViewBuilder content: () -> Content
-    ) {
-        self.rowIndex = rowIndex
-        self.rowCount = rowCount
-        self.keyboardState = keyboardState
-        self.content = content()
-    }
+    @ViewBuilder let content: Content
 
     var body: some View {
         content
@@ -88,8 +75,7 @@ private struct KeyRowDepthWrapper<Content: View>: View {
             rowIndex: rowIndex,
             rowCount: rowCount,
             isModifierHintElevated: keyboardState.isModifierHintRowElevated(rowIndex),
-            hasActiveKeyCallout: keyboardState.hasActiveKeyCallout(in: rowIndex),
-            isBottomRow: rowIndex == rowCount - 1
+            hasActiveKeyCallout: keyboardState.hasActiveKeyCallout(in: rowIndex)
         )
     }
 }
@@ -114,11 +100,8 @@ private struct KeyRow: View {
         let totalWeight = keys.reduce(CGFloat(0)) { $0 + $1.widthWeight }
         let spacing: CGFloat = 7
         let totalSpacing = spacing * CGFloat(keys.count - 1)
-        let inset = max(rowInset, 0)
-        let safeAvailableWidth = max(availableWidth, 0)
-        let safeTotalWeight = totalWeight > 0 && totalWeight.isFinite ? totalWeight : 1
-        let effectiveWidth = max(safeAvailableWidth - totalSpacing - inset * 2, 0)
-        let unitWidth = max(effectiveWidth / safeTotalWeight, 0)
+        let effectiveWidth = max(availableWidth - totalSpacing - rowInset * 2, 0)
+        let unitWidth = effectiveWidth / totalWeight
 
         HStack(spacing: spacing) {
             ForEach(keys.indices, id: \.self) { slotIndex in
@@ -126,12 +109,12 @@ private struct KeyRow: View {
                 keyView(for: key, unitWidth: unitWidth)
             }
         }
-        .padding(.horizontal, inset)
+        .padding(.horizontal, rowInset)
     }
 
     @ViewBuilder
     private func keyView(for key: KeyDefinition, unitWidth: CGFloat) -> some View {
-        let width = max(unitWidth * max(key.widthWeight, 0), 0)
+        let width = unitWidth * key.widthWeight
         let dimmed = isDimmedDuringDictation(key)
         let renderInput = renderInput(for: key)
 
@@ -221,11 +204,7 @@ private struct KeyRow: View {
         }
 
         if key.action == .shift {
-            switch keyboardState.shiftState {
-            case .lowercase: return "\u{21E7}"
-            case .shifted: return "\u{21E7}"
-            case .capsLock: return "\u{21EA}"
-            }
+            return keyboardState.shiftState == .capsLock ? "\u{21EA}" : "\u{21E7}"
         }
 
         return key.label

@@ -210,7 +210,7 @@ struct HostDetailView: View {
     }
 
     private var reachabilityIndicatorState: HostReachabilityIndicatorState {
-        guard case .edit(let host) = mode else { return .unavailable }
+        guard case .edit(let host) = mode else { return .checking }
         if host.id == hostStore.activeHostID, inputRouter.hostConnectionPhase == .connected {
             return .reachable
         }
@@ -1460,8 +1460,8 @@ private struct DetailReachabilityStatusPill: View {
                 ProgressView()
                     .controlSize(.small)
                     .tint(state.tint)
-            } else if let symbolName = state.trailingSymbolName {
-                Image(systemName: symbolName)
+            } else {
+                Image(systemName: state.symbolName)
                     .font(.system(size: 12, weight: .semibold))
             }
 

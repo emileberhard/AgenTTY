@@ -367,13 +367,12 @@ enum HostReachabilityIndicatorState: Equatable, Sendable {
     case checking
     case reachable
     case unreachable
-    case unavailable
 
     var symbolName: String {
         switch self {
         case .checking, .reachable:
             "antenna.radiowaves.left.and.right"
-        case .unreachable, .unavailable:
+        case .unreachable:
             "antenna.radiowaves.left.and.right.slash"
         }
     }
@@ -386,30 +385,17 @@ enum HostReachabilityIndicatorState: Equatable, Sendable {
             "Online"
         case .unreachable:
             "Offline"
-        case .unavailable:
-            "Enter a valid host and port"
         }
     }
 
     var tint: Color {
         switch self {
-        case .checking, .unavailable:
+        case .checking:
             AppTheme.secondaryText
         case .reachable:
             .green
         case .unreachable:
             .yellow
-        }
-    }
-
-    var trailingSymbolName: String? {
-        switch self {
-        case .checking:
-            nil
-        case .reachable:
-            "antenna.radiowaves.left.and.right"
-        case .unreachable, .unavailable:
-            "antenna.radiowaves.left.and.right.slash"
         }
     }
 }

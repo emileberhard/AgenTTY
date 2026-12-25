@@ -117,14 +117,6 @@ nonisolated enum AgenTTYAutomaticSetupPendingStateStore {
             return state
         }
 
-        if let legacySession = try? decoder.decode(AgenTTYAutomaticSetupPendingSession.self, from: data) {
-            if legacySession.isExpired(at: date) {
-                userDefaults.removeObject(forKey: storageKey)
-                return nil
-            }
-            return .claimed(legacySession)
-        }
-
         userDefaults.removeObject(forKey: storageKey)
         return nil
     }

@@ -90,7 +90,6 @@ export async function provisionRelayConnector(
   });
   const connectorBinary = await downloadConnectorBinary({
     metadata: request.metadata,
-    platform: request.platform ?? process.platform,
   });
 
   const connectorBinaryPath = path.join(
@@ -221,12 +220,10 @@ export async function registerConnector(
 
 async function downloadConnectorBinary({
   metadata,
-  platform,
 }: {
   readonly metadata: PairingMetadata;
-  readonly platform: NodeJS.Platform;
 }): Promise<Buffer> {
-  const targetKey = hostRuntimeTargetKey(metadata.platform, platform, process.arch);
+  const targetKey = hostRuntimeTargetKey(metadata.platform, process.arch);
   const manifestUrl = resolveHostRuntimeManifestUrl();
   const manifestResponse = await fetch(manifestUrl);
   if (!manifestResponse.ok) {
@@ -274,15 +271,9 @@ function resolveHostRuntimeManifestUrl(): URL {
 
 function hostRuntimeTargetKey(
   metadataPlatform: PairingMetadata["platform"],
-  processPlatform: NodeJS.Platform,
   processArchitecture: string
 ): string {
-  const normalizedPlatform =
-    metadataPlatform === "macos"
-      ? "darwin"
-      : metadataPlatform === "linux"
-        ? "linux"
-        : normalizeProcessPlatform(processPlatform);
+  const normalizedPlatform = metadataPlatform === "macos" ? "darwin" : metadataPlatform;
   const normalizedArchitecture =
     processArchitecture === "arm64"
       ? "arm64"
@@ -300,17 +291,6 @@ function hostRuntimeTargetKey(
       throw new Error(
         `Unsupported host runtime target ${normalizedPlatform}-${normalizedArchitecture}.`
       );
-  }
-}
-
-function normalizeProcessPlatform(platform: NodeJS.Platform): string {
-  switch (platform) {
-    case "darwin":
-      return "darwin";
-    case "linux":
-      return "linux";
-    default:
-      throw new Error(`Unsupported platform ${platform}.`);
   }
 }
 

@@ -708,7 +708,6 @@ final class AgenTTYLifetimeAccessController {
     }
 
     private func beginActiveUsageSessionIfNeeded() {
-        guard shouldMeterUsage else { return }
         guard activeUsageSessionStart == nil else { return }
         activeUsageSessionStart = AgenTTYUsageTrialSessionStart(
             wallClockStartedAt: Date(),
@@ -785,10 +784,6 @@ final class AgenTTYLifetimeAccessController {
         }
 
         checkpointActiveUsageIfNeeded(reason: "periodic")
-
-        if !shouldMeterUsage {
-            stopUsageCheckpointTask()
-        }
     }
 
     private func recordPurchaseFlow(
