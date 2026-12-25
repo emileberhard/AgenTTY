@@ -129,35 +129,15 @@ private struct KeyRow: View {
                     visualInvalidationGeneration: keyboardState.visualInvalidationGeneration
                 )
             } else {
-                if key.action == .space {
-                    SpacebarKeyHost(
-                        definition: key,
-                        width: width,
-                        height: keyHeight,
-                        rowIndex: rowIndex,
-                        keyboardState: keyboardState,
-                        inputRouter: inputRouter,
-                        renderInput: renderInput
-                    )
-                } else {
-                    KeyButton(
-                        definition: key,
-                        width: width,
-                        height: keyHeight,
-                        rowIndex: rowIndex,
-                        keyboardState: keyboardState,
-                        inputRouter: inputRouter,
-                        renderInput: renderInput,
-                        spacebarTitle: " ",
-                        activeSpacebarWindowID: nil,
-                        spacebarTitleSlideDirection: .none,
-                        spacebarSwipePreviewProgress: 0,
-                        spacebarSwipeReleaseVelocityX: 0,
-                        spacebarShellCards: [],
-                        onSpacebarShellCardSelect: nil,
-                        onSpacebarCharacterLimitChange: nil
-                    )
-                }
+                KeyButton(
+                    definition: key,
+                    width: width,
+                    height: keyHeight,
+                    rowIndex: rowIndex,
+                    keyboardState: keyboardState,
+                    inputRouter: inputRouter,
+                    renderInput: renderInput
+                )
             }
         }
         .opacity(dimmed ? 0.35 : 1.0)
@@ -208,41 +188,5 @@ private struct KeyRow: View {
         }
 
         return key.label
-    }
-}
-
-private struct SpacebarKeyHost: View {
-    @Environment(ShellIndicatorState.self) private var shellState
-
-    let definition: KeyDefinition
-    let width: CGFloat
-    let height: CGFloat
-    let rowIndex: Int
-    let keyboardState: KeyboardState
-    let inputRouter: TerminalInputRouter
-    let renderInput: KeyButtonRenderInput
-
-    var body: some View {
-        KeyButton(
-            definition: definition,
-            width: width,
-            height: height,
-            rowIndex: rowIndex,
-            keyboardState: keyboardState,
-            inputRouter: inputRouter,
-            renderInput: renderInput,
-            spacebarTitle: shellState.activeShellTitle,
-            activeSpacebarWindowID: shellState.activeWindowId,
-            spacebarTitleSlideDirection: shellState.activeShellTitleSlideDirection,
-            spacebarSwipePreviewProgress: shellState.activeShellSwipePreviewProgress,
-            spacebarSwipeReleaseVelocityX: shellState.activeShellSwipeReleaseVelocityX,
-            spacebarShellCards: shellState.spacebarShellCards,
-            onSpacebarShellCardSelect: { windowID in
-                shellState.navigateAndClearUnread(windowID)
-            },
-            onSpacebarCharacterLimitChange: { maxCharacters in
-                shellState.reportSpacebarTitleCharacterLimit(maxCharacters)
-            }
-        )
     }
 }

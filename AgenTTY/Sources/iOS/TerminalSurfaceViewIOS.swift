@@ -806,7 +806,6 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
 
     func beginShellSwipePan() {
         shellState?.updateActiveShellSwipeReleaseVelocity(velocityX: 0)
-        shellState?.updateActiveShellSwipePreview(translationX: 0, viewWidth: bounds.width)
         cancelSwipeDataWait()
         clearSwipeOverlay()
 
@@ -894,7 +893,7 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     private func startCommittedShellSwipe(_ direction: TerminalShellSwipeDirection) {
         // Dispatch tmux navigation only after commit; canceled drags stay non-mutating.
         guard let bridge, bridge.navigateTmuxShell(direction) else {
-            shellState?.cancelActiveShellSwipePreview()
+            shellState?.updateActiveShellSwipeReleaseVelocity(velocityX: 0)
             clearSwipeMask()
             return
         }
@@ -927,7 +926,7 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
 
     private func cancelSwipeCommitAnimation() {
         cancelSwipeDataWait()
-        shellState?.cancelActiveShellSwipePreview()
+        shellState?.updateActiveShellSwipeReleaseVelocity(velocityX: 0)
 
         guard let snapshot = swipeSnapshotView else {
             clearSwipeOverlay()

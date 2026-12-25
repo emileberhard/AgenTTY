@@ -38,7 +38,6 @@ final class ShellIndicatorState {
     private(set) var unreadPositions: Set<Int> = []
     private(set) var activeShellTitle = ""
     private(set) var activeShellTitleSlideDirection: ShellTitleSlideDirection = .none
-    private(set) var activeShellSwipePreviewProgress: CGFloat = 0
     private(set) var activeShellSwipeReleaseVelocityX: CGFloat = 0
     private(set) var activeWorkingDirectoryLabel = ""
     private(set) var activeGitBranchLabel = ""
@@ -56,8 +55,6 @@ final class ShellIndicatorState {
     private var lastReportedSpacebarTitleCharacterLimit: Int?
     @ObservationIgnored
     private let shellTitleAIEnabled: Bool
-    @ObservationIgnored
-    private static let swipePreviewProgressTolerance: CGFloat = 0.001
     @ObservationIgnored
     private static let swipeReleaseVelocityTolerance: CGFloat = 0.25
     @ObservationIgnored
@@ -102,7 +99,7 @@ final class ShellIndicatorState {
     }
 
     func finishSwipes() {
-        cancelActiveShellSwipePreview()
+        updateActiveShellSwipeReleaseVelocity(velocityX: 0)
         guard let prediction else { return }
         self.prediction = nil
         refreshSelection(from: prediction)
@@ -182,37 +179,10 @@ final class ShellIndicatorState {
         spacebarTitleCharacterLimitDidChange?(normalizedLimit)
     }
 
-    func updateActiveShellSwipePreview(translationX: CGFloat, viewWidth: CGFloat) {
-        guard viewWidth > 0 else {
-            if abs(activeShellSwipePreviewProgress) > Self.swipePreviewProgressTolerance {
-                activeShellSwipePreviewProgress = 0
-            }
-            return
-        }
-        let normalizedProgress = max(min(translationX / viewWidth, 1), -1)
-        if abs(activeShellSwipePreviewProgress - normalizedProgress) > Self.swipePreviewProgressTolerance {
-            activeShellSwipePreviewProgress = normalizedProgress
-        }
-    }
-
     func updateActiveShellSwipeReleaseVelocity(velocityX: CGFloat) {
-        guard velocityX.isFinite else {
-            if abs(activeShellSwipeReleaseVelocityX) > Self.swipeReleaseVelocityTolerance {
-                activeShellSwipeReleaseVelocityX = 0
-            }
-            return
-        }
-        if abs(activeShellSwipeReleaseVelocityX - velocityX) > Self.swipeReleaseVelocityTolerance {
-            activeShellSwipeReleaseVelocityX = velocityX
-        }
-    }
-
-    func cancelActiveShellSwipePreview() {
-        if abs(activeShellSwipePreviewProgress) > Self.swipePreviewProgressTolerance {
-            activeShellSwipePreviewProgress = 0
-        }
-        if abs(activeShellSwipeReleaseVelocityX) > Self.swipeReleaseVelocityTolerance {
-            activeShellSwipeReleaseVelocityX = 0
+        let velocity = velocityX.isFinite ? velocityX : 0
+        if abs(activeShellSwipeReleaseVelocityX - velocity) > Self.swipeReleaseVelocityTolerance {
+            activeShellSwipeReleaseVelocityX = velocity
         }
     }
 
