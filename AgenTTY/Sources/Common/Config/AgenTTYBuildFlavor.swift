@@ -74,23 +74,10 @@ nonisolated enum AgenTTYBuildFlavor: String, Sendable {
     }
 }
 
-nonisolated struct AgenTTYSSHBootstrapConfiguration: Sendable {
-    let host: String
-    let label: String
-    let username: String
-    let privateKeyRawBase64: String
-}
-
 nonisolated enum AgenTTYSSHBootstrapConfigurationProvider {
-    static var current: AgenTTYSSHBootstrapConfiguration? {
+    static var current: AgenTTYLocalSSHBootstrapSecrets? {
 #if AGENTTY_BOOTSTRAP_SEED
-        guard let bootstrap = AgenTTYLocalSecrets.sshBootstrap else { return nil }
-        return AgenTTYSSHBootstrapConfiguration(
-            host: bootstrap.host,
-            label: bootstrap.label,
-            username: bootstrap.username,
-            privateKeyRawBase64: bootstrap.privateKeyRawBase64
-        )
+        AgenTTYLocalSecrets.sshBootstrap
 #else
         nil
 #endif
@@ -144,7 +131,7 @@ nonisolated enum AgenTTYSSHSeedPolicy {
             return nil
         }
 
-        guard let address = AgenTTYLocalSecrets.sshBootstrap?.secondaryHost else { return nil }
+        guard let address = bootstrapConfiguration.secondaryHost else { return nil }
         return AgenTTYHost(
             id: bootstrapSeedMacBookHostID,
             label: "macbook",

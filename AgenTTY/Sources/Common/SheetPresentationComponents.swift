@@ -147,11 +147,7 @@ struct SheetFormFieldRow<Field: Hashable>: View {
             }
         }
         .padding(.vertical, 4)
-        .listRowBackground(
-            focusedField.wrappedValue == field
-                ? AppTheme.surfaceOrnamentFill
-                : AppTheme.sheetListRowBackground
-        )
+        .listRowBackground(AppTheme.sheetListRowBackground)
     }
 }
 

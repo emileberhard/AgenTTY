@@ -81,7 +81,6 @@ struct DirectionalPadKeyButton: View {
 
     @State private var isPressed = false
     @State private var activeDirection: DirectionPadDirection?
-    @State private var activeDirectionDistanceFromCenter: CGFloat = 0
     @State private var activeSpeedTier: DirectionPadSpeedTier?
     @State private var repeatMode: DirectionPadRepeatMode?
     @State private var repeatEngine = KeyboardRepeatEngine()
@@ -91,7 +90,6 @@ struct DirectionalPadKeyButton: View {
     private let maxDistanceForRateGainBase: CGFloat = 150
     private let speedTierPullDistanceMultiplier: CGFloat = 1.20
     private let repeatInitialDelay: TimeInterval = 1.0
-    private let maximumChevronCount = 3
     private let chevronTrailSpacingBase: CGFloat = 16
     private let secondChevronThreshold: CGFloat = 1.0 / 3.0
     private let thirdChevronThreshold: CGFloat = 2.0 / 3.0
@@ -149,7 +147,7 @@ struct DirectionalPadKeyButton: View {
                 expandedArrows
             } else {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(idleBackground)
+                    .fill(AppTheme.keyModifierIdle)
                     .shadow(color: AppTheme.keyShadow, radius: 0, x: 0, y: 1)
                     .frame(width: width, height: keyHeight)
 
@@ -168,16 +166,14 @@ struct DirectionalPadKeyButton: View {
         )
         .animation(.interpolatingSpring(stiffness: 400, damping: 22), value: activeDirection)
         .onChange(of: keyboardState.pressCancellationGeneration) { _, _ in
-            cancelPressForLifecycleDeactivation()
+            endPress()
         }
         .onDisappear {
-            cancelPressForViewDisappearance()
+            endPress()
         }
     }
 
     // MARK: - Idle
-
-    private let idleArmSpread: CGFloat = 8
 
     private var idleChevrons: some View {
         Image(systemName: "dpad")
@@ -201,12 +197,12 @@ struct DirectionalPadKeyButton: View {
 
     private func directionArrow(_ direction: DirectionPadDirection) -> some View {
         let isActive = direction == activeDirection
-        let chevronCount = isActive ? activeDirectionChevronCount : 1
+        let chevronCount = isActive ? (activeSpeedTier?.rawValue ?? 1) : 1
         return ZStack {
             ForEach(Array((0..<chevronCount).reversed()), id: \.self) { index in
                 Image(systemName: direction.chevronName)
                     .font(.system(size: isActive ? activeChevronFontSize : inactiveChevronFontSize, weight: .heavy))
-                    .offset(chevronTrailOffset(for: direction, index: index, isActive: isActive))
+                    .offset(direction.offset(distance: CGFloat(index) * chevronTrailSpacing))
                     .opacity(chevronOpacity(for: index, isActive: isActive))
             }
         }
@@ -214,42 +210,6 @@ struct DirectionalPadKeyButton: View {
             .scaleEffect(isActive ? 1.15 : 1.0)
             .shadow(color: isActive ? AppTheme.dpadActiveGlow : .clear, radius: activeChevronGlowRadius)
             .allowsHitTesting(false)
-    }
-
-    private var activeDirectionChevronCount: Int {
-        guard activeDirection != nil else { return 1 }
-        let progress = activeDirectionDistanceProgress
-        if progress < secondChevronThreshold {
-            return 1
-        }
-        if progress < thirdChevronThreshold {
-            return 2
-        }
-        return maximumChevronCount
-    }
-
-    private var activeDirectionDistanceProgress: CGFloat {
-        guard activeDirection != nil else { return 0 }
-        return distanceProgress(for: activeDirectionDistanceFromCenter)
-    }
-
-    private func chevronTrailOffset(
-        for direction: DirectionPadDirection,
-        index: Int,
-        isActive: Bool
-    ) -> CGSize {
-        guard isActive else { return .zero }
-        let step = CGFloat(index) * chevronTrailSpacing
-        switch direction {
-        case .up:
-            return CGSize(width: 0, height: -step)
-        case .down:
-            return CGSize(width: 0, height: step)
-        case .left:
-            return CGSize(width: -step, height: 0)
-        case .right:
-            return CGSize(width: step, height: 0)
-        }
     }
 
     private func chevronOpacity(for index: Int, isActive: Bool) -> Double {
@@ -276,25 +236,17 @@ struct DirectionalPadKeyButton: View {
     }
 
     private func beginPress() {
-        guard keyboardState.isInputEnabled else { return }
         isPressed = true
         activeDirection = nil
-        activeDirectionDistanceFromCenter = 0
         activeSpeedTier = nil
         inputRouter.setDirectionalPadInteractionActive(true)
-        KeyboardHaptics.keyTap(style: definition.style)
+        AppHaptics.shared.playKeyTap(style: definition.style)
     }
 
     private func updateActiveDirection(for location: CGPoint) {
-        guard keyboardState.isInputEnabled else {
-            stopRepeatTimer()
-            return
-        }
-
         let resolution = directionResolution(for: location)
         guard let resolution else {
             activeDirection = nil
-            activeDirectionDistanceFromCenter = 0
             activeSpeedTier = nil
             stopRepeatTimer()
             return
@@ -303,14 +255,12 @@ struct DirectionalPadKeyButton: View {
         let nextSpeedTier = speedTier(forDistanceFromCenter: resolution.distanceFromCenter)
 
         if resolution.direction == activeDirection {
-            activeDirectionDistanceFromCenter = resolution.distanceFromCenter
             updateSpeedTier(nextSpeedTier, emitsInitialHaptic: false)
             maybePromoteToImmediateRepeat(for: resolution.direction, speedTier: nextSpeedTier)
             return
         }
 
         activeDirection = resolution.direction
-        activeDirectionDistanceFromCenter = resolution.distanceFromCenter
         activeSpeedTier = nil
         repeatMode = nil
         updateSpeedTier(nextSpeedTier, emitsInitialHaptic: true)
@@ -319,7 +269,7 @@ struct DirectionalPadKeyButton: View {
     }
 
     private func emitDirectionPress(_ direction: DirectionPadDirection) {
-        KeyboardHaptics.directionStepTick()
+        AppHaptics.shared.play(.directionStepTick)
         inputRouter.handleKeyAction(direction.action, keyboardState: keyboardState)
     }
 
@@ -341,18 +291,17 @@ struct DirectionalPadKeyButton: View {
     private func emitSpeedTierHaptic(_ speedTier: DirectionPadSpeedTier) {
         switch speedTier {
         case .first:
-            KeyboardHaptics.directionSpeedLevelOne()
+            AppHaptics.shared.play(.directionSpeedLevelOne)
         case .second:
-            KeyboardHaptics.directionSpeedLevelTwo()
+            AppHaptics.shared.play(.directionSpeedLevelTwo)
         case .third:
-            KeyboardHaptics.directionSpeedLevelThree()
+            AppHaptics.shared.play(.directionSpeedLevelThree)
         }
     }
 
     private func endPress() {
         isPressed = false
         activeDirection = nil
-        activeDirectionDistanceFromCenter = 0
         activeSpeedTier = nil
         repeatMode = nil
         inputRouter.setDirectionalPadInteractionActive(false)
@@ -379,8 +328,7 @@ struct DirectionalPadKeyButton: View {
     }
 
     private func currentDirectionalRate(forHoldDuration holdDuration: TimeInterval) -> Double {
-        let speedTier = activeSpeedTier ?? speedTier(forDistanceFromCenter: activeDirectionDistanceFromCenter)
-        let baseRate = speedTier.baseRatePerSecond
+        let baseRate = (activeSpeedTier ?? .first).baseRatePerSecond
         let multiplier = repeatAccelerationCurve.multiplier(forHoldDuration: holdDuration)
         return baseRate * multiplier
     }
@@ -421,26 +369,6 @@ struct DirectionalPadKeyButton: View {
         repeatEngine.stop()
     }
 
-    private func cancelPressForLifecycleDeactivation() {
-        isPressed = false
-        activeDirection = nil
-        activeDirectionDistanceFromCenter = 0
-        activeSpeedTier = nil
-        repeatMode = nil
-        inputRouter.setDirectionalPadInteractionActive(false)
-        stopRepeatTimer()
-    }
-
-    private func cancelPressForViewDisappearance() {
-        isPressed = false
-        activeDirection = nil
-        activeDirectionDistanceFromCenter = 0
-        activeSpeedTier = nil
-        repeatMode = nil
-        inputRouter.setDirectionalPadInteractionActive(false)
-        stopRepeatTimer()
-    }
-
     private func distanceProgress(for distanceFromCenter: CGFloat) -> CGFloat {
         let distanceBeyondTrigger = max(distanceFromCenter - deadZoneRadius, 0)
         guard maxDistanceForRateGain > 0 else { return 1 }
@@ -456,9 +384,5 @@ struct DirectionalPadKeyButton: View {
             return .second
         }
         return .third
-    }
-
-    private var idleBackground: Color {
-        AppTheme.dpadIdleBackground
     }
 }

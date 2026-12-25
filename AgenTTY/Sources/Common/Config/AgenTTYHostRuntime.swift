@@ -2,14 +2,7 @@ import Foundation
 
 nonisolated enum AgenTTYHostRuntime {
     static let rootRemotePath = "$HOME/.agentty"
-    static let binRemotePath = "$HOME/.agentty/bin"
-    static let libexecRemotePath = "$HOME/.agentty/libexec"
-    static let configRemotePath = "$HOME/.agentty/config"
-    static let stateRemotePath = "$HOME/.agentty/state"
-    static let logsRemotePath = "$HOME/.agentty/logs"
-    static let shareRemotePath = "$HOME/.agentty/share"
     static let terminfoRootRemotePath = "$HOME/.agentty/share/terminfo"
-    static let shellConfigRemotePath = "$HOME/.agentty/config/shell"
     static let tmuxSessionName = "agentty-main"
 
     static let tmuxWrapperRemotePath = "$HOME/.agentty/bin/tmux"

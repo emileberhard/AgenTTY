@@ -1,5 +1,4 @@
 import Foundation
-@unsafe @preconcurrency import Security
 
 enum AgenTTYSSHPasswordStoreError: LocalizedError, Equatable {
     case passwordNotFound
@@ -51,69 +50,38 @@ nonisolated final class AgenTTYSSHPasswordStore: @unchecked Sendable {
             throw AgenTTYSSHPasswordStoreError.passwordInvalid
         }
 
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceName,
-            kSecAttrAccount as String: credentialID.uuidString,
-        ]
-
-        let attributes: [String: Any] = [
-            kSecValueData as String: Data(normalizedPassword.utf8),
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-
-        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        if status == errSecSuccess {
-            return
-        }
-        if status != errSecItemNotFound {
-            throw AgenTTYSSHPasswordStoreError.keychainStoreFailed(status)
-        }
-
-        var addQuery = query
-        addQuery[kSecValueData as String] = Data(normalizedPassword.utf8)
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
-            throw AgenTTYSSHPasswordStoreError.keychainStoreFailed(addStatus)
+        do {
+            try keychainItem(for: credentialID).write(Data(normalizedPassword.utf8))
+        } catch {
+            throw AgenTTYSSHPasswordStoreError.keychainStoreFailed(error.status)
         }
     }
 
     func loadPassword(for credentialID: UUID) throws -> String {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceName,
-            kSecAttrAccount as String: credentialID.uuidString,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-
-        var result: CFTypeRef?
-        let status = unsafe SecItemCopyMatching(query as CFDictionary, &result)
-        guard status != errSecItemNotFound else {
+        let data: Data?
+        do {
+            data = try keychainItem(for: credentialID).read()
+        } catch {
+            throw AgenTTYSSHPasswordStoreError.keychainReadFailed(error.status)
+        }
+        guard let data else {
             throw AgenTTYSSHPasswordStoreError.passwordNotFound
         }
-        guard status == errSecSuccess else {
-            throw AgenTTYSSHPasswordStoreError.keychainReadFailed(status)
-        }
-        guard let data = result as? Data,
-              let password = String(data: data, encoding: .utf8),
-              !password.isEmpty else {
+        guard let password = String(data: data, encoding: .utf8), !password.isEmpty else {
             throw AgenTTYSSHPasswordStoreError.passwordInvalid
         }
         return password
     }
 
     func deletePassword(for credentialID: UUID) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceName,
-            kSecAttrAccount as String: credentialID.uuidString,
-        ]
-        let status = SecItemDelete(query as CFDictionary)
-        if status == errSecSuccess || status == errSecItemNotFound {
-            return
+        do {
+            try keychainItem(for: credentialID).delete()
+        } catch {
+            throw AgenTTYSSHPasswordStoreError.keychainDeleteFailed(error.status)
         }
-        throw AgenTTYSSHPasswordStoreError.keychainDeleteFailed(status)
+    }
+
+    private func keychainItem(for credentialID: UUID) -> AgenTTYKeychainItem {
+        AgenTTYKeychainItem(service: serviceName, account: credentialID.uuidString)
     }
 }

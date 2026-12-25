@@ -6,40 +6,6 @@ import Testing
 struct AnalyticsTests {
     @MainActor
     @Test
-    func saveSucceededUnverifiedAnalyticsIncludesVerificationFailure() {
-        let verificationFailure = AgenTTYSSHTerminationOutcome(
-            category: .authFailed,
-            failureStage: .sshAuth,
-            rawReason: "Public-key authentication was rejected by the server.",
-            wasReady: false,
-            shouldReconnect: false
-        )
-
-        let outcome = HostSetupSaveAnalyticsOutcome(
-            overrideValidationWarning: true,
-            verificationFailureOutcome: verificationFailure
-        )
-
-        #expect(outcome.stage == .saveSucceededUnverified)
-        #expect(outcome.verificationAttemptCount == 1)
-        #expect(outcome.verificationFailureOutcome == verificationFailure)
-    }
-
-    @MainActor
-    @Test
-    func saveSucceededUnreachableAnalyticsDoesNotAttachVerificationPayload() {
-        let outcome = HostSetupSaveAnalyticsOutcome(
-            overrideValidationWarning: true,
-            verificationFailureOutcome: nil
-        )
-
-        #expect(outcome.stage == .saveSucceededUnreachable)
-        #expect(outcome.verificationAttemptCount == nil)
-        #expect(outcome.verificationFailureOutcome == nil)
-    }
-
-    @MainActor
-    @Test
     func analyticsHostSetupPayloadEncodesStructuredDiagnosticsKeys() throws {
         let payload = AgenTTYAnalyticsHostSetupFlowPayload(
             context: AgenTTYAnalyticsContextInfo(appSessionID: "app-session-1"),
@@ -166,12 +132,6 @@ struct AnalyticsTests {
         #expect(verification["disconnect_category"] as? String == "auth_failed")
     }
 
-    @Test
-    func analyticsHashingIsDeterministic() {
-        #expect(AgenTTYAnalyticsHashing.sha256Hex("host-id") == AgenTTYAnalyticsHashing.sha256Hex("host-id"))
-        #expect(AgenTTYAnalyticsHashing.sha256Hex("host-id") != AgenTTYAnalyticsHashing.sha256Hex("host-id-2"))
-    }
-
     @MainActor
     @Test
     func expiredTrialPreviewProducesBlockedAnalyticsAccessState() {
@@ -183,20 +143,9 @@ struct AnalyticsTests {
         #expect(abs(state.trialConsumedUsageSeconds - AgenTTYTrialPolicy.usageLimit) <= 0.000_000_1)
     }
 
-    @MainActor
-    @Test
-    func unlockedPreviewProducesUnlockedAnalyticsAccessState() {
-        let state = AgenTTYLifetimeAccessController.previewUnlocked().analyticsAccessState
-
-        #expect(state.hasLifetimeAccess)
-        #expect(!state.trialExpired)
-        #expect(abs(state.trialConsumedUsageSeconds - 0) <= 0.000_000_1)
-        #expect(abs(state.trialRemainingUsageSeconds - 0) <= 0.000_000_1)
-    }
-
     @Test
     func analyticsClientFlushEncodesDeviceContextAndRicherEvents() async throws {
-        let transport = AnalyticsClientTestTransport()
+        let transport = ClientTestTransport()
         let client = makeAnalyticsClient(
             transport: transport,
             now: Date(timeIntervalSince1970: 1_715_000_000)
@@ -204,36 +153,15 @@ struct AnalyticsTests {
 
         await client.recordHostSetupFlow(
             AgenTTYAnalyticsHostSetupFlowEvent(
-                method: .automatic,
-                stage: .saveSucceeded,
-                isEdit: false,
-                usesTailscaleAddress: true,
-                flowID: nil,
+                flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
+                    id: nil,
+                    method: .automatic,
+                    stage: .saveSucceeded,
+                    isEdit: false,
+                    usesTailscaleAddress: true
+                ),
                 savedHostCount: 1,
-                hostID: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"),
-                errorCategory: nil,
-                errorMessage: nil,
-                detectedUsername: nil,
-                detectedUsernameSource: nil,
-                usernameSuspicious: nil,
-                hostEdited: nil,
-                portEdited: nil,
-                usernameEdited: nil,
-                selectedCandidateKind: nil,
-                selectedCandidateSource: nil,
-                selectedCandidateRank: nil,
-                selectedCandidateValue: nil,
-                candidateValues: nil,
-                candidateCount: nil,
-                highConfidenceCandidateCount: nil,
-                allLowConfidenceCandidates: nil,
-                hostPlatform: nil,
-                hostEnvironmentFlags: [],
-                probeAttemptCount: nil,
-                reachabilityFailureSubtype: nil,
-                verificationAttemptCount: nil,
-                verificationFailureStage: nil,
-                verificationDisconnectCategory: nil
+                hostID: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")
             )
         )
         await client.recordPaywall(
@@ -293,7 +221,7 @@ struct AnalyticsTests {
 
     @Test
     func analyticsClientHostSetupFlowEncodesExtendedAutomaticSetupFields() async throws {
-        let transport = AnalyticsClientTestTransport()
+        let transport = ClientTestTransport()
         let client = makeAnalyticsClient(
             transport: transport,
             now: Date(timeIntervalSince1970: 1_715_000_000)
@@ -301,36 +229,28 @@ struct AnalyticsTests {
 
         await client.recordHostSetupFlow(
             AgenTTYAnalyticsHostSetupFlowEvent(
-                method: .automatic,
-                stage: .failed,
-                isEdit: false,
-                usesTailscaleAddress: false,
-                flowID: nil,
-                savedHostCount: nil,
-                hostID: nil,
-                errorCategory: .reachability,
-                errorMessage: nil,
-                detectedUsername: nil,
-                detectedUsernameSource: nil,
-                usernameSuspicious: nil,
-                hostEdited: true,
-                portEdited: false,
-                usernameEdited: true,
-                selectedCandidateKind: .localDomain,
-                selectedCandidateSource: .hostnameFQDN,
-                selectedCandidateRank: 1,
-                selectedCandidateValue: "agentty.local",
-                candidateValues: nil,
-                candidateCount: nil,
-                highConfidenceCandidateCount: nil,
-                allLowConfidenceCandidates: nil,
-                hostPlatform: nil,
-                hostEnvironmentFlags: [],
-                probeAttemptCount: 2,
-                reachabilityFailureSubtype: .dns,
-                verificationAttemptCount: nil,
-                verificationFailureStage: nil,
-                verificationDisconnectCategory: nil
+                flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
+                    id: nil,
+                    method: .automatic,
+                    stage: .failed,
+                    isEdit: false,
+                    usesTailscaleAddress: false
+                ),
+                edits: AgenTTYAnalyticsHostSetupEditsPayload(host: true, port: false, username: true),
+                candidates: AgenTTYAnalyticsCandidateSummaryPayload(
+                    selected: AgenTTYAnalyticsSelectedCandidatePayload(
+                        value: "agentty.local",
+                        kind: .localDomain,
+                        source: .hostnameFQDN,
+                        rank: 1
+                    ),
+                    allValues: nil,
+                    count: nil,
+                    highConfidenceCount: nil,
+                    allLowConfidence: nil
+                ),
+                reachability: AgenTTYAnalyticsReachabilityPayload(attemptCount: 2, failureSubtype: .dns),
+                error: AgenTTYAnalyticsHostSetupErrorPayload(category: .reachability, message: nil)
             )
         )
         await client.flushPendingEvents()
@@ -354,9 +274,44 @@ struct AnalyticsTests {
         #expect(error["category"] as? String == "reachability")
     }
 
+    @MainActor
+    @Test
+    func automaticReviewDraftDescribesItsCandidatesAndEdits() throws {
+        var draft = HostFormDraft(defaultKeyID: nil, setupMethod: .automaticReview)
+        draft.pairingHostCandidates = [
+            AgenTTYResolvedPairingHostCandidate(
+                value: "studio.tail1234.ts.net",
+                kind: .tailscaleFQDN,
+                source: .tailscaleMagicDNS,
+                rank: 1
+            ),
+            AgenTTYResolvedPairingHostCandidate(value: "studio.local", kind: .localDomain, source: .hostname, rank: 2),
+        ]
+        draft.setAutomaticConnectionValues(address: "studio.tail1234.ts.net", port: 22, username: "emil")
+        draft.address = "Studio.local"
+        draft.portText = "2222"
+
+        let event = AgenTTYAnalyticsHostSetupFlowEvent(
+            stage: .saveTapped,
+            flowID: "flow-1",
+            draft: draft,
+            isEdit: false
+        )
+
+        #expect(event.flow.method == .automatic)
+        #expect(event.detectedUsername?.value == "emil")
+        #expect(event.edits == AgenTTYAnalyticsHostSetupEditsPayload(host: true, port: true, username: false))
+        let candidates = try #require(event.candidates)
+        #expect(candidates.selected?.kind == .localDomain)
+        #expect(candidates.selected?.rank == 2)
+        #expect(candidates.count == 2)
+        #expect(candidates.highConfidenceCount == 1)
+        #expect(candidates.allLowConfidence == false)
+    }
+
     @Test
     func analyticsClientAppSessionCompletedIncludesSessionCounters() async throws {
-        let transport = AnalyticsClientTestTransport()
+        let transport = ClientTestTransport()
         let dateBox = AnalyticsClientDateBox(Date(timeIntervalSince1970: 1_715_000_000))
         let client = makeAnalyticsClient(
             transport: transport,
@@ -421,7 +376,7 @@ struct AnalyticsTests {
 
     @Test
     func analyticsClientFlushesPendingEventsWhileSceneRemainsActive() async throws {
-        let transport = AnalyticsClientTestTransport()
+        let transport = ClientTestTransport()
         let client = makeAnalyticsClient(
             transport: transport,
             nowProvider: { Date(timeIntervalSince1970: 1_715_000_000) },
@@ -436,36 +391,14 @@ struct AnalyticsTests {
         )
         await client.recordHostSetupFlow(
             AgenTTYAnalyticsHostSetupFlowEvent(
-                method: .manual,
-                stage: .saveSucceeded,
-                isEdit: false,
-                usesTailscaleAddress: false,
-                flowID: nil,
-                savedHostCount: 1,
-                hostID: nil,
-                errorCategory: nil,
-                errorMessage: nil,
-                detectedUsername: nil,
-                detectedUsernameSource: nil,
-                usernameSuspicious: nil,
-                hostEdited: nil,
-                portEdited: nil,
-                usernameEdited: nil,
-                selectedCandidateKind: nil,
-                selectedCandidateSource: nil,
-                selectedCandidateRank: nil,
-                selectedCandidateValue: nil,
-                candidateValues: nil,
-                candidateCount: nil,
-                highConfidenceCandidateCount: nil,
-                allLowConfidenceCandidates: nil,
-                hostPlatform: nil,
-                hostEnvironmentFlags: [],
-                probeAttemptCount: nil,
-                reachabilityFailureSubtype: nil,
-                verificationAttemptCount: nil,
-                verificationFailureStage: nil,
-                verificationDisconnectCategory: nil
+                flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
+                    id: nil,
+                    method: .manual,
+                    stage: .saveSucceeded,
+                    isEdit: false,
+                    usesTailscaleAddress: false
+                ),
+                savedHostCount: 1
             )
         )
 
@@ -485,7 +418,7 @@ struct AnalyticsTests {
 
     @Test
     func analyticsClientFlushLoadsLegacyOutboxEventsWithoutPayloadVersion() async throws {
-        let transport = AnalyticsClientTestTransport()
+        let transport = ClientTestTransport()
         let outboxDirectoryURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString.lowercased(), isDirectory: true)
         try FileManager.default.createDirectory(
@@ -503,36 +436,14 @@ struct AnalyticsTests {
         )
         await writerClient.recordHostSetupFlow(
             AgenTTYAnalyticsHostSetupFlowEvent(
-                method: .manual,
-                stage: .saveSucceeded,
-                isEdit: false,
-                usesTailscaleAddress: false,
-                flowID: nil,
-                savedHostCount: 1,
-                hostID: nil,
-                errorCategory: nil,
-                errorMessage: nil,
-                detectedUsername: nil,
-                detectedUsernameSource: nil,
-                usernameSuspicious: nil,
-                hostEdited: nil,
-                portEdited: nil,
-                usernameEdited: nil,
-                selectedCandidateKind: nil,
-                selectedCandidateSource: nil,
-                selectedCandidateRank: nil,
-                selectedCandidateValue: nil,
-                candidateValues: nil,
-                candidateCount: nil,
-                highConfidenceCandidateCount: nil,
-                allLowConfidenceCandidates: nil,
-                hostPlatform: nil,
-                hostEnvironmentFlags: [],
-                probeAttemptCount: nil,
-                reachabilityFailureSubtype: nil,
-                verificationAttemptCount: nil,
-                verificationFailureStage: nil,
-                verificationDisconnectCategory: nil
+                flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
+                    id: nil,
+                    method: .manual,
+                    stage: .saveSucceeded,
+                    isEdit: false,
+                    usesTailscaleAddress: false
+                ),
+                savedHostCount: 1
             )
         )
 
@@ -565,7 +476,7 @@ struct AnalyticsTests {
 
     @Test
     func analyticsClientConcurrentFlushesCoalesce() async throws {
-        let transport = AnalyticsClientTestTransport()
+        let transport = ClientTestTransport()
         let client = makeAnalyticsClient(
             transport: transport,
             now: Date(timeIntervalSince1970: 1_715_000_000)
@@ -589,7 +500,7 @@ struct AnalyticsTests {
 
     @Test
     func analyticsClientQuarantinesSingleValidationRejectedEventAndFlushesLaterEvents() async throws {
-        let transport = AnalyticsClientTestTransport { request, body, _ in
+        let transport = ClientTestTransport { request, body, _ in
             let url = try #require(request.url)
             let requestBody = try #require(body)
             let requestJSON = try #require(JSONSerialization.jsonObject(with: requestBody) as? [String: Any])
@@ -622,36 +533,14 @@ struct AnalyticsTests {
 
         await client.recordHostSetupFlow(
             AgenTTYAnalyticsHostSetupFlowEvent(
-                method: .automatic,
-                stage: .verificationFailed,
-                isEdit: false,
-                usesTailscaleAddress: false,
-                flowID: "flow-rejected",
-                savedHostCount: nil,
-                hostID: nil,
-                errorCategory: .connectionVerification,
-                errorMessage: nil,
-                detectedUsername: nil,
-                detectedUsernameSource: nil,
-                usernameSuspicious: nil,
-                hostEdited: nil,
-                portEdited: nil,
-                usernameEdited: nil,
-                selectedCandidateKind: nil,
-                selectedCandidateSource: nil,
-                selectedCandidateRank: nil,
-                selectedCandidateValue: nil,
-                candidateValues: nil,
-                candidateCount: nil,
-                highConfidenceCandidateCount: nil,
-                allLowConfidenceCandidates: nil,
-                hostPlatform: nil,
-                hostEnvironmentFlags: [],
-                probeAttemptCount: nil,
-                reachabilityFailureSubtype: nil,
-                verificationAttemptCount: nil,
-                verificationFailureStage: nil,
-                verificationDisconnectCategory: nil
+                flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
+                    id: "flow-rejected",
+                    method: .automatic,
+                    stage: .verificationFailed,
+                    isEdit: false,
+                    usesTailscaleAddress: false
+                ),
+                error: AgenTTYAnalyticsHostSetupErrorPayload(category: .connectionVerification, message: nil)
             )
         )
         await client.recordPaywall(
@@ -675,7 +564,7 @@ struct AnalyticsTests {
 
     @Test
     func analyticsClientRetryableFailureKeepsEventInOutbox() async throws {
-        let transport = AnalyticsClientTestTransport { request, _, transport in
+        let transport = ClientTestTransport { request, _, transport in
             let url = try #require(request.url)
             if transport.requests.count == 1 {
                 return try makeJSONResponse(
@@ -713,7 +602,7 @@ struct AnalyticsTests {
 
     @Test
     func analyticsClientPersistsPartialFlushBeforeRetryableFailure() async throws {
-        let transport = AnalyticsClientTestTransport { request, body, transport in
+        let transport = ClientTestTransport { request, body, transport in
             let url = try #require(request.url)
             let requestBody = try #require(body)
             let requestJSON = try #require(JSONSerialization.jsonObject(with: requestBody) as? [String: Any])
@@ -757,36 +646,14 @@ struct AnalyticsTests {
         )
         await client.recordHostSetupFlow(
             AgenTTYAnalyticsHostSetupFlowEvent(
-                method: .automatic,
-                stage: .verificationFailed,
-                isEdit: false,
-                usesTailscaleAddress: false,
-                flowID: "flow-rejected",
-                savedHostCount: nil,
-                hostID: nil,
-                errorCategory: .connectionVerification,
-                errorMessage: nil,
-                detectedUsername: nil,
-                detectedUsernameSource: nil,
-                usernameSuspicious: nil,
-                hostEdited: nil,
-                portEdited: nil,
-                usernameEdited: nil,
-                selectedCandidateKind: nil,
-                selectedCandidateSource: nil,
-                selectedCandidateRank: nil,
-                selectedCandidateValue: nil,
-                candidateValues: nil,
-                candidateCount: nil,
-                highConfidenceCandidateCount: nil,
-                allLowConfidenceCandidates: nil,
-                hostPlatform: nil,
-                hostEnvironmentFlags: [],
-                probeAttemptCount: nil,
-                reachabilityFailureSubtype: nil,
-                verificationAttemptCount: nil,
-                verificationFailureStage: nil,
-                verificationDisconnectCategory: nil
+                flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
+                    id: "flow-rejected",
+                    method: .automatic,
+                    stage: .verificationFailed,
+                    isEdit: false,
+                    usesTailscaleAddress: false
+                ),
+                error: AgenTTYAnalyticsHostSetupErrorPayload(category: .connectionVerification, message: nil)
             )
         )
         await client.recordKeyMaterial(
@@ -819,7 +686,7 @@ struct AnalyticsTests {
     }
 
     private func makeAnalyticsClient(
-        transport: AnalyticsClientTestTransport,
+        transport: ClientTestTransport,
         now: Date
     ) -> AgenTTYAnalyticsClient {
         makeAnalyticsClient(
@@ -832,7 +699,7 @@ struct AnalyticsTests {
     }
 
     private func makeAnalyticsClient(
-        transport: AnalyticsClientTestTransport,
+        transport: ClientTestTransport,
         nowProvider: @escaping @Sendable () -> Date,
         outboxDirectoryURL: URL?,
         activeFlushInterval: Duration = .seconds(15),

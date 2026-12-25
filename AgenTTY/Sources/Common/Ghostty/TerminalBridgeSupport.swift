@@ -15,23 +15,11 @@ extension TerminalBridge {
                     id: windowID,
                     index: windowIndex,
                     isActive: isActive,
-                    lineCount: 0,
-                    workingDirectoryPath: workingDirectoryPath,
-                    alternateScreenActive: false,
-                    sessionCreated: nil,
-                    agentTitleProvider: nil,
-                    agentTitleSessionID: nil,
-                    agentCompletedTurnCount: nil,
-                    agentTitleRevision: nil
+                    workingDirectoryPath: workingDirectoryPath
                 )
             }
             // Keep indicator/swipe order as oldest -> newest creation order, independent of tmux index gaps/reuse.
-            .sorted(by: { lhs, rhs in
-                if lhs.id == rhs.id {
-                    return lhs.index < rhs.index
-                }
-                return lhs.id < rhs.id
-            })
+            .sorted { ($0.id, $0.index) < ($1.id, $1.index) }
     }
 
     static func parseTmuxWindowStatesWithLineCounts(from output: String) -> [TmuxWindowState] {
@@ -66,12 +54,7 @@ extension TerminalBridge {
                 )
             }
             // Keep indicator/swipe order as oldest -> newest creation order, independent of tmux index gaps/reuse.
-            .sorted(by: { lhs, rhs in
-                if lhs.id == rhs.id {
-                    return lhs.index < rhs.index
-                }
-                return lhs.id < rhs.id
-            })
+            .sorted { ($0.id, $0.index) < ($1.id, $1.index) }
     }
 
     static func parseTmuxWindowID(_ rawValue: Substring) -> Int? {
@@ -412,20 +395,6 @@ set -e
         }
     }
 
-    struct TerminalWindowSize {
-        let columns: Int
-        let rows: Int
-        let widthPx: Int
-        let heightPx: Int
-
-        init(columns: Int, rows: Int, widthPx: Int, heightPx: Int) {
-            self.columns = max(columns, 1)
-            self.rows = max(rows, 1)
-            self.widthPx = max(widthPx, 0)
-            self.heightPx = max(heightPx, 0)
-        }
-    }
-
     struct ShellStateSignature: Equatable {
         let windowIds: [Int]
         let activePosition: Int
@@ -447,14 +416,14 @@ set -e
         let id: Int
         let index: Int
         let isActive: Bool
-        let lineCount: Int
+        var lineCount = 0
         let workingDirectoryPath: String
-        let alternateScreenActive: Bool
-        let sessionCreated: Int64?
-        let agentTitleProvider: String?
-        let agentTitleSessionID: String?
-        let agentCompletedTurnCount: Int?
-        let agentTitleRevision: Int?
+        var alternateScreenActive = false
+        var sessionCreated: Int64?
+        var agentTitleProvider: String?
+        var agentTitleSessionID: String?
+        var agentCompletedTurnCount: Int?
+        var agentTitleRevision: Int?
 
         var hasAnyAgentTitleMetadata: Bool {
             agentTitleProvider != nil

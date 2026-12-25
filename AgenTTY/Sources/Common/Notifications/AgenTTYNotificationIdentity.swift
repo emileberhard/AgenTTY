@@ -62,17 +62,7 @@ nonisolated enum AgenTTYNotificationDeviceIdentityStore {
     }
 
     private static func loadFromKeychain(serviceName: String) -> AgenTTYNotificationDeviceIdentity? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceName,
-            kSecAttrAccount as String: accountName,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-
-        var result: CFTypeRef?
-        let status = unsafe SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
+        guard let data = try? AgenTTYKeychainItem(service: serviceName, account: accountName).read() else {
             return nil
         }
         return try? JSONDecoder().decode(AgenTTYNotificationDeviceIdentity.self, from: data)
@@ -105,29 +95,12 @@ nonisolated enum AgenTTYNotificationDeviceIdentityStore {
             return false
         }
 
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceName,
-            kSecAttrAccount as String: accountName,
-        ]
-
-        let attributes: [String: Any] = [
-            kSecValueData as String: payload,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-
-        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        if updateStatus == errSecSuccess {
+        do {
+            try AgenTTYKeychainItem(service: serviceName, account: accountName).write(payload)
             return true
-        }
-        guard updateStatus == errSecItemNotFound else {
+        } catch {
             return false
         }
-
-        var addQuery = query
-        addQuery[kSecValueData as String] = payload
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
     }
 
     private static func randomHexString(byteCount: Int) -> String {

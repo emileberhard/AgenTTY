@@ -1,16 +1,18 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::{CloseFrame, Message, close_code};
 use serde::Serialize;
 use thiserror::Error;
 use tokio::sync::mpsc;
 
+use crate::storage::current_epoch_seconds;
+
 const BUFFER_LIMIT_BYTES: usize = 256 * 1024;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct RelayBroker {
     inner: Arc<Mutex<RelayBrokerState>>,
 }
@@ -200,7 +202,6 @@ impl RelayBroker {
     pub fn register_connector_control(
         &self,
         relay_host_id: String,
-        _connector_id: String,
         control_tx: mpsc::UnboundedSender<ConnectorControlMessage>,
     ) -> u64 {
         let mut state = self.inner.lock().expect("relay broker lock poisoned");
@@ -216,10 +217,7 @@ impl RelayBroker {
         );
 
         for (relay_session_id, session) in &mut state.sessions_by_id {
-            if session.relay_host_id != relay_host_id
-                || session.connector_tx.is_some()
-                || session.open_request_control_connection_id == Some(control_connection_id)
-            {
+            if session.relay_host_id != relay_host_id || session.connector_tx.is_some() {
                 continue;
             }
             if control_tx
@@ -478,21 +476,6 @@ impl RelayBrokerState {
     }
 }
 
-impl Default for RelayBroker {
-    fn default() -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(RelayBrokerState::default())),
-        }
-    }
-}
-
-fn current_epoch_seconds() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -569,7 +552,6 @@ mod tests {
         let (control_tx_one, mut control_rx_one) = mpsc::unbounded_channel();
         let control_connection_one = broker.register_connector_control(
             "host-1".to_owned(),
-            "connector-1".to_owned(),
             control_tx_one,
         );
 
@@ -592,7 +574,6 @@ mod tests {
         let (control_tx_two, mut control_rx_two) = mpsc::unbounded_channel();
         broker.register_connector_control(
             "host-1".to_owned(),
-            "connector-1".to_owned(),
             control_tx_two,
         );
 
@@ -608,14 +589,12 @@ mod tests {
         let (control_tx_one, _control_rx_one) = mpsc::unbounded_channel();
         let control_connection_one = broker.register_connector_control(
             "host-1".to_owned(),
-            "connector-1".to_owned(),
             control_tx_one,
         );
 
         let (control_tx_two, mut control_rx_two) = mpsc::unbounded_channel();
         let control_connection_two = broker.register_connector_control(
             "host-1".to_owned(),
-            "connector-1".to_owned(),
             control_tx_two,
         );
 

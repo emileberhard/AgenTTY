@@ -72,9 +72,6 @@ nonisolated final class ChaCha20Poly1305TransportProtection: NIOSSHTransportProt
     private var inbound: DirectionalKeys
     private var outbound: DirectionalKeys
 
-    /// The sequence number ``decryptFirstBlock(_:)`` should use for the next
-    /// packet, tracked because NIOSSH does not pass one to that method.
-    private var nextInboundSequenceNumber: UInt32?
     /// The sequence number the pending packet's length field was decrypted with.
     private var pendingInboundSequenceNumber: UInt32?
 
@@ -96,30 +93,12 @@ nonisolated final class ChaCha20Poly1305TransportProtection: NIOSSHTransportProt
 
     // MARK: - Inbound
 
-    /// Decrypts the 4-byte length field in place.
-    ///
-    /// NIOSSH does not hand a sequence number to this method, but this cipher
-    /// derives the length keystream from exactly that value, so it has to be
-    /// tracked here. The parser calls `decryptFirstBlock` and
-    /// `decryptAndVerifyRemainingPacket` strictly in pairs, in order, so after
-    /// the first packet the next number is simply the previous one plus one.
-    ///
-    /// The number for the *first* packet after keys are installed cannot be
-    /// derived from the current NIOSSH API at all — it depends on how many
-    /// cleartext packets preceded `SSH_MSG_NEWKEYS`. Registering this scheme
-    /// therefore requires the fork to pass the parser's sequence number in (a
-    /// `sequenceNumber:` parameter on `decryptFirstBlock`, which is what
-    /// OpenSSH's own `chachapoly_get_length` takes); until then this entry point
-    /// fails closed rather than guessing.
+    /// Decrypts the 4-byte length field in place, using the sequence number the
+    /// SSH fork passes in. The protocol also requires the form without one, which
+    /// this cipher cannot serve.
     func decryptFirstBlock(_ source: inout ByteBuffer) throws {
-        guard let sequenceNumber = nextInboundSequenceNumber else {
-            throw ChaCha20Poly1305TransportProtectionError.inboundSequenceNumberUnavailable
-        }
-        try decryptFirstBlock(&source, sequenceNumber: sequenceNumber)
+        throw ChaCha20Poly1305TransportProtectionError.inboundSequenceNumberUnavailable
     }
-
-    /// Sequence-number-explicit form of ``decryptFirstBlock(_:)``; this is the
-    /// shape the fork should call.
     func decryptFirstBlock(_ source: inout ByteBuffer, sequenceNumber: UInt32) throws {
         guard source.readableBytes >= Self.cipherBlockSize,
               let ciphertext = source.getBytes(at: source.readerIndex, length: Self.lengthFieldSize)
@@ -252,7 +231,6 @@ nonisolated final class ChaCha20Poly1305TransportProtection: NIOSSHTransportProt
         }
 
         pendingInboundSequenceNumber = nil
-        nextInboundSequenceNumber = sequenceNumber &+ 1
 
         // Write the payload over the tail of the slice, then hand back exactly
         // that region. The parser requires the whole slice to be consumed.

@@ -83,14 +83,6 @@ nonisolated enum AgenTTYHostConnectionMethod: String, Equatable, Sendable {
     }
 }
 
-struct AgenTTYHostConnectionMethodStatus: Equatable, Sendable {
-    let method: AgenTTYHostConnectionMethod
-
-    init(method: AgenTTYHostConnectionMethod) {
-        self.method = method
-    }
-}
-
 struct AgenTTYHostConnectionStatusResolution: Equatable, Sendable {
     let method: AgenTTYHostConnectionMethod
     let isReachable: Bool
@@ -171,57 +163,32 @@ nonisolated enum AgenTTYHostConnectionMethodResolver {
                 port: host.port,
                 timeoutSeconds: 2
             )
-            return currentStatusResolution(
-                liveMethod: liveMethod,
-                isActiveHostConnected: isActiveHostConnected,
-                directMethod: directMethod,
-                isDirectlyReachable: true,
-                directFailureMessage: nil,
-                supportsRelayFallback: supportsRelayFallback,
-                isRelayReachable: nil,
-                relayFailureMessage: nil
-            )
         } catch {
             directFailureMessage = error.localizedDescription
         }
 
-        guard supportsRelayFallback, let relayHostID = host.relayHostID, !relayHostID.isEmpty else {
-            return currentStatusResolution(
-                liveMethod: liveMethod,
-                isActiveHostConnected: isActiveHostConnected,
-                directMethod: directMethod,
-                isDirectlyReachable: false,
-                directFailureMessage: directFailureMessage,
-                supportsRelayFallback: false,
-                isRelayReachable: nil,
-                relayFailureMessage: nil
-            )
+        var isRelayReachable: Bool?
+        var relayFailureMessage: String?
+        if directFailureMessage != nil, supportsRelayFallback, let relayHostID = host.relayHostID {
+            do {
+                _ = try await AgenTTYSSHRelayClient.shared.issueRelaySession(relayHostID: relayHostID)
+                isRelayReachable = true
+            } catch {
+                isRelayReachable = false
+                relayFailureMessage = error.localizedDescription
+            }
         }
 
-        do {
-            _ = try await AgenTTYSSHRelayClient.shared.issueRelaySession(relayHostID: relayHostID)
-            return currentStatusResolution(
-                liveMethod: liveMethod,
-                isActiveHostConnected: isActiveHostConnected,
-                directMethod: directMethod,
-                isDirectlyReachable: false,
-                directFailureMessage: directFailureMessage,
-                supportsRelayFallback: true,
-                isRelayReachable: true,
-                relayFailureMessage: nil
-            )
-        } catch {
-            return currentStatusResolution(
-                liveMethod: liveMethod,
-                isActiveHostConnected: isActiveHostConnected,
-                directMethod: directMethod,
-                isDirectlyReachable: false,
-                directFailureMessage: directFailureMessage,
-                supportsRelayFallback: true,
-                isRelayReachable: false,
-                relayFailureMessage: error.localizedDescription
-            )
-        }
+        return currentStatusResolution(
+            liveMethod: liveMethod,
+            isActiveHostConnected: isActiveHostConnected,
+            directMethod: directMethod,
+            isDirectlyReachable: directFailureMessage == nil,
+            directFailureMessage: directFailureMessage,
+            supportsRelayFallback: supportsRelayFallback,
+            isRelayReachable: isRelayReachable,
+            relayFailureMessage: relayFailureMessage
+        )
     }
 
     static func resolveDirectMethod(for host: AgenTTYHost) async -> AgenTTYHostConnectionMethod? {

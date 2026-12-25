@@ -64,6 +64,15 @@ nonisolated enum AgenTTYAutomaticSetupPendingState: Equatable, Sendable, Codable
         }
     }
 
+    var statusMessage: String {
+        switch self {
+        case .claiming:
+            "Claiming pairing session..."
+        case .claimed:
+            "Waiting for the host to finish setup..."
+        }
+    }
+
     func isExpired(at date: Date = .init()) -> Bool {
         switch self {
         case .claiming(let claim):
@@ -115,14 +124,6 @@ nonisolated enum AgenTTYAutomaticSetupPendingStateStore {
                 return nil
             }
             return state
-        }
-
-        if let legacySession = try? decoder.decode(AgenTTYAutomaticSetupPendingSession.self, from: data) {
-            if legacySession.isExpired(at: date) {
-                userDefaults.removeObject(forKey: storageKey)
-                return nil
-            }
-            return .claimed(legacySession)
         }
 
         userDefaults.removeObject(forKey: storageKey)

@@ -61,8 +61,7 @@ nonisolated enum AgenTTYBatchTranscription {
         TranscriptionEngine(
             provider: EsmaGeminiDictationProvider(
                 router: try AgenTTYDictation.router(),
-                model: model,
-                thinkingLevel: .low
+                model: model
             )
         )
     }

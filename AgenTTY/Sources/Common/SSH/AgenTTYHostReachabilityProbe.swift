@@ -1,7 +1,7 @@
 import Foundation
 @unsafe @preconcurrency import Network
 
-enum AgenTTYHostReachabilityFailureSubtype: String, Codable, Hashable, Sendable {
+nonisolated enum AgenTTYHostReachabilityFailureSubtype: String, Codable, Hashable, Sendable {
     case dns
     case timeout
     case connectionRefused = "connection_refused"
@@ -78,18 +78,7 @@ nonisolated enum AgenTTYHostReachabilityGuidance {
             return AgenTTYSSHRecoveryDescription(
                 title: "Couldn't Reach Host",
                 message: error.localizedDescription,
-                suggestions: [
-                    AgenTTYSSHRecoverySuggestion(
-                        icon: "wifi",
-                        title: "Check the network path",
-                        subtitle: "Use the same LAN, a public address, or Tailscale on both devices."
-                    ),
-                    AgenTTYSSHRecoverySuggestion(
-                        icon: "point.3.connected.trianglepath.dotted",
-                        title: "Verify SSH is listening",
-                        subtitle: "Confirm that SSH is running on the selected port for this host."
-                    ),
-                ]
+                suggestions: AgenTTYSSHRecoveryGuidance.unreachableSuggestions
             )
         }
     }
@@ -151,8 +140,6 @@ nonisolated enum AgenTTYHostReachabilityProbe {
                             connection: connection,
                             result: .failure(reachabilityFailure(host: normalizedHost, port: port, error: error))
                         )
-                    case .cancelled:
-                        break
                     default:
                         break
                     }
@@ -171,36 +158,12 @@ nonisolated enum AgenTTYHostReachabilityProbe {
         port: Int,
         error: NWError
     ) -> AgenTTYHostReachabilityError {
-        switch error {
-        case .dns:
-            return .failed(
-                host: host,
-                port: port,
-                reason: error.localizedDescription,
-                subtype: .dns
-            )
-        case .posix(let code):
-            return .failed(
-                host: host,
-                port: port,
-                reason: error.localizedDescription,
-                subtype: failureSubtype(for: code)
-            )
-        case .tls, .wifiAware:
-            return .failed(
-                host: host,
-                port: port,
-                reason: error.localizedDescription,
-                subtype: .other
-            )
-        @unknown default:
-            return .failed(
-                host: host,
-                port: port,
-                reason: error.localizedDescription,
-                subtype: .other
-            )
+        let subtype: AgenTTYHostReachabilityFailureSubtype = switch error {
+        case .dns: .dns
+        case .posix(let code): failureSubtype(for: code)
+        default: .other
         }
+        return .failed(host: host, port: port, reason: error.localizedDescription, subtype: subtype)
     }
 
     private static func failureSubtype(

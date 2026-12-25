@@ -150,10 +150,7 @@ nonisolated final class ExecCommandChannelHandler: ChannelInboundHandler, @unche
 
         let totalBytes = capturedOutputBytes.count + bytes.count
         if totalBytes > maxCapturedOutputBytes {
-            let overflow = totalBytes - maxCapturedOutputBytes
-            if overflow > 0 {
-                capturedOutputBytes.removeFirst(overflow)
-            }
+            capturedOutputBytes.removeFirst(totalBytes - maxCapturedOutputBytes)
             didTruncateOutput = true
         }
 

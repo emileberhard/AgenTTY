@@ -122,93 +122,60 @@ nonisolated final class AgenTTYSSHAuthenticationDelegate: NIOSSHClientUserAuthen
         availableMethods: NIOSSHAvailableUserAuthenticationMethods,
         nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
     ) {
+        let username: String
         switch authentication {
-        case .privateKey(let username, _):
+        case .privateKey(let keyUsername, _):
             guard availableMethods.contains(.publicKey) else {
                 EsmaLog.ssh.error(
                     "server does not support public key auth; methods=\(String(describing: availableMethods), privacy: .public)"
                 )
-                failureRecorder.record(
-                    AgenTTYSSHTerminationOutcome(
-                        category: .authFailed,
-                        failureStage: .sshAuth,
-                        rawReason: AgenTTYSSHAuthenticationError.publicKeyMethodUnavailable.localizedDescription,
-                        wasReady: false,
-                        shouldReconnect: false
-                    )
-                )
-                nextChallengePromise.fail(AgenTTYSSHAuthenticationError.publicKeyMethodUnavailable)
+                reject(.publicKeyMethodUnavailable, nextChallengePromise)
                 return
             }
-
             guard !pendingOffers.isEmpty else {
-                let rejection = AgenTTYSSHAuthenticationError.publicKeyAuthenticationRejected(
-                    attemptedAlgorithms: attemptedSignatureAlgorithms
-                )
                 let tried = attemptedSignatureAlgorithms.joined(separator: ",")
                 EsmaLog.ssh.error(
                     "public key auth rejected by server; tried=\(tried, privacy: .public)"
                 )
-                failureRecorder.record(
-                    AgenTTYSSHTerminationOutcome(
-                        category: .authFailed,
-                        failureStage: .sshAuth,
-                        rawReason: rejection.localizedDescription,
-                        wasReady: false,
-                        shouldReconnect: false
-                    )
+                reject(
+                    .publicKeyAuthenticationRejected(attemptedAlgorithms: attemptedSignatureAlgorithms),
+                    nextChallengePromise
                 )
-                nextChallengePromise.fail(rejection)
                 return
             }
-
-            nextChallengePromise.succeed(
-                NIOSSHUserAuthenticationOffer(
-                    username: username,
-                    serviceName: "ssh-connection",
-                    offer: pendingOffers.removeFirst()
-                )
-            )
-        case .password(let username, _):
+            username = keyUsername
+        case .password(let passwordUsername, _):
             guard availableMethods.contains(.password) else {
                 EsmaLog.ssh.error(
                     "server does not support password auth; methods=\(String(describing: availableMethods), privacy: .public)"
                 )
-                failureRecorder.record(
-                    AgenTTYSSHTerminationOutcome(
-                        category: .authFailed,
-                        failureStage: .sshAuth,
-                        rawReason: AgenTTYSSHAuthenticationError.passwordMethodUnavailable.localizedDescription,
-                        wasReady: false,
-                        shouldReconnect: false
-                    )
-                )
-                nextChallengePromise.fail(AgenTTYSSHAuthenticationError.passwordMethodUnavailable)
+                reject(.passwordMethodUnavailable, nextChallengePromise)
                 return
             }
-
             guard !pendingOffers.isEmpty else {
                 EsmaLog.ssh.error("password auth rejected by server")
-                failureRecorder.record(
-                    AgenTTYSSHTerminationOutcome(
-                        category: .authFailed,
-                        failureStage: .sshAuth,
-                        rawReason: AgenTTYSSHAuthenticationError.passwordAuthenticationRejected.localizedDescription,
-                        wasReady: false,
-                        shouldReconnect: false
-                    )
-                )
-                nextChallengePromise.fail(AgenTTYSSHAuthenticationError.passwordAuthenticationRejected)
+                reject(.passwordAuthenticationRejected, nextChallengePromise)
                 return
             }
-
-            nextChallengePromise.succeed(
-                NIOSSHUserAuthenticationOffer(
-                    username: username,
-                    serviceName: "ssh-connection",
-                    offer: pendingOffers.removeFirst()
-                )
-            )
+            username = passwordUsername
         }
+
+        nextChallengePromise.succeed(
+            NIOSSHUserAuthenticationOffer(
+                username: username,
+                serviceName: "ssh-connection",
+                offer: pendingOffers.removeFirst()
+            )
+        )
+    }
+
+    private func reject(
+        _ error: AgenTTYSSHAuthenticationError,
+        _ nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
+    ) {
+        failureRecorder.record(
+            SSHClientSession.connectFailureOutcome(for: error, rawReason: error.localizedDescription)
+        )
+        nextChallengePromise.fail(error)
     }
 }

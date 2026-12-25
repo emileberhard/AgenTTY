@@ -73,7 +73,6 @@ async fn shutdown_signal(relay_broker: RelayBroker) {
         let _ = tokio::signal::ctrl_c().await;
     };
 
-    #[cfg(unix)]
     let terminate = async {
         use tokio::signal::unix::{SignalKind, signal};
 
@@ -84,9 +83,6 @@ async fn shutdown_signal(relay_broker: RelayBroker) {
             Err(_) => std::future::pending::<()>().await,
         }
     };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
 
     tokio::select! {
         _ = ctrl_c => {}

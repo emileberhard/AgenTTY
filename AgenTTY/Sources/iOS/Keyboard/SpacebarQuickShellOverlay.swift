@@ -11,8 +11,6 @@ enum SpacebarQuickShellOverlayLayout {
     static let gapFromSpacebar: CGFloat = 42
     static let openAnimation: Animation = .spring(duration: 0.32, bounce: 0.24)
     static let closeAnimation: Animation = .spring(duration: 0.18, bounce: 0.04)
-    static let hiddenScaleX: CGFloat = 0.78
-    static let hiddenScaleY: CGFloat = 0.64
     static let hiddenRiseOffset: CGFloat = 18
     static let highlightSelectionAnimation: Animation = .spring(duration: 0.2, bounce: 0.18)
     static let glassHoverAnimation: Animation = .spring(duration: 0.2, bounce: 0.16)
@@ -82,19 +80,6 @@ enum SpacebarQuickShellOverlayLayout {
         }
 
         return frames
-    }
-
-    static func localCardFrame(index: Int, shellCount: Int) -> CGRect {
-        guard index >= 0 else { return .zero }
-        let columns = columnCount(for: shellCount)
-        let rows = rowCount(for: shellCount)
-        let cardWidth = cardWidth(for: shellCount)
-        let rowFromBottom = index / columns
-        let column = index % columns
-        let row = (rows - 1) - rowFromBottom
-        let x = containerPadding + (CGFloat(column) * (cardWidth + cardSpacing))
-        let y = containerPadding + (CGFloat(row) * (cardHeight + cardSpacing))
-        return CGRect(x: x, y: y, width: cardWidth, height: cardHeight)
     }
 
     static func shellIndex(forRow row: Int, column: Int, shellCount: Int) -> Int? {
@@ -181,20 +166,15 @@ struct SpacebarQuickShellOverlay: View {
                         if let shellIndex = cell.shellIndex {
                             let shellCard = shellCards[shellIndex]
                             let isHighlighted = highlightedWindowID == shellCard.windowID
-                            let hoverProgress: CGFloat = if shellIndex < absoluteCardFrames.count {
-                                SpacebarQuickShellOverlayLayout.hoverProgress(
-                                    for: hoverLocation,
-                                    in: absoluteCardFrames[shellIndex],
-                                    isHighlighted: isHighlighted
-                                )
-                            } else {
-                                isHighlighted ? 1 : 0
-                            }
+                            let hoverProgress = SpacebarQuickShellOverlayLayout.hoverProgress(
+                                for: hoverLocation,
+                                in: absoluteCardFrames[shellIndex],
+                                isHighlighted: isHighlighted
+                            )
 
                             SpacebarQuickShellCardView(
                                 shellCard: shellCard,
                                 isHighlighted: isHighlighted,
-                                showSelectionStroke: isHighlighted,
                                 hoverProgress: hoverProgress,
                                 cardWidth: cardWidth,
                                 glassNamespace: shellGlassNamespace
@@ -227,7 +207,6 @@ struct SpacebarQuickShellOverlay: View {
 struct SpacebarQuickShellCardView: View {
     let shellCard: ShellIndicatorState.SpacebarShellCard
     let isHighlighted: Bool
-    let showSelectionStroke: Bool
     let hoverProgress: CGFloat
     let cardWidth: CGFloat
     let glassNamespace: Namespace.ID
@@ -267,22 +246,22 @@ struct SpacebarQuickShellCardView: View {
     }
 
     private var selectedStrokeOpacity: Double {
-        guard showSelectionStroke else { return 0 }
+        guard isHighlighted else { return 0 }
         return 0.82 + (Double(effectiveHoverProgress) * 0.18)
     }
 
     private var selectedStrokeLineWidth: CGFloat {
-        guard showSelectionStroke else { return 0 }
+        guard isHighlighted else { return 0 }
         return 2.0 + (0.8 * effectiveHoverProgress)
     }
 
     private var selectedStrokeGlowOpacity: Double {
-        guard showSelectionStroke else { return 0 }
+        guard isHighlighted else { return 0 }
         return 0.24 + (Double(effectiveHoverProgress) * 0.24)
     }
 
     private var selectedStrokeGlowRadius: CGFloat {
-        guard showSelectionStroke else { return 0 }
+        guard isHighlighted else { return 0 }
         return 3 + (2 * effectiveHoverProgress)
     }
 
@@ -398,6 +377,3 @@ nonisolated struct SpacebarQuickShellCardGlassShape: Shape {
             .path(in: expandedRect)
     }
 }
-
-// iOS-style key press callout: wide bubble on top, straight diagonal "shoulders" narrowing
-// down to a key-width section that exactly covers the pressed key — eliminating the bottom seam.

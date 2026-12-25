@@ -21,50 +21,25 @@ enum VisualLayering {
         static let modifierHintElevatedRow: Double = 200
         static let keyCalloutElevatedRow: Double = 300
 
-        private static func elevatedRowBandBase(
-            _ bandBase: Double,
-            rowIndex: Int,
-            rowCount: Int
-        ) -> Double {
-            guard rowCount > 0 else { return bandBase }
-            let clampedIndex = min(max(rowIndex, 0), rowCount - 1)
-            // Within elevated bands, lower rows get slightly higher depth so
-            // upward-extending affordances never slip under the rows above.
-            return bandBase + Double(clampedIndex)
-        }
-
-        static func baseRow(rowIndex: Int, rowCount: Int) -> Double {
-            guard rowCount > 0 else { return 0 }
-            let clampedIndex = min(max(rowIndex, 0), rowCount - 1)
-            // Preserve a stable top-to-bottom default ordering for non-special rows.
-            return baseRowBandUpperBound - Double(clampedIndex)
-        }
 
         static func resolvedZIndex(
             rowIndex: Int,
             rowCount: Int,
             isModifierHintElevated: Bool,
-            hasActiveKeyCallout: Bool,
-            isBottomRow: Bool
+            hasActiveKeyCallout: Bool
         ) -> Double {
+            // Lower rows get slightly higher depth inside elevated bands so
+            // upward-extending affordances never slip under the rows above.
             if hasActiveKeyCallout {
-                return elevatedRowBandBase(
-                    keyCalloutElevatedRow,
-                    rowIndex: rowIndex,
-                    rowCount: rowCount
-                )
+                return keyCalloutElevatedRow + Double(rowIndex)
             }
             if isModifierHintElevated {
-                return elevatedRowBandBase(
-                    modifierHintElevatedRow,
-                    rowIndex: rowIndex,
-                    rowCount: rowCount
-                )
+                return modifierHintElevatedRow + Double(rowIndex)
             }
-            if isBottomRow {
+            if rowIndex == rowCount - 1 {
                 return bottomRowOverlayHost
             }
-            return baseRow(rowIndex: rowIndex, rowCount: rowCount)
+            return baseRowBandUpperBound - Double(rowIndex)
         }
     }
 

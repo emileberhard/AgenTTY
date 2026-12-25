@@ -18,11 +18,11 @@ private enum SSHKeyCreationMethod: String, CaseIterable {
 }
 
 private struct SSHKeyFormDraft {
-    var name: String
-    var keyType: SSHKeyType
-    var creationMethod: SSHKeyCreationMethod
-    var importedKeyText: String
-    var importedKeyPassphrase: String
+    var name = ""
+    var keyType: SSHKeyType = .ed25519
+    var creationMethod: SSHKeyCreationMethod = .generate
+    var importedKeyText = ""
+    var importedKeyPassphrase = ""
 
     var normalizedName: String {
         name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -36,20 +36,11 @@ private struct SSHKeyFormDraft {
         !importedKeyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    init() {
-        name = ""
-        keyType = .ed25519
-        creationMethod = .generate
-        importedKeyText = ""
-        importedKeyPassphrase = ""
-    }
+    init() {}
 
     init(from key: AgenTTYSSHKey) {
         name = key.name
         keyType = key.keyType
-        creationMethod = .generate
-        importedKeyText = ""
-        importedKeyPassphrase = ""
     }
 }
 
@@ -395,9 +386,7 @@ private struct SSHKeyDetailView: View {
                 .onSubmit { commitSave() }
         }
         .padding(.vertical, 4)
-        .listRowBackground(
-            focusedField == .passphrase ? AppTheme.surfaceOrnamentFill : AppTheme.sheetListRowBackground
-        )
+        .listRowBackground(AppTheme.sheetListRowBackground)
     }
 
     private func detailRow(icon: String, label: String, value: String, monospaced: Bool = false) -> some View {
@@ -412,19 +401,11 @@ private struct SSHKeyDetailView: View {
 
             Spacer(minLength: 4)
 
-            if monospaced {
-                Text(value)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(AppTheme.secondaryText)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            } else {
-                Text(value)
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.secondaryText)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
+            Text(value)
+                .font(monospaced ? .caption.monospaced() : .caption)
+                .foregroundStyle(AppTheme.secondaryText)
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
         .padding(.vertical, 4)
         .listRowBackground(AppTheme.sheetListRowBackground)

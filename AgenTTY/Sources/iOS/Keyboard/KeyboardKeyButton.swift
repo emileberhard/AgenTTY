@@ -602,7 +602,7 @@ struct KeyButton: View {
     }
 
     private var spacebarFillColor: Color {
-        return isPressed ? AppTheme.keySpacePressed : AppTheme.keySpaceIdle
+        return isPressed ? AppTheme.keyCharacterPressed : AppTheme.keyCharacterIdle
     }
 
     private var spacebarVisualOpacity: Double {
@@ -683,7 +683,7 @@ struct KeyButton: View {
             keyboardState.clearLifecycleUndoCandidate()
             keyboardState.beginPendingSpacePress()
             isPressed = true
-            KeyboardHaptics.keyTap(style: .space)
+            AppHaptics.shared.playKeyTap(style: .space)
         }
 
         if spacebarLongPressTask == nil {
@@ -743,7 +743,7 @@ struct KeyButton: View {
         withAnimation(modifierLockHintAppearAnimation) {
             isModifierLockHintVisible = true
         }
-        KeyboardHaptics.modifierSlideLockActivation()
+        AppHaptics.shared.play(.modifierSlideLockActivation)
     }
 
     private func handleDefinitionChange(from oldDefinition: KeyDefinition, to newDefinition: KeyDefinition) {
@@ -815,7 +815,7 @@ struct KeyButton: View {
         }
         if nextTarget != nil {
             hasEverHoveredChordTarget = true
-            KeyboardHaptics.selectionChanged()
+            AppHaptics.shared.play(.selectionChanged)
         }
     }
 
@@ -845,13 +845,11 @@ struct KeyButton: View {
         spacebarLongPressTask = Task.immediate {
             let sleepNanoseconds = UInt64(self.spacebarLongPressDuration * 1_000_000_000)
             try? await Task.sleep(nanoseconds: sleepNanoseconds)
-            await MainActor.run {
-                guard self.isPressed else { return }
-                guard self.keyboardState.isInputEnabled else { return }
-                guard !self.isSpacebarQuickMenuVisible else { return }
+            guard self.isPressed else { return }
+            guard self.keyboardState.isInputEnabled else { return }
+            guard !self.isSpacebarQuickMenuVisible else { return }
 
-                self.presentSpacebarQuickMenuFromLongPress()
-            }
+            self.presentSpacebarQuickMenuFromLongPress()
         }
     }
 
@@ -867,15 +865,13 @@ struct KeyButton: View {
         modifierLockHintTask = Task.immediate {
             let sleepNanoseconds = UInt64(self.modifierLockHintHoldDelay * 1_000_000_000)
             try? await Task.sleep(nanoseconds: sleepNanoseconds)
-            await MainActor.run {
-                guard self.isPressed else { return }
-                guard self.keyboardState.isInputEnabled else { return }
-                guard self.definition.action.isChordModifier else { return }
-                guard !self.isModifierSlideLockArmed else { return }
-                guard !self.isLockedModifier else { return }
-                withAnimation(self.modifierLockHintAppearAnimation) {
-                    self.isModifierLockHintVisible = true
-                }
+            guard self.isPressed else { return }
+            guard self.keyboardState.isInputEnabled else { return }
+            guard self.definition.action.isChordModifier else { return }
+            guard !self.isModifierSlideLockArmed else { return }
+            guard !self.isLockedModifier else { return }
+            withAnimation(self.modifierLockHintAppearAnimation) {
+                self.isModifierLockHintVisible = true
             }
         }
     }
@@ -947,7 +943,7 @@ struct KeyButton: View {
             spacebarShellHoverLocation = nil
             isSpacebarQuickMenuVisible = true
         }
-        KeyboardHaptics.spacebarQuickMenuPop()
+        AppHaptics.shared.play(.spacebarQuickMenuPop)
     }
 
     private func updateHighlightedSpacebarShellWindowID(for touchLocation: CGPoint) {
@@ -956,7 +952,7 @@ struct KeyButton: View {
         guard nextWindowID != previousWindowID else { return }
         highlightedSpacebarShellWindowID = nextWindowID
         if nextWindowID != nil {
-            KeyboardHaptics.selectionChanged()
+            AppHaptics.shared.play(.selectionChanged)
         }
     }
 
@@ -966,7 +962,6 @@ struct KeyButton: View {
             keyWidth: width,
             shellCount: spacebarShellCards.count
         )
-        guard frames.count == spacebarShellCards.count else { return nil }
 
         for (index, frame) in frames.enumerated() where frame.contains(touchLocation) {
             return spacebarShellCards[index].windowID
@@ -987,7 +982,7 @@ struct KeyButton: View {
         guard renderInput.isHostInteractionAvailable else { return }
         guard let onSpacebarShellCardSelect else { return }
         keyboardState.clearLifecycleUndoCandidate()
-        KeyboardHaptics.keyTap(style: .action)
+        AppHaptics.shared.playKeyTap(style: .action)
         onSpacebarShellCardSelect(windowID)
     }
 
@@ -1051,7 +1046,7 @@ struct KeyButton: View {
             } else {
                 .dictationStartTouchDown
             }
-            KeyboardHaptics.runFeedbackFirstAction(event) {
+            AppHaptics.shared.play(event) {
                 self.executeAction()
             }
             return
@@ -1083,13 +1078,13 @@ struct KeyButton: View {
             isModifierSlideLockArmed = false
             modifierSlideLockVisualProgress = 0
             startModifierLockHintTask()
-            KeyboardHaptics.keyTap(style: .modifier)
+            AppHaptics.shared.playKeyTap(style: .modifier)
             return
         }
 
         flushPendingSpacePressIfNeeded()
         // Keep sensory feedback ordered with touch-down before enqueueing bytes.
-        KeyboardHaptics.keyTap(style: definition.style)
+        AppHaptics.shared.playKeyTap(style: definition.style)
         executeAction()
         keyboardState.recordLifecycleUndoCandidate(for: definition.action)
         startRepeatTimer()
@@ -1111,13 +1106,13 @@ struct KeyButton: View {
         guard !isModifierSlideLockArmed else {
             _ = keyboardState.endModifierHold(modifier)
             keyboardState.lockModifierFromSlideGesture(modifier)
-            KeyboardHaptics.modifierSlideLockConfirmation()
+            AppHaptics.shared.playModifierSlideLockConfirmation()
             return
         }
 
         if let slideChordTarget = modifierSlideChordTarget {
             keyboardState.clearLifecycleUndoCandidate()
-            KeyboardHaptics.keyTap(style: slideChordTarget.style)
+            AppHaptics.shared.playKeyTap(style: slideChordTarget.style)
             inputRouter.handleKeyAction(slideChordTarget.action, keyboardState: keyboardState)
             keyboardState.recordLifecycleUndoCandidate(for: slideChordTarget.action)
             _ = keyboardState.endModifierHold(modifier)
@@ -1254,7 +1249,7 @@ struct KeyButton: View {
             if renderInput.isDictationCaptureActive {
                 return isPressed ? AppTheme.destructiveKeyPressed : AppTheme.destructiveKey
             }
-            return isPressed ? AppTheme.actionKeyPressed : AppTheme.actionKey
+            return isPressed ? AppTheme.keyModifierPressed : AppTheme.keyModifierIdle
         }
 
         if isLockedModifier {
@@ -1270,20 +1265,14 @@ struct KeyButton: View {
         }
 
         switch definition.style {
-        case .character:
+        case .character, .space:
             return isPressed
                 ? AppTheme.keyCharacterPressed
                 : AppTheme.keyCharacterIdle
-        case .modifier:
+        case .modifier, .action:
             return isPressed
                 ? AppTheme.keyModifierPressed
                 : AppTheme.keyModifierIdle
-        case .action:
-            return isPressed ? AppTheme.actionKeyPressed : AppTheme.actionKey
-        case .space:
-            return isPressed
-                ? AppTheme.keySpacePressed
-                : AppTheme.keySpaceIdle
         }
     }
 

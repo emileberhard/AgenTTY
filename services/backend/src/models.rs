@@ -286,10 +286,6 @@ impl AnalyticsEventType {
             Self::KeyMaterialEvent => "key_material_event",
         }
     }
-
-    pub fn carries_access_state(self) -> bool {
-        matches!(self, Self::AppSessionCompleted | Self::AccessStateSnapshot)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -406,43 +402,10 @@ pub enum AnalyticsHostSetupErrorCategory {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AnalyticsHostCandidateKind {
-    TailscaleShort,
-    TailscaleFqdn,
-    Fqdn,
-    SingleLabel,
-    LocalDomain,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AnalyticsHostCandidateSource {
-    ScutilHostname,
-    ScutilLocalhostname,
-    HostnameFqdn,
-    Hostname,
-    OsHostname,
-    EnvHostname,
-    TailscaleShort,
-    TailscaleMagicdns,
-    LegacyHostnameCandidates,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AnalyticsHostEnvironmentFlag {
-    Container,
-    Wsl,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AnalyticsHostPlatform {
-    Linux,
-    Macos,
-}
+pub type AnalyticsHostCandidateKind = PairingHostCandidateKind;
+pub type AnalyticsHostCandidateSource = PairingHostCandidateSource;
+pub type AnalyticsHostEnvironmentFlag = PairingHostEnvironmentFlag;
+pub type AnalyticsHostPlatform = PairingPlatform;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1157,7 +1120,7 @@ pub struct AnalyticsPaywallPayloadV2 {
     pub access_state: AnalyticsAccessStatePayloadV2,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct AnalyticsSensitiveContext {
     pub raw_detected_username: Option<String>,
     pub raw_selected_candidate_value: Option<String>,
@@ -1599,11 +1562,8 @@ impl AnalyticsParsedEventPayload {
                         .reason
                         .take()
                         .map(|reason| AnalyticsSensitiveContext {
-                            raw_detected_username: None,
-                            raw_selected_candidate_value: None,
-                            raw_candidate_values_json: None,
                             raw_disconnect_reason: Some(reason.into_inner()),
-                            raw_error_detail: None,
+                            ..Default::default()
                         });
                 Ok(AnalyticsStoredPayload {
                     payload_json: serde_json::to_string(&payload)
@@ -1614,11 +1574,8 @@ impl AnalyticsParsedEventPayload {
             Self::PurchaseFlow(mut payload) => {
                 let sensitive_context =
                     payload.error.take().map(|error| AnalyticsSensitiveContext {
-                        raw_detected_username: None,
-                        raw_selected_candidate_value: None,
-                        raw_candidate_values_json: None,
-                        raw_disconnect_reason: None,
                         raw_error_detail: Some(error.message.into_inner()),
+                        ..Default::default()
                     });
                 Ok(AnalyticsStoredPayload {
                     payload_json: serde_json::to_string(&payload)
@@ -1627,69 +1584,32 @@ impl AnalyticsParsedEventPayload {
                 })
             }
             Self::HostSetupFlow(payload) => {
+                let payload_json = serde_json::to_string(&payload.redacted_payload())
+                    .map_err(|_| invalid_host_setup_payload("payload", "serializable"))?;
                 let mut sensitive_context = AnalyticsSensitiveContext {
-                    raw_detected_username: None,
-                    raw_selected_candidate_value: None,
-                    raw_candidate_values_json: None,
-                    raw_disconnect_reason: None,
-                    raw_error_detail: None,
+                    raw_detected_username: payload
+                        .detected_username
+                        .and_then(|detected_username| detected_username.value)
+                        .map(NonEmptyString::into_inner),
+                    raw_error_detail: payload
+                        .error
+                        .and_then(|error| error.message)
+                        .map(NonEmptyString::into_inner),
+                    ..Default::default()
                 };
-
-                let detected_username = payload.detected_username.map(|detected_username| {
-                    sensitive_context.raw_detected_username =
-                        detected_username.value.map(NonEmptyString::into_inner);
-                    AnalyticsRedactedDetectedUsernamePayloadV2 {
-                        source: detected_username.source,
-                        suspicious: detected_username.suspicious,
-                    }
-                });
-
-                let candidates = payload.candidates.map(|candidates| {
+                if let Some(candidates) = payload.candidates {
                     if !candidates.all_values.is_empty() {
                         sensitive_context.raw_candidate_values_json =
                             serde_json::to_string(&candidates.all_values).ok();
                     }
-                    let selected = candidates.selected.map(|selected| {
-                        sensitive_context.raw_selected_candidate_value =
-                            selected.value.map(NonEmptyString::into_inner);
-                        AnalyticsRedactedSelectedCandidatePayloadV2 {
-                            kind: selected.kind,
-                            source: selected.source,
-                            rank: selected.rank,
-                        }
-                    });
-                    AnalyticsRedactedCandidateSummaryPayloadV2 {
-                        selected,
-                        count: candidates.count,
-                        high_confidence_count: candidates.high_confidence_count,
-                        all_low_confidence: candidates.all_low_confidence,
-                    }
-                });
-
-                let error = payload.error.map(|error| {
-                    sensitive_context.raw_error_detail =
-                        error.message.map(NonEmptyString::into_inner);
-                    AnalyticsRedactedHostSetupErrorPayloadV2 {
-                        category: error.category,
-                    }
-                });
-
-                let redacted_payload = AnalyticsRedactedHostSetupFlowPayloadV2 {
-                    context: payload.context,
-                    flow: payload.flow,
-                    host: payload.host,
-                    detected_username,
-                    edits: payload.edits,
-                    candidates,
-                    host_environment: payload.host_environment,
-                    reachability: payload.reachability,
-                    verification: payload.verification,
-                    error,
-                };
+                    sensitive_context.raw_selected_candidate_value = candidates
+                        .selected
+                        .and_then(|selected| selected.value)
+                        .map(NonEmptyString::into_inner);
+                }
 
                 Ok(AnalyticsStoredPayload {
-                    payload_json: serde_json::to_string(&redacted_payload)
-                        .map_err(|_| invalid_host_setup_payload("payload", "serializable"))?,
+                    payload_json,
                     sensitive_context: (!sensitive_context.is_empty()).then_some(sensitive_context),
                 })
             }
@@ -1701,11 +1621,8 @@ impl AnalyticsParsedEventPayload {
             Self::KeyMaterial(mut payload) => {
                 let sensitive_context = payload.error.as_mut().and_then(|error| {
                     error.detail.take().map(|detail| AnalyticsSensitiveContext {
-                        raw_detected_username: None,
-                        raw_selected_candidate_value: None,
-                        raw_candidate_values_json: None,
-                        raw_disconnect_reason: None,
                         raw_error_detail: Some(detail.into_inner()),
+                        ..Default::default()
                     })
                 });
                 Ok(AnalyticsStoredPayload {
@@ -2127,9 +2044,6 @@ impl AnalyticsIngestRequest {
         if self.bundle_id.as_str() != MAIN_BUNDLE_ID {
             return Err(AnalyticsValidationError::UnsupportedBundle);
         }
-        if self.flavor != AnalyticsFlavor::Main {
-            return Err(AnalyticsValidationError::UnsupportedFlavor);
-        }
         let events = self
             .events
             .into_iter()
@@ -2369,12 +2283,6 @@ pub enum PairingDetectedUsernameSource {
     IdCommand,
     EnvUser,
     WhoamiCommand,
-}
-
-impl PairingDetectedUsernameSource {
-    pub fn is_legacy_ios_supported(self) -> bool {
-        matches!(self, Self::IdCommand | Self::EnvUser)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2947,11 +2855,9 @@ pub enum AnalyticsValidationError {
     NonPositiveOriginalPurchaseDate,
     #[error("Analytics ingestion requires the main production bundle.")]
     UnsupportedBundle,
-    #[error("Analytics ingestion requires the main flavor.")]
-    UnsupportedFlavor,
     #[error("Analytics event timestamps must be positive.")]
     NonPositiveEventTimestamp,
-    #[error("Unsupported analytics payload_version {0}.")]
+    #[error("Analytics payload_version is unsupported.")]
     UnsupportedPayloadVersion(u8),
     #[error("Analytics event payloads must be JSON objects.")]
     PayloadMustBeObject,

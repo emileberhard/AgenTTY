@@ -43,7 +43,7 @@ pub async fn create_app(settings: Settings, relay_broker: RelayBroker) -> Result
     let database = Database::open(settings.database_path.clone()).await?;
     let push_sender = Arc::new(ApnsPushSender::new(&settings)?);
     let speech = Arc::new(RouterSpeechUpstream::new(&settings)?);
-    let relay_tokens = Arc::new(RelayTokenManager::from_settings(&settings)?);
+    let relay_tokens = Arc::new(RelayTokenManager::new(&settings.public_base_url)?);
 
     Ok(build_router(AppState {
         admission: Arc::new(admission::Admission::new(settings.dictation_limits)),
@@ -78,7 +78,7 @@ pub fn create_test_app(
         }),
         relay_broker: RelayBroker::default(),
         relay_tokens: Arc::new(
-            RelayTokenManager::for_test("https://agentty-notify.test")
+            RelayTokenManager::new("https://agentty-notify.test")
                 .expect("test relay token manager"),
         ),
     })

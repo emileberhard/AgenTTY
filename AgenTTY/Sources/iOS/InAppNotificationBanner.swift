@@ -69,7 +69,6 @@ struct InAppNotificationBanner: View {
         GeometryReader { geo in
             GlassCapsuleBar(
                 fixedWidth: geo.size.width * 0.55,
-                fitContentHeight: true,
                 horizontalContentPadding: 20,
                 verticalContentPadding: 10
             ) {
@@ -172,7 +171,7 @@ struct InAppNotificationBanner: View {
         let projected = lockedTranslation(from: value.predictedEndTranslation, axis: axis)
         let translation = lockedTranslation(from: value.translation, axis: axis)
 
-        switch axis {
+        switch axis ?? (abs(projected.width) >= abs(projected.height) ? .horizontal : .vertical) {
         case .horizontal:
             if projected.width <= -dismissThreshold || translation.width <= -dismissThreshold {
                 return .left
@@ -186,23 +185,6 @@ struct InAppNotificationBanner: View {
             }
             if projected.height >= dismissThreshold || translation.height >= dismissThreshold {
                 return .down
-            }
-        case nil:
-            let horizontalDominant = abs(projected.width) >= abs(projected.height)
-            if horizontalDominant {
-                if projected.width <= -dismissThreshold || translation.width <= -dismissThreshold {
-                    return .left
-                }
-                if projected.width >= dismissThreshold || translation.width >= dismissThreshold {
-                    return .right
-                }
-            } else {
-                if projected.height <= -dismissThreshold || translation.height <= -dismissThreshold {
-                    return .up
-                }
-                if projected.height >= dismissThreshold || translation.height >= dismissThreshold {
-                    return .down
-                }
             }
         }
         return nil

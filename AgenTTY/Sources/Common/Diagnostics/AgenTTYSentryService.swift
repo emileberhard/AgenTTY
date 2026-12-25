@@ -1,15 +1,11 @@
 import Foundation
 import OSLog
-
-#if canImport(Sentry)
 import Sentry
-#endif
 
 nonisolated enum AgenTTYSentryService {
     private static let logger = Logger(subsystem: "dev.tuist.agentty", category: "sentry")
 
     static func configure(bundle: Bundle = .main) {
-#if canImport(Sentry)
         guard let dsn = resolvedDSN(bundle: bundle), !dsn.isEmpty else {
             logger.notice("Sentry DSN not configured, skipping Sentry initialization")
             return
@@ -40,7 +36,6 @@ nonisolated enum AgenTTYSentryService {
         logger.notice(
             "Sentry initialized environment=\(environment, privacy: .public) flavor=\(flavor.rawValue, privacy: .public)"
         )
-#endif
     }
 
     static func addBreadcrumb(
@@ -49,7 +44,6 @@ nonisolated enum AgenTTYSentryService {
         level: String,
         data: [String: String] = [:]
     ) {
-#if canImport(Sentry)
         let breadcrumb = Breadcrumb()
         breadcrumb.message = message
         breadcrumb.category = category
@@ -58,18 +52,15 @@ nonisolated enum AgenTTYSentryService {
             breadcrumb.setData(value: value, key: key)
         }
         SentrySDK.addBreadcrumb(breadcrumb)
-#endif
     }
 
     static func capture(error: Error, context: String, data: [String: String] = [:]) {
-#if canImport(Sentry)
         SentrySDK.capture(error: error) { scope in
             scope.setTag(value: context, key: "context")
             if !data.isEmpty {
                 scope.setContext(value: data, key: "diagnostic_payload")
             }
         }
-#endif
     }
 
     static func captureHandledError(
@@ -85,7 +76,6 @@ nonisolated enum AgenTTYSentryService {
         capture(error: error, context: context, data: data)
     }
 
-#if canImport(Sentry)
     private static func sentryLevel(for level: String) -> SentryLevel {
         switch level {
         case "error":
@@ -98,7 +88,6 @@ nonisolated enum AgenTTYSentryService {
             .info
         }
     }
-#endif
 
     private static func resolvedDSN(bundle: Bundle) -> String? {
         if let env = ProcessInfo.processInfo.environment["AGENTTY_SENTRY_DSN"], !env.isEmpty {
@@ -113,7 +102,6 @@ nonisolated enum AgenTTYSentryService {
         return nil
     }
 
-#if canImport(Sentry)
     private static func configureAnalyticsIdentityIfAvailable(
         flavor: AgenTTYBuildFlavor,
         bundle: Bundle
@@ -136,7 +124,6 @@ nonisolated enum AgenTTYSentryService {
             )
         }
     }
-#endif
 
     private static func environmentName(for flavor: AgenTTYBuildFlavor) -> String {
         "\(flavor.rawValue)-\(isDebugBuild ? "debug" : "release")"

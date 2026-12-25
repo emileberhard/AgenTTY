@@ -273,10 +273,6 @@ pub fn parse_notify_config(raw_json: &str) -> Result<NotifyConfig, String> {
     Ok(config)
 }
 
-pub fn parse_payload(payload: &str) -> Result<Value, serde_json::Error> {
-    serde_json::from_str(payload)
-}
-
 pub fn is_codex_turn_complete(payload: &Value) -> bool {
     payload
         .get("type")
@@ -381,20 +377,13 @@ fn trim_front<T>(values: &mut Vec<T>, maximum_count: usize) {
     }
 }
 
-fn json_value_to_text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        _ => value.to_string(),
-    }
-}
-
 fn payload_text(payload: &Value, key: &str) -> Option<String> {
     let value = payload.get(key)?;
     match value {
         Value::Null => None,
         Value::String(text) if text.is_empty() => None,
         Value::String(text) => Some(text.clone()),
-        other => Some(json_value_to_text(other)),
+        other => Some(other.to_string()),
     }
 }
 

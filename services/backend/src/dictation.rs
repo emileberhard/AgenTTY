@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::config::{DictationLimits, Settings};
+use crate::storage::current_epoch_seconds;
 
 pub const AZURE_SPEECH_API_VERSION: &str = "2025-10-15";
 pub const STREAM_SAMPLE_RATE: u32 = 16_000;
@@ -464,15 +465,6 @@ fn parse_wav_duration_seconds(audio: &[u8]) -> Result<i64> {
         "WAV duration exceeds the 30-minute request limit"
     );
     Ok(seconds)
-}
-
-fn current_epoch_seconds() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(duration) => duration.as_secs() as i64,
-        Err(_) => 0,
-    }
 }
 
 #[cfg(test)]

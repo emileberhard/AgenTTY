@@ -64,18 +64,8 @@ final class KeyboardState {
         !heldModifiers.isEmpty
     }
 
-    func isModifierHeld(_ action: KeyAction) -> Bool {
-        guard let modifier = action.modifierKey else { return false }
-        return isModifierHeld(modifier)
-    }
-
     func isModifierHeld(_ modifier: ModifierKey) -> Bool {
         heldModifiers.contains(modifier)
-    }
-
-    func isModifierActive(_ action: KeyAction) -> Bool {
-        guard let modifier = action.modifierKey else { return false }
-        return isModifierActive(modifier)
     }
 
     func isModifierActive(_ modifier: ModifierKey) -> Bool {
@@ -85,11 +75,6 @@ final class KeyboardState {
         return heldModifiers.contains(modifier)
             || oneShotModifiers.contains(modifier)
             || lockedModifiers.contains(modifier)
-    }
-
-    func isModifierLocked(_ action: KeyAction) -> Bool {
-        guard let modifier = action.modifierKey else { return false }
-        return isModifierLocked(modifier)
     }
 
     func isModifierLocked(_ modifier: ModifierKey) -> Bool {
@@ -152,11 +137,6 @@ final class KeyboardState {
         }
     }
 
-    func beginModifierHold(_ action: KeyAction) {
-        guard let modifier = action.modifierKey else { return }
-        beginModifierHold(modifier)
-    }
-
     func beginModifierHold(_ modifier: ModifierKey) {
         guard !heldModifiers.contains(modifier) else { return }
         heldModifierUsage.remove(modifier)
@@ -168,11 +148,6 @@ final class KeyboardState {
         guard !heldModifiers.isEmpty else { return }
         guard !heldModifiers.isSubset(of: heldModifierUsage) else { return }
         heldModifierUsage.formUnion(heldModifiers)
-    }
-
-    func endModifierHold(_ action: KeyAction) -> Bool {
-        guard let modifier = action.modifierKey else { return false }
-        return endModifierHold(modifier)
     }
 
     func endModifierHold(_ modifier: ModifierKey) -> Bool {
@@ -323,19 +298,13 @@ final class KeyboardState {
         label: String,
         frame: CGRect
     ) {
-        guard frame.origin.x.isFinite,
-              frame.origin.y.isFinite,
-              frame.width.isFinite,
-              frame.height.isFinite else {
-            return
-        }
         guard frame.width > 0, frame.height > 0 else { return }
 
         if let existing = slideChordTargetsByKeyID[id],
            existing.action == action,
            existing.style == style,
            existing.label == label,
-           Self.isApproximatelyEqual(existing.frame, frame) {
+           existing.frame.isApproximatelyEqual(to: frame, tolerance: Self.frameComparisonTolerance) {
             return
         }
 

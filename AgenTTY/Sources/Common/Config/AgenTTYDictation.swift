@@ -254,12 +254,7 @@ nonisolated enum AgenTTYDictation {
             return
         }
 
-        for legacyStore in legacyModelStores {
-            guard let rawValue = legacyStore.string(forKey: modelStorageKey), !rawValue.isEmpty else {
-                continue
-            }
-            guard Model(rawValue: rawValue) != nil else { continue }
-
+        if let rawValue = UserDefaults.standard.string(forKey: modelStorageKey), Model(rawValue: rawValue) != nil {
             modelStore.set(rawValue, forKey: modelStorageKey)
             return
         }
@@ -293,24 +288,5 @@ nonisolated enum AgenTTYDictation {
 #else
         nil
 #endif
-    }
-
-    private static var legacyModelStores: [UserDefaults] {
-        [UserDefaults.standard] + [
-            legacyBundleIdentifier(for: AgenTTYBuildFlavor.current()),
-            AgenTTYSharedDefaults.legacyAppGroupIdentifier,
-        ]
-        .compactMap(UserDefaults.init(suiteName:))
-    }
-
-    private static func legacyBundleIdentifier(for flavor: AgenTTYBuildFlavor) -> String {
-        switch flavor {
-        case .main:
-            "dev.tuist.EsmaTerm.iOS"
-        case .dev:
-            "dev.tuist.EsmaTerm.iOS.dev"
-        case .exp:
-            "dev.tuist.EsmaTerm.iOS.exp"
-        }
     }
 }

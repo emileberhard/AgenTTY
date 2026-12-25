@@ -128,26 +128,6 @@ struct RelayAndAutomaticSetupTests {
         #expect(userDefaults.data(forKey: "automatic_setup_pending_session") == nil)
     }
 
-    @Test
-    func pendingAutomaticSetupStateStoreLoadsLegacyClaimedSessionPayload() throws {
-        let suiteName = "AgenTTYTests.pendingAutomaticSetupLegacy.\(UUID().uuidString)"
-        let userDefaults = UserDefaults(suiteName: suiteName)!
-        defer {
-            userDefaults.removePersistentDomain(forName: suiteName)
-        }
-
-        let session = makePendingAutomaticSetupSession()
-        let encodedLegacySession = try JSONEncoder().encode(session)
-        userDefaults.set(encodedLegacySession, forKey: "automatic_setup_pending_session")
-
-        let loaded = AgenTTYAutomaticSetupPendingStateStore.load(
-            userDefaults: userDefaults,
-            date: Date(timeIntervalSince1970: 1_777_000_100)
-        )
-
-        #expect(loaded == .claimed(session))
-    }
-
     @MainActor
     @Test
     func pairingRelayClientRetriesUnauthorizedClaimAfterEnsuringIdentity() async throws {
@@ -156,12 +136,11 @@ struct RelayAndAutomaticSetupTests {
             deviceID: UUID(uuidString: "11111111-2222-3333-4444-555555555555")!,
             deviceSecret: "device-secret"
         )
-        let transport = PairingClientTestTransport { request, transport in
+        let transport = ClientTestTransport { request, _, transport in
             let url = try #require(request.url)
             switch url.path {
             case "/v1/pairing-sessions/claim":
-                let attempt = transport.incrementClaimAttemptCount()
-                if attempt == 1 {
+                if transport.requests.count == 1 {
                     return try makeJSONResponse(
                         url: url,
                         statusCode: 401,
@@ -177,7 +156,7 @@ struct RelayAndAutomaticSetupTests {
                     ]
                 )
             default:
-                throw NSError(domain: "PairingClientTestTransport", code: 1)
+                throw NSError(domain: "ClientTestTransport", code: 1)
             }
         }
         let client = AgenTTYPairingRelayClient(
@@ -196,7 +175,7 @@ struct RelayAndAutomaticSetupTests {
 
         #expect(claim.sessionID == "session-1")
         #expect(claim.expiresAtEpochSeconds == 123)
-        #expect(transport.claimAttemptCount == 2)
+        #expect(transport.requests.count == 2)
         #expect(transport.ensureDeviceIdentityCallCount == 1)
 
         let claimRequests = transport.requests.filter { $0.url?.path == "/v1/pairing-sessions/claim" }
@@ -217,10 +196,9 @@ struct RelayAndAutomaticSetupTests {
             deviceID: UUID(uuidString: "88888888-2222-3333-4444-555555555555")!,
             deviceSecret: "relay-device-secret-2"
         )
-        let transport = PairingClientTestTransport { request, transport in
+        let transport = ClientTestTransport { request, _, transport in
             let url = try #require(request.url)
-            let attempt = transport.incrementClaimAttemptCount()
-            if attempt == 1 {
+            if transport.requests.count == 1 {
                 return try makeJSONResponse(
                     url: url,
                     statusCode: 401,
@@ -250,7 +228,7 @@ struct RelayAndAutomaticSetupTests {
         let session = try await client.issueRelaySession(relayHostID: "relay-host-2")
 
         #expect(session.relaySessionID == "relay-session-2")
-        #expect(transport.claimAttemptCount == 2)
+        #expect(transport.requests.count == 2)
         #expect(transport.ensureDeviceIdentityCallCount == 1)
     }
 

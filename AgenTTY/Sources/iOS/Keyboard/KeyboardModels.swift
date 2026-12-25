@@ -60,10 +60,6 @@ enum KeyAction: Hashable {
     case escape
     case tab
 
-    var supportsRepeat: Bool {
-        repeatBehavior != nil
-    }
-
     var isChordModifier: Bool {
         modifierKey != nil
     }

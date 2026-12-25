@@ -65,24 +65,11 @@ enum HostDetailSetupMethod: Hashable {
     case automaticReview
     case oneTimePassword
 
-    var cardMethod: HostSetupMethod {
-        switch self {
-        case .manual:
-            .manual
-        case .automaticReview:
-            .pairWithCommand
-        case .oneTimePassword:
-            .oneTimePassword
-        }
-    }
-}
-
-extension HostSetupMethod {
     var analyticsMethod: AgenTTYAnalyticsHostSetupMethod {
         switch self {
         case .manual:
             .manual
-        case .pairWithCommand:
+        case .automaticReview:
             .automatic
         case .oneTimePassword:
             .oneTimePassword
@@ -96,29 +83,28 @@ enum HostKeyPickerSelection: Hashable {
 }
 
 struct HostFormDraft: Hashable {
-    var label: String
-    var address: String
-    var portText: String
-    var username: String
+    var label = ""
+    var address = ""
+    var portText = String(AgenTTYConnection.defaultPort)
+    var username = ""
     var suggestedTailscaleAddress: String?
     var setupMethod: HostDetailSetupMethod
     var selectedKeyID: UUID?
-    var password: String
+    var password = ""
     var passwordCredentialID: UUID?
-    var pairingHostCandidates: [AgenTTYResolvedPairingHostCandidate]
+    var pairingHostCandidates: [AgenTTYResolvedPairingHostCandidate] = []
     var automaticFlowID: String?
     var detectedUsernameSource: AgenTTYPairingDetectedUsernameSource?
     var detectedUsernameSuspicious: Bool?
-    var automaticHostPlatform: AgenTTYAnalyticsHostPlatform?
-    var automaticHostEnvironmentFlags: [AgenTTYAnalyticsHostEnvironmentFlag]
+    var automaticHostEnvironment: AgenTTYAnalyticsHostEnvironmentPayload?
     var automaticOriginalAddress: String?
     var automaticOriginalPort: Int?
     var automaticOriginalUsername: String?
-    var pinnedSSHHostPublicKeys: [String]
-    var connectionRoutePolicy: AgenTTYHostConnectionRoutePolicy
+    var pinnedSSHHostPublicKeys: [String] = []
+    var connectionRoutePolicy: AgenTTYHostConnectionRoutePolicy = .directOnly
     var relayHostID: String?
     var automaticVerificationFailureOutcome: AgenTTYSSHTerminationOutcome?
-    var continuedWithoutVerifiedConnection: Bool
+    var continuedWithoutVerifiedConnection = false
 
     var normalizedLabel: String {
         label.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -199,29 +185,9 @@ struct HostFormDraft: Hashable {
     }
 
     init(defaultKeyID: UUID?, setupMethod: HostDetailSetupMethod = .manual) {
-        label = ""
-        address = ""
-        portText = String(AgenTTYConnection.defaultPort)
-        username = ""
-        suggestedTailscaleAddress = nil
         self.setupMethod = setupMethod
         selectedKeyID = defaultKeyID
-        password = ""
         passwordCredentialID = UUID()
-        pairingHostCandidates = []
-        automaticFlowID = nil
-        detectedUsernameSource = nil
-        detectedUsernameSuspicious = nil
-        automaticHostPlatform = nil
-        automaticHostEnvironmentFlags = []
-        automaticOriginalAddress = nil
-        automaticOriginalPort = nil
-        automaticOriginalUsername = nil
-        pinnedSSHHostPublicKeys = []
-        connectionRoutePolicy = .directOnly
-        relayHostID = nil
-        automaticVerificationFailureOutcome = nil
-        continuedWithoutVerifiedConnection = false
     }
 
     init(host: AgenTTYHost) {
@@ -230,7 +196,6 @@ struct HostFormDraft: Hashable {
         portText = String(host.port)
         username = host.username
         suggestedTailscaleAddress = host.usesTailscaleAddress ? host.address : nil
-        password = ""
         switch host.authentication {
         case .key(let keyID):
             setupMethod = .manual
@@ -241,27 +206,14 @@ struct HostFormDraft: Hashable {
             selectedKeyID = targetKeyID
             passwordCredentialID = credentialID
         }
-        pairingHostCandidates = []
-        automaticFlowID = nil
-        detectedUsernameSource = nil
-        detectedUsernameSuspicious = nil
-        automaticHostPlatform = nil
-        automaticHostEnvironmentFlags = []
-        automaticOriginalAddress = nil
-        automaticOriginalPort = nil
-        automaticOriginalUsername = nil
-        pinnedSSHHostPublicKeys = []
         connectionRoutePolicy = host.connectionRoutePolicy
         relayHostID = host.relayHostID
-        automaticVerificationFailureOutcome = nil
-        continuedWithoutVerifiedConnection = false
     }
 
     mutating func setAutomaticConnectionValues(
         address: String,
         port: Int,
-        username: String,
-        preserveOriginalValues: Bool
+        username: String
     ) {
         let previousAddress = normalizedAddress
         self.address = address
@@ -270,11 +222,9 @@ struct HostFormDraft: Hashable {
         if label.isEmpty || label == previousAddress {
             label = address
         }
-        if preserveOriginalValues {
-            automaticOriginalAddress = automaticOriginalAddress ?? address
-            automaticOriginalPort = automaticOriginalPort ?? port
-            automaticOriginalUsername = automaticOriginalUsername ?? username
-        }
+        automaticOriginalAddress = automaticOriginalAddress ?? address
+        automaticOriginalPort = automaticOriginalPort ?? port
+        automaticOriginalUsername = automaticOriginalUsername ?? username
     }
 }
 
@@ -367,13 +317,12 @@ enum HostReachabilityIndicatorState: Equatable, Sendable {
     case checking
     case reachable
     case unreachable
-    case unavailable
 
     var symbolName: String {
         switch self {
         case .checking, .reachable:
             "antenna.radiowaves.left.and.right"
-        case .unreachable, .unavailable:
+        case .unreachable:
             "antenna.radiowaves.left.and.right.slash"
         }
     }
@@ -386,30 +335,17 @@ enum HostReachabilityIndicatorState: Equatable, Sendable {
             "Online"
         case .unreachable:
             "Offline"
-        case .unavailable:
-            "Enter a valid host and port"
         }
     }
 
     var tint: Color {
         switch self {
-        case .checking, .unavailable:
+        case .checking:
             AppTheme.secondaryText
         case .reachable:
             .green
         case .unreachable:
             .yellow
-        }
-    }
-
-    var trailingSymbolName: String? {
-        switch self {
-        case .checking:
-            nil
-        case .reachable:
-            "antenna.radiowaves.left.and.right"
-        case .unreachable, .unavailable:
-            "antenna.radiowaves.left.and.right.slash"
         }
     }
 }
@@ -433,7 +369,7 @@ extension HostReachabilityIndicatorState {
 }
 
 enum HostDetailMode {
-    case add(prefilledDraft: HostFormDraft?)
+    case add(HostFormDraft)
     case edit(AgenTTYHost)
 
     var isAdd: Bool {
@@ -449,17 +385,6 @@ enum HostDetailMode {
         }
         return nil
     }
-}
-
-enum PendingHostSaveDisposition: Hashable {
-    case addNew
-    case replaceExisting(UUID)
-}
-
-struct PendingHostSave {
-    let hostDraft: AgenTTYHostDraft
-    let disposition: PendingHostSaveDisposition
-    let relatedMatch: AgenTTYHost?
 }
 
 @MainActor
@@ -519,14 +444,7 @@ struct TerminalHostsSheet: View {
                             }
                         )
                     case .addManual:
-                        HostDetailView(
-                            mode: .add(prefilledDraft: nil),
-                            fixedSetupMethod: .manual,
-                            onFinished: { nav.resetToRoot() },
-                            trustedHostKeyStore: trustedHostKeyStore,
-                            passwordStore: passwordStore,
-                            analyticsClient: analyticsClient
-                        )
+                        hostDetail(.add(HostFormDraft(defaultKeyID: nil, setupMethod: .manual)))
                     case .addAutomatic:
                         AutomaticHostSetupView(
                             analyticsClient: analyticsClient,
@@ -537,38 +455,16 @@ struct TerminalHostsSheet: View {
                     case .addAutomaticTroubleshooting(let seed):
                         AutomaticHostSetupTroubleshootingView(
                             draft: seed,
-                            analyticsClient: analyticsClient,
                             trustedHostKeyStore: trustedHostKeyStore
                         ) { draft in
                             nav.presentDetail(.addAutomaticReview(draft))
                         }
                     case .addAutomaticReview(let seed):
-                        HostDetailView(
-                            mode: .add(prefilledDraft: seed),
-                            fixedSetupMethod: .automaticReview,
-                            onFinished: { nav.resetToRoot() },
-                            trustedHostKeyStore: trustedHostKeyStore,
-                            passwordStore: passwordStore,
-                            analyticsClient: analyticsClient
-                        )
+                        hostDetail(.add(seed))
                     case .addOneTimePassword:
-                        HostDetailView(
-                            mode: .add(prefilledDraft: nil),
-                            fixedSetupMethod: .oneTimePassword,
-                            onFinished: { nav.resetToRoot() },
-                            trustedHostKeyStore: trustedHostKeyStore,
-                            passwordStore: passwordStore,
-                            analyticsClient: analyticsClient
-                        )
+                        hostDetail(.add(HostFormDraft(defaultKeyID: nil, setupMethod: .oneTimePassword)))
                     case .edit(let host):
-                        HostDetailView(
-                            mode: .edit(host),
-                            fixedSetupMethod: nil,
-                            onFinished: { nav.resetToRoot() },
-                            trustedHostKeyStore: trustedHostKeyStore,
-                            passwordStore: passwordStore,
-                            analyticsClient: analyticsClient
-                        )
+                        hostDetail(.edit(host))
                     }
                 }
         }
@@ -587,6 +483,16 @@ struct TerminalHostsSheet: View {
             nav.selectedDetent = .large
             nav.path = [.addAutomatic]
         }
+    }
+
+    private func hostDetail(_ mode: HostDetailMode) -> some View {
+        HostDetailView(
+            mode: mode,
+            onFinished: { nav.resetToRoot() },
+            trustedHostKeyStore: trustedHostKeyStore,
+            passwordStore: passwordStore,
+            analyticsClient: analyticsClient
+        )
     }
 
     @ViewBuilder
