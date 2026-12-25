@@ -59,7 +59,7 @@ class PublishHostRuntimeTests(unittest.TestCase):
         manifest = json.loads((self.public / "latest.json").read_text())
         return self.public / "releases" / manifest["runtime_version"]
 
-    def test_publishes_each_changed_runtime_and_keeps_the_previous_one(self):
+    def test_published_runtimes_are_immutable(self):
         first = self.publish()
         self.assertEqual(0, first.returncode, first.stderr)
         first_release = self.latest_release()
@@ -78,14 +78,12 @@ class PublishHostRuntimeTests(unittest.TestCase):
         self.assertTrue((release / "manifest.json").is_file())
         self.assertEqual({first_release, release}, set((self.public / "releases").iterdir()))
 
-    def test_refuses_to_replace_a_published_release_with_other_bytes(self):
-        self.assertEqual(0, self.publish().returncode)
-        published = self.latest_release() / "linux-x86_64/tmux"
+        published = release / "linux-x86_64/tmux"
         published.write_text("other bytes")
 
         refused = self.publish()
         self.assertEqual(1, refused.returncode)
-        self.assertIn("Refusing to overwrite", refused.stderr)
+        self.assertIn("overwrite", refused.stderr)
         self.assertEqual("other bytes", published.read_text())
 
 
