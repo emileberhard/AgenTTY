@@ -4,9 +4,6 @@ import Observation
 @MainActor
 @Observable
 final class AgenTTYHostReachabilityMonitor {
-    private let baselinePollInterval: Duration
-    private let focusedPollInterval: Duration
-
     private(set) var trackersByHostID: [UUID: HostListReachabilityTracker] = [:]
 
     @ObservationIgnored
@@ -21,14 +18,6 @@ final class AgenTTYHostReachabilityMonitor {
     private var isSceneActive = false
     @ObservationIgnored
     private var focusedHostID: UUID?
-
-    init(
-        baselinePollInterval: Duration = .seconds(20),
-        focusedPollInterval: Duration = .seconds(5)
-    ) {
-        self.baselinePollInterval = baselinePollInterval
-        self.focusedPollInterval = focusedPollInterval
-    }
 
     func setSceneActive(_ isActive: Bool) {
         guard isSceneActive != isActive else { return }
@@ -112,46 +101,25 @@ final class AgenTTYHostReachabilityMonitor {
         guard isSceneActive, !targetsByHostID.isEmpty else { return }
 
         baselineTask = Task { [weak self] in
-            await self?.runBaselineLoop()
+            await Self.poll(every: .seconds(20)) {
+                guard let self else { return }
+                await self.probeHosts(Array(self.targetsByHostID.values))
+            }
         }
 
         if let focusedHostID {
             focusedTask = Task { [weak self] in
-                await self?.runFocusedLoop(hostID: focusedHostID)
+                await Self.poll(every: .seconds(5)) {
+                    await self?.probeHostNow(hostID: focusedHostID)
+                }
             }
         }
     }
 
-    private func runBaselineLoop() async {
-        await probeHosts(Array(targetsByHostID.values))
-
-        while !Task.isCancelled {
-            do {
-                try await Task.sleep(for: baselinePollInterval)
-            } catch is CancellationError {
-                return
-            } catch {
-                return
-            }
-
-            await probeHosts(Array(targetsByHostID.values))
-        }
-    }
-
-    private func runFocusedLoop(hostID: UUID) async {
-        await probeHostNow(hostID: hostID)
-
-        while !Task.isCancelled {
-            do {
-                try await Task.sleep(for: focusedPollInterval)
-            } catch is CancellationError {
-                return
-            } catch {
-                return
-            }
-
-            await probeHostNow(hostID: hostID)
-        }
+    private static func poll(every interval: Duration, _ probe: () async -> Void) async {
+        repeat {
+            await probe()
+        } while (try? await Task.sleep(for: interval)) != nil
     }
 
     private func probeHostNow(hostID: UUID) async {
