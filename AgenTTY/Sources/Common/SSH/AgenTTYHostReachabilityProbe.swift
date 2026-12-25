@@ -1,7 +1,7 @@
 import Foundation
 @unsafe @preconcurrency import Network
 
-enum AgenTTYHostReachabilityFailureSubtype: String, Codable, Hashable, Sendable {
+nonisolated enum AgenTTYHostReachabilityFailureSubtype: String, Codable, Hashable, Sendable {
     case dns
     case timeout
     case connectionRefused = "connection_refused"

@@ -2,32 +2,50 @@ import SwiftUI
 import UIKit
 import VisionKit
 
-struct HostSetupSaveAnalyticsOutcome: Equatable {
-    let stage: AgenTTYAnalyticsHostSetupStage
-    let verificationAttemptCount: Int?
-    let verificationFailureOutcome: AgenTTYSSHTerminationOutcome?
+struct PendingHostSave {
+    enum Target {
+        case newHost
+        case existing(AgenTTYHost)
 
-    init(
-        overrideValidationWarning: Bool,
-        verificationFailureOutcome: AgenTTYSSHTerminationOutcome?
-    ) {
-        guard overrideValidationWarning else {
-            stage = .saveSucceeded
-            verificationAttemptCount = nil
-            self.verificationFailureOutcome = nil
-            return
+        var existingHostID: UUID? {
+            guard case .existing(let host) = self else { return nil }
+            return host.id
         }
+    }
 
-        guard let verificationFailureOutcome else {
-            stage = .saveSucceededUnreachable
-            verificationAttemptCount = nil
-            self.verificationFailureOutcome = nil
-            return
+    let hostDraft: AgenTTYHostDraft
+    let target: Target
+}
+
+enum HostValidationFailure {
+    case unreachable(AgenTTYHostReachabilityError)
+    case unverified(AgenTTYSSHTerminationOutcome)
+
+    var guidance: AgenTTYSSHRecoveryDescription {
+        switch self {
+        case .unreachable(let error):
+            AgenTTYHostReachabilityGuidance.guidance(for: error)
+        case .unverified(let outcome):
+            AgenTTYSSHRecoveryGuidance.guidance(for: outcome)
         }
+    }
 
-        stage = .saveSucceededUnverified
-        verificationAttemptCount = 1
-        self.verificationFailureOutcome = verificationFailureOutcome
+    var alertTitle: String {
+        switch self {
+        case .unreachable:
+            "Couldn't Reach Host"
+        case .unverified:
+            guidance.title
+        }
+    }
+
+    var saveStage: AgenTTYAnalyticsHostSetupStage {
+        switch self {
+        case .unreachable:
+            .saveSucceededUnreachable
+        case .unverified:
+            .saveSucceededUnverified
+        }
     }
 }
 
@@ -39,7 +57,6 @@ struct HostDetailView: View {
     @Environment(TerminalInputRouter.self) private var inputRouter
 
     let mode: HostDetailMode
-    let fixedSetupMethod: HostDetailSetupMethod?
     let onFinished: () -> Void
     let trustedHostKeyStore: AgenTTYTrustedHostKeyStore
     let passwordStore: AgenTTYSSHPasswordStore
@@ -51,21 +68,19 @@ struct HostDetailView: View {
     @State private var showSSHKeyCreation = false
     @State private var trustedFingerprint: String?
     @State private var errorMessage: String?
-    @State private var connectionValidationWarningMessage: String?
-    @State private var pendingSave: PendingHostSave?
-    @State private var pendingRelatedMatchSave: PendingHostSave?
-    @State private var relatedHostMatch: AgenTTYHost?
-    @State private var connectionTroubleshootingOutcome: AgenTTYSSHTerminationOutcome?
-    @State private var connectionReachabilityFailureSubtype: AgenTTYHostReachabilityFailureSubtype?
+    @State private var saveStep: SaveStep = .editing
+    @State private var lastValidationFailure: HostValidationFailure?
     @State private var didRecordStartedAnalytics = false
-    @State private var saveTask: Task<Void, Never>?
     @State private var storedPasswordAvailable = false
     @State private var showReachabilityTroubleshooting = false
     @State private var localHostSetupFlowID = UUID().uuidString.lowercased()
     @State private var resolvedConnectionStatus: AgenTTYHostConnectionStatusResolution?
 
-    private var hostSetupFlowID: String {
-        draft.automaticFlowID ?? localHostSetupFlowID
+    private enum SaveStep {
+        case editing
+        case resolvingDuplicate(AgenTTYHostDraft, existing: AgenTTYHost)
+        case validating(Task<Void, Never>)
+        case validationFailed(PendingHostSave, HostValidationFailure)
     }
 
     private enum FormField: Hashable {
@@ -78,28 +93,22 @@ struct HostDetailView: View {
 
     init(
         mode: HostDetailMode,
-        fixedSetupMethod: HostDetailSetupMethod?,
         onFinished: @escaping () -> Void,
         trustedHostKeyStore: AgenTTYTrustedHostKeyStore,
         passwordStore: AgenTTYSSHPasswordStore,
         analyticsClient: AgenTTYAnalyticsClient
     ) {
         self.mode = mode
-        self.fixedSetupMethod = fixedSetupMethod
         self.onFinished = onFinished
         self.trustedHostKeyStore = trustedHostKeyStore
         self.passwordStore = passwordStore
         self.analyticsClient = analyticsClient
 
-        switch mode {
-        case .add(let prefilledDraft):
-            _draft = State(initialValue: prefilledDraft ?? HostFormDraft(
-                defaultKeyID: nil,
-                setupMethod: fixedSetupMethod ?? .manual
-            ))
-        case .edit(let host):
-            _draft = State(initialValue: HostFormDraft(host: host))
+        let initialDraft = switch mode {
+        case .add(let draft): draft
+        case .edit(let host): HostFormDraft(host: host)
         }
+        _draft = State(initialValue: initialDraft)
     }
 
     private var availableKeys: [AgenTTYSSHKey] {
@@ -155,7 +164,8 @@ struct HostDetailView: View {
     }
 
     private var isSaving: Bool {
-        saveTask != nil
+        if case .validating = saveStep { return true }
+        return false
     }
 
     private var trustedFingerprintText: String {
@@ -177,34 +187,30 @@ struct HostDetailView: View {
         )
     }
 
-    private var connectionValidationAlertIsPresented: Binding<Bool> {
+    private var failedValidation: (pendingSave: PendingHostSave, failure: HostValidationFailure)? {
+        guard case .validationFailed(let pendingSave, let failure) = saveStep else { return nil }
+        return (pendingSave, failure)
+    }
+
+    private var validationAlertIsPresented: Binding<Bool> {
         Binding(
-            get: { connectionValidationWarningMessage != nil },
+            get: { failedValidation != nil },
             set: { isPresented in
-                if !isPresented {
-                    connectionValidationWarningMessage = nil
-                    pendingSave = nil
-                    connectionReachabilityFailureSubtype = nil
-                }
+                if !isPresented, failedValidation != nil { saveStep = .editing }
             }
         )
     }
 
-    private var connectionFailureAlertTitle: String {
-        if let connectionTroubleshootingOutcome {
-            return AgenTTYSSHRecoveryGuidance.guidance(for: connectionTroubleshootingOutcome).title
-        }
-        return "Couldn't Reach Host"
+    private var duplicateHost: (hostDraft: AgenTTYHostDraft, existingHost: AgenTTYHost)? {
+        guard case .resolvingDuplicate(let hostDraft, let existingHost) = saveStep else { return nil }
+        return (hostDraft, existingHost)
     }
 
     private var duplicateHostDialogIsPresented: Binding<Bool> {
         Binding(
-            get: { relatedHostMatch != nil && pendingRelatedMatchSave != nil },
+            get: { duplicateHost != nil },
             set: { isPresented in
-                if !isPresented {
-                    relatedHostMatch = nil
-                    pendingRelatedMatchSave = nil
-                }
+                if !isPresented, duplicateHost != nil { saveStep = .editing }
             }
         )
     }
@@ -320,14 +326,15 @@ struct HostDetailView: View {
             if case .edit(let host) = mode {
                 reachabilityMonitor.setFocusedHostID(host.id)
             }
-            guard shouldRecordStartedAnalytics else { return }
-            guard !didRecordStartedAnalytics else { return }
+            guard draft.setupMethod != .automaticReview, !didRecordStartedAnalytics else { return }
             didRecordStartedAnalytics = true
-            recordHostSetupFlow(stage: .screenViewed, hostID: mode.existing?.id)
+            record(setupEvent(.screenViewed))
         }
         .onDisappear {
-            saveTask?.cancel()
-            saveTask = nil
+            if case .validating(let task) = saveStep {
+                task.cancel()
+                saveStep = .editing
+            }
             if case .edit(let host) = mode {
                 reachabilityMonitor.clearFocusedHost(ifMatches: host.id)
             }
@@ -339,17 +346,19 @@ struct HostDetailView: View {
             HostReachabilityTroubleshootingView(
                 draft: draft,
                 failureMessage: reachabilityFailureMessage,
-                failureOutcome: connectionTroubleshootingOutcome,
-                failureSubtype: connectionReachabilityFailureSubtype
+                validationFailure: lastValidationFailure
             )
         }
         .confirmationDialog(
             "Possible Duplicate Host",
             isPresented: duplicateHostDialogIsPresented,
             titleVisibility: .visible,
-            actions: duplicateHostDialogActions,
-            message: duplicateHostDialogMessage
-        )
+            presenting: duplicateHost
+        ) { duplicate in
+            duplicateHostDialogActions(hostDraft: duplicate.hostDraft, existingHost: duplicate.existingHost)
+        } message: { _ in
+            Text("AgenTTY found an existing host that looks like the same machine. Replace it or keep both entries.")
+        }
         .sheetDestructiveAlert(
             title: "Delete Host",
             confirmTitle: deleteHostConfirmationTitle,
@@ -366,30 +375,20 @@ struct HostDetailView: View {
             Text(errorMessage ?? "Unknown error.")
         }
         .alert(
-            connectionFailureAlertTitle,
-            isPresented: connectionValidationAlertIsPresented
-        ) {
-            Button("Edit Host", role: .cancel) {
-                connectionValidationWarningMessage = nil
-                pendingSave = nil
-                connectionReachabilityFailureSubtype = nil
-            }
+            lastValidationFailure?.alertTitle ?? "",
+            isPresented: validationAlertIsPresented,
+            presenting: failedValidation
+        ) { validation in
+            Button("Edit Host", role: .cancel) {}
             Button("Troubleshoot") {
                 showReachabilityTroubleshooting = true
             }
             Button("Save Anyway", role: .destructive) {
-                guard let pendingSave else { return }
-                recordHostSetupFlow(
-                    stage: .saveAnywayTapped,
-                    hostID: mode.existing?.id
-                )
-                connectionValidationWarningMessage = nil
-                self.pendingSave = nil
-                connectionReachabilityFailureSubtype = nil
-                finishSave(with: pendingSave, overrideValidationWarning: true)
+                record(setupEvent(.saveAnywayTapped))
+                finishSave(with: validation.pendingSave, overriding: validation.failure)
             }
-        } message: {
-            Text(connectionValidationWarningMessage ?? "Unknown connection validation error.")
+        } message: { validation in
+            Text(warningMessage(for: validation.failure))
         }
         .sheet(isPresented: $showSSHKeyCreation) {
             TerminalSSHKeysSheet(
@@ -477,40 +476,17 @@ struct HostDetailView: View {
     }
 
     @ViewBuilder
-    private func duplicateHostDialogActions() -> some View {
-        if let relatedHostMatch, let pendingRelatedMatchSave {
-            Button("Replace \"\(relatedHostMatch.label)\"") {
-                let replacementSave = PendingHostSave(
-                    hostDraft: pendingRelatedMatchSave.hostDraft,
-                    disposition: .replaceExisting(relatedHostMatch.id),
-                    relatedMatch: nil
-                )
-                self.relatedHostMatch = nil
-                self.pendingRelatedMatchSave = nil
-                beginConnectionValidation(for: replacementSave)
-            }
-            Button("Keep Both") {
-                let keepBothSave = PendingHostSave(
-                    hostDraft: pendingRelatedMatchSave.hostDraft,
-                    disposition: .addNew,
-                    relatedMatch: nil
-                )
-                self.relatedHostMatch = nil
-                self.pendingRelatedMatchSave = nil
-                beginConnectionValidation(for: keepBothSave)
-            }
+    private func duplicateHostDialogActions(
+        hostDraft: AgenTTYHostDraft,
+        existingHost: AgenTTYHost
+    ) -> some View {
+        Button("Replace \"\(existingHost.label)\"") {
+            validateConnection(for: PendingHostSave(hostDraft: hostDraft, target: .existing(existingHost)))
         }
-        Button("Cancel", role: .cancel) {
-            relatedHostMatch = nil
-            pendingRelatedMatchSave = nil
+        Button("Keep Both") {
+            validateConnection(for: PendingHostSave(hostDraft: hostDraft, target: .newHost))
         }
-    }
-
-    @ViewBuilder
-    private func duplicateHostDialogMessage() -> some View {
-        if relatedHostMatch != nil {
-            Text("AgenTTY found an existing host that looks like the same machine. Replace it or keep both entries.")
-        }
+        Button("Cancel", role: .cancel) {}
     }
 
     private func confirmDeleteHost() {
@@ -598,7 +574,7 @@ struct HostDetailView: View {
                 .frame(width: 0.5, height: 20)
 
             Button {
-                recordHostSetupFlow(stage: .troubleshootOpened, hostID: mode.existing?.id)
+                record(setupEvent(.troubleshootOpened))
                 showReachabilityTroubleshooting = true
             } label: {
                 HStack(spacing: 6) {
@@ -929,55 +905,26 @@ struct HostDetailView: View {
     }
 
     private func commitSave() {
-        guard !isSaving, let pendingSave = pendingSavePlan() else {
-            return
-        }
-        recordHostSetupFlow(
-            stage: .saveTapped,
-            hostID: mode.existing?.id
-        )
-        if case .add = mode,
-           let existingHost = pendingSave.relatedMatch {
-            relatedHostMatch = existingHost
-            pendingRelatedMatchSave = pendingSave
-            return
-        }
-
-        beginConnectionValidation(for: pendingSave)
-    }
-
-    private func pendingSavePlan() -> PendingHostSave? {
-        guard isFormValid,
+        guard !isSaving,
+              isFormValid,
               let authentication = resolvedAuthentication(),
               let hostDraft = draft.makeHostDraft(authentication: authentication) else {
-            return nil
+            return
         }
-        if case .add = mode,
-           let addMatch = hostStore.addHostMatch(
-               for: hostDraft,
-               relatedAddresses: draft.pairingCandidateAddresses
-           ) {
-            switch addMatch {
-            case .exact(let exactHost):
-                return PendingHostSave(
-                    hostDraft: hostDraft,
-                    disposition: .replaceExisting(exactHost.id),
-                    relatedMatch: nil
-                )
-            case .related(let relatedHost):
-                return PendingHostSave(
-                    hostDraft: hostDraft,
-                    disposition: .addNew,
-                    relatedMatch: relatedHost
-                )
-            }
-        }
+        record(setupEvent(.saveTapped))
 
-        return PendingHostSave(
-            hostDraft: hostDraft,
-            disposition: .addNew,
-            relatedMatch: nil
-        )
+        if let host = mode.existing {
+            validateConnection(for: PendingHostSave(hostDraft: hostDraft, target: .existing(host)))
+            return
+        }
+        switch hostStore.addHostMatch(for: hostDraft, relatedAddresses: draft.pairingCandidateAddresses) {
+        case .exact(let host):
+            validateConnection(for: PendingHostSave(hostDraft: hostDraft, target: .existing(host)))
+        case .related(let host):
+            saveStep = .resolvingDuplicate(hostDraft, existing: host)
+        case nil:
+            validateConnection(for: PendingHostSave(hostDraft: hostDraft, target: .newHost))
+        }
     }
 
     private func shouldValidateConnectionBeforeSave(for hostDraft: AgenTTYHostDraft) -> Bool {
@@ -992,68 +939,50 @@ struct HostDetailView: View {
         }
     }
 
-    private func finishSave(with pendingSave: PendingHostSave, overrideValidationWarning: Bool = false) {
+    private func finishSave(
+        with pendingSave: PendingHostSave,
+        overriding failure: HostValidationFailure? = nil
+    ) {
         do {
-            let savedHostID: UUID
-            let persistedHostDraft: AgenTTYHostDraft
-            let saveAnalyticsOutcome = HostSetupSaveAnalyticsOutcome(
-                overrideValidationWarning: overrideValidationWarning,
-                verificationFailureOutcome: connectionTroubleshootingOutcome
-            )
-            switch (mode, pendingSave.disposition) {
-            case (.add, .addNew):
-                try persistPasswordIfNeeded(authentication: pendingSave.hostDraft.authentication)
-                savedHostID = addAndSelectHost(pendingSave.hostDraft, in: hostStore)
-                persistedHostDraft = pendingSave.hostDraft
-            case (.add, .replaceExisting(let existingHostID)):
-                let existingHost = hostStore.hosts.first { $0.id == existingHostID }
-                let resolvedReplacementDraft = resolvedReplacementDraft(
-                    pendingSave.hostDraft,
-                    existingHost: existingHost
-                )
-                try persistPasswordIfNeeded(authentication: resolvedReplacementDraft.authentication)
-                let previousAuthentication = existingHost?.authentication
-                _ = hostStore.updateHost(id: existingHostID, with: resolvedReplacementDraft)
+            let hostID: UUID
+            let hostDraft: AgenTTYHostDraft
+            switch pendingSave.target {
+            case .newHost:
+                hostDraft = pendingSave.hostDraft
+                try persistPasswordIfNeeded(authentication: hostDraft.authentication)
+                hostID = addAndSelectHost(hostDraft, in: hostStore)
+            case .existing(let host):
+                hostDraft = resolvedReplacementDraft(pendingSave.hostDraft, existingHost: host)
+                try persistPasswordIfNeeded(authentication: hostDraft.authentication)
+                _ = hostStore.updateHost(id: host.id, with: hostDraft)
                 cleanupReplacedPasswordCredential(
-                    previousAuthentication: previousAuthentication,
-                    nextAuthentication: resolvedReplacementDraft.authentication
+                    previousAuthentication: host.authentication,
+                    nextAuthentication: hostDraft.authentication
                 )
-                hostStore.selectHost(id: existingHostID)
-                savedHostID = existingHostID
-                persistedHostDraft = resolvedReplacementDraft
-            case (.edit(let host), _):
-                try persistPasswordIfNeeded(authentication: pendingSave.hostDraft.authentication)
-                let previousAuthentication = host.authentication
-                _ = hostStore.updateHost(id: host.id, with: pendingSave.hostDraft)
-                cleanupReplacedPasswordCredential(
-                    previousAuthentication: previousAuthentication,
-                    nextAuthentication: pendingSave.hostDraft.authentication
-                )
-                savedHostID = host.id
-                persistedHostDraft = pendingSave.hostDraft
+                if mode.isAdd { hostStore.selectHost(id: host.id) }
+                hostID = host.id
             }
             try persistPinnedHostKeysIfNeeded(
-                hostID: savedHostID,
-                hostDraft: persistedHostDraft,
+                hostID: hostID,
+                hostDraft: hostDraft,
                 pinnedSSHHostPublicKeys: draft.pinnedSSHHostPublicKeys
             )
 
-            recordHostSetupFlow(
-                stage: saveAnalyticsOutcome.stage,
-                savedHostCount: hostStore.hosts.count,
-                hostID: savedHostID,
-                verificationAttemptCount: saveAnalyticsOutcome.verificationAttemptCount,
-                verificationFailureOutcome: saveAnalyticsOutcome.verificationFailureOutcome
-            )
+            var event = setupEvent(failure?.saveStage ?? .saveSucceeded, hostID: hostID)
+            event.savedHostCount = hostStore.hosts.count
+            if case .unverified(let outcome) = failure {
+                event.verification = AgenTTYAnalyticsVerificationPayload(attemptCount: 1, failure: outcome)
+            }
+            record(event)
             onFinished()
         } catch {
             errorMessage = error.localizedDescription
-            recordHostSetupFlow(
-                stage: .failed,
-                hostID: mode.existing?.id,
-                errorCategory: .save,
-                errorMessage: error.localizedDescription
+            var event = setupEvent(.failed)
+            event.error = AgenTTYAnalyticsHostSetupErrorPayload(
+                category: .save,
+                message: error.localizedDescription
             )
+            record(event)
         }
     }
 
@@ -1073,42 +1002,27 @@ struct HostDetailView: View {
         )
     }
 
-    private func reachabilityWarningMessage(for error: AgenTTYHostReachabilityError) -> String {
-        let guidance = AgenTTYHostReachabilityGuidance.guidance(for: error)
-        var lines = [guidance.message]
-        if error.failureSubtype == .dns {
-            lines.append(guidance.suggestions.map { "\($0.title): \($0.subtitle)" }.joined(separator: "\n"))
-        }
-        if draft.isUsingSuggestedTailscaleAddress {
-            lines.append(tailscaleReachabilityReminder)
-        }
-        lines.append("You can go back and edit the host, or save it anyway.")
-        return lines.joined(separator: "\n\n")
-    }
-
-    private func verificationWarningMessage(for outcome: AgenTTYSSHTerminationOutcome) -> String {
-        let guidance = AgenTTYSSHRecoveryGuidance.guidance(for: outcome)
-        return "\(guidance.message)\n\nYou can keep editing this host, troubleshoot it, or save it anyway."
-    }
-
-    private func verificationHostID(for pendingSave: PendingHostSave) -> UUID {
-        switch (mode, pendingSave.disposition) {
-        case (.add, .replaceExisting(let existingHostID)):
-            existingHostID
-        case (.edit(let host), _):
-            host.id
-        case (.add, .addNew):
-            UUID()
+    private func warningMessage(for failure: HostValidationFailure) -> String {
+        let guidance = failure.guidance
+        switch failure {
+        case .unreachable(let error):
+            var lines = [guidance.message]
+            if error.failureSubtype == .dns {
+                lines.append(guidance.suggestions.map { "\($0.title): \($0.subtitle)" }.joined(separator: "\n"))
+            }
+            if draft.isUsingSuggestedTailscaleAddress {
+                lines.append(tailscaleReachabilityReminder)
+            }
+            lines.append("You can go back and edit the host, or save it anyway.")
+            return lines.joined(separator: "\n\n")
+        case .unverified:
+            return "\(guidance.message)\n\nYou can keep editing this host, troubleshoot it, or save it anyway."
         }
     }
 
     private func retryReachability() {
         guard let host = mode.existing else { return }
         reachabilityMonitor.forceRefresh(hostID: host.id)
-    }
-
-    private var analyticsMethod: AgenTTYAnalyticsHostSetupMethod {
-        draft.setupMethod.analyticsMethod
     }
 
     private var automaticReviewWarnings: [(icon: String, title: String, subtitle: String)] {
@@ -1149,221 +1063,118 @@ struct HostDetailView: View {
         return warnings
     }
 
-    private var shouldRecordStartedAnalytics: Bool {
-        switch mode {
-        case .add(let prefilledDraft):
-            return prefilledDraft == nil
-        case .edit:
-            return true
-        }
-    }
-
-    private func recordHostSetupFlow(
-        stage: AgenTTYAnalyticsHostSetupStage,
-        savedHostCount: Int? = nil,
-        hostID: UUID? = nil,
-        errorCategory: AgenTTYAnalyticsHostSetupErrorCategory? = nil,
-        errorMessage: String? = nil,
-        probeAttemptCount: Int? = nil,
-        reachabilityFailureSubtype: AgenTTYHostReachabilityFailureSubtype? = nil,
-        verificationAttemptCount: Int? = nil,
-        verificationFailureOutcome: AgenTTYSSHTerminationOutcome? = nil
-    ) {
-        let method = analyticsMethod
-        let isEdit = !mode.isAdd
-        let usesTailscaleAddress = draft.isUsingSuggestedTailscaleAddress
-        let analyticsMetadata = HostSetupAnalyticsMetadata(
-            flowID: hostSetupFlowID,
-            detectedUsername: draft.normalizedUsername.isEmpty ? nil : draft.normalizedUsername,
-            detectedUsernameSource: draft.detectedUsernameSource,
-            usernameSuspicious: draft.detectedUsernameSuspicious,
-            candidates: draft.pairingHostCandidates,
-            selectedCandidate: draft.selectedPairingCandidate,
-            hostPlatform: draft.automaticHostPlatform,
-            hostEnvironmentFlags: draft.automaticHostEnvironmentFlags
+    private func setupEvent(
+        _ stage: AgenTTYAnalyticsHostSetupStage,
+        hostID: UUID? = nil
+    ) -> AgenTTYAnalyticsHostSetupFlowEvent {
+        var event = AgenTTYAnalyticsHostSetupFlowEvent(
+            stage: stage,
+            flowID: draft.automaticFlowID ?? localHostSetupFlowID,
+            draft: draft,
+            isEdit: !mode.isAdd
         )
-        Task {
-            await analyticsClient.recordHostSetupFlow(
-                AgenTTYAnalyticsHostSetupFlowEvent(
-                    method: method,
-                    stage: stage,
-                    isEdit: isEdit,
-                    usesTailscaleAddress: usesTailscaleAddress,
-                    flowID: analyticsMetadata.flowID,
-                    savedHostCount: savedHostCount,
-                    hostID: hostID,
-                    errorCategory: errorCategory,
-                    errorMessage: errorMessage,
-                    detectedUsername: analyticsMetadata.detectedUsername,
-                    detectedUsernameSource: analyticsMetadata.detectedUsernameSource,
-                    usernameSuspicious: analyticsMetadata.usernameSuspicious,
-                    hostEdited: draft.automaticHostEdited,
-                    portEdited: draft.automaticPortEdited,
-                    usernameEdited: draft.automaticUsernameEdited,
-                    selectedCandidateKind: analyticsMetadata.selectedCandidateKind,
-                    selectedCandidateSource: analyticsMetadata.selectedCandidateSource,
-                    selectedCandidateRank: analyticsMetadata.selectedCandidateRank,
-                    selectedCandidateValue: analyticsMetadata.selectedCandidateValue,
-                    candidateValues: analyticsMetadata.candidateValues,
-                    candidateCount: analyticsMetadata.candidateCount,
-                    highConfidenceCandidateCount: analyticsMetadata.highConfidenceCandidateCount,
-                    allLowConfidenceCandidates: analyticsMetadata.allLowConfidenceCandidates,
-                    hostPlatform: analyticsMetadata.hostPlatform,
-                    hostEnvironmentFlags: analyticsMetadata.hostEnvironmentFlags ?? [],
-                    probeAttemptCount: probeAttemptCount,
-                    reachabilityFailureSubtype: reachabilityFailureSubtype?.analyticsValue,
-                    verificationAttemptCount: verificationAttemptCount,
-                    verificationFailureStage: verificationFailureOutcome?.failureStage?.analyticsValue,
-                    verificationDisconnectCategory: verificationFailureOutcome?.category.analyticsValue
-                )
-            )
-        }
+        event.hostID = mode.existing?.id ?? hostID
+        return event
     }
 
-    private func beginConnectionValidation(for pendingSave: PendingHostSave) {
+    private func record(_ event: AgenTTYAnalyticsHostSetupFlowEvent) {
+        Task { await analyticsClient.recordHostSetupFlow(event) }
+    }
+
+    private func validateConnection(for pendingSave: PendingHostSave) {
         guard shouldValidateConnectionBeforeSave(for: pendingSave.hostDraft) else {
             finishSave(with: pendingSave)
             return
         }
 
-        saveTask?.cancel()
-        saveTask = Task {
+        saveStep = .validating(Task {
+            let failure: HostValidationFailure?
             do {
-                if case .passwordBootstrap = pendingSave.hostDraft.authentication {
-                    try await AgenTTYHostReachabilityProbe.verifyReachable(
-                        host: pendingSave.hostDraft.address,
-                        port: pendingSave.hostDraft.port
-                    )
-                    try Task.checkCancellation()
-                    saveTask = nil
-                    connectionReachabilityFailureSubtype = nil
-                    connectionTroubleshootingOutcome = nil
-                    finishSave(with: pendingSave)
-                    return
-                }
-
-                let verificationHostID = verificationHostID(for: pendingSave)
-                recordHostSetupFlow(
-                    stage: .verificationStarted,
-                    hostID: mode.existing?.id ?? verificationHostID,
-                    verificationAttemptCount: 1
-                )
-                let verificationResult = try await verifyHostConnection(
-                    hostDraft: pendingSave.hostDraft,
-                    hostID: verificationHostID,
-                    keyStore: keyStore,
-                    trustedHostKeyStore: trustedHostKeyStore
-                )
-                try Task.checkCancellation()
-                saveTask = nil
-                switch verificationResult {
-                case .succeeded:
-                    recordHostSetupFlow(
-                        stage: .verificationSucceeded,
-                        hostID: mode.existing?.id ?? verificationHostID,
-                        verificationAttemptCount: 1
-                    )
-                    connectionReachabilityFailureSubtype = nil
-                    connectionTroubleshootingOutcome = nil
-                    finishSave(with: pendingSave)
-                case .failed(let outcome):
-                    recordHostSetupFlow(
-                        stage: .verificationFailed,
-                        hostID: mode.existing?.id ?? verificationHostID,
-                        errorCategory: .connectionVerification,
-                        errorMessage: outcome.rawReason,
-                        verificationAttemptCount: 1,
-                        verificationFailureOutcome: outcome
-                    )
-                    connectionReachabilityFailureSubtype = nil
-                    self.pendingSave = pendingSave
-                    connectionTroubleshootingOutcome = outcome
-                    connectionValidationWarningMessage = verificationWarningMessage(for: outcome)
-                }
+                failure = try await validationFailure(for: pendingSave)
             } catch is CancellationError {
-                saveTask = nil
-            } catch let reachabilityError as AgenTTYHostReachabilityError {
-                recordHostSetupFlow(
-                    stage: .failed,
-                    hostID: mode.existing?.id,
-                    errorCategory: .reachability,
-                    errorMessage: reachabilityError.localizedDescription,
-                    probeAttemptCount: 1,
-                    reachabilityFailureSubtype: reachabilityError.failureSubtype
+                if !Task.isCancelled { saveStep = .editing }
+                return
+            } catch let error as AgenTTYHostReachabilityError {
+                var event = setupEvent(.failed)
+                event.reachability = AgenTTYAnalyticsReachabilityPayload(
+                    attemptCount: 1,
+                    failureSubtype: error.failureSubtype
                 )
-                let analyticsMetadata = HostSetupAnalyticsMetadata(
-                    flowID: hostSetupFlowID,
-                    detectedUsername: draft.normalizedUsername.isEmpty ? nil : draft.normalizedUsername,
-                    detectedUsernameSource: draft.detectedUsernameSource,
-                    usernameSuspicious: draft.detectedUsernameSuspicious,
-                    candidates: draft.pairingHostCandidates,
-                    selectedCandidate: draft.selectedPairingCandidate,
-                    hostPlatform: draft.automaticHostPlatform,
-                    hostEnvironmentFlags: draft.automaticHostEnvironmentFlags
+                event.error = AgenTTYAnalyticsHostSetupErrorPayload(
+                    category: .reachability,
+                    message: error.localizedDescription
                 )
-                reportHostSetupFailureToSentry(
-                    context: "host_detail_reachability_failed",
-                    method: analyticsMethod,
-                    stage: .failed,
-                    flowID: hostSetupFlowID,
-                    usesTailscaleAddress: draft.isUsingSuggestedTailscaleAddress,
-                    errorCategory: .reachability,
-                    errorMessage: reachabilityError.localizedDescription,
-                    analyticsMetadata: analyticsMetadata,
-                    probeAttemptCount: 1
-                )
-                saveTask = nil
-                self.pendingSave = pendingSave
-                connectionReachabilityFailureSubtype = reachabilityError.failureSubtype
-                connectionTroubleshootingOutcome = nil
-                connectionValidationWarningMessage = reachabilityWarningMessage(for: reachabilityError)
+                record(event)
+                event.reportFailureToSentry(context: "host_detail_reachability_failed")
+                failure = .unreachable(error)
             } catch {
                 let outcome = SSHClientSession.preflightFailureOutcome(for: error)
-                recordHostSetupFlow(
-                    stage: .verificationFailed,
-                    hostID: mode.existing?.id,
-                    errorCategory: .connectionVerification,
-                    errorMessage: error.localizedDescription,
-                    verificationAttemptCount: 1,
-                    verificationFailureOutcome: outcome
-                )
-                let analyticsMetadata = HostSetupAnalyticsMetadata(
-                    flowID: hostSetupFlowID,
-                    detectedUsername: draft.normalizedUsername.isEmpty ? nil : draft.normalizedUsername,
-                    detectedUsernameSource: draft.detectedUsernameSource,
-                    usernameSuspicious: draft.detectedUsernameSuspicious,
-                    candidates: draft.pairingHostCandidates,
-                    selectedCandidate: draft.selectedPairingCandidate,
-                    hostPlatform: draft.automaticHostPlatform,
-                    hostEnvironmentFlags: draft.automaticHostEnvironmentFlags
-                )
-                reportHostSetupFailureToSentry(
-                    context: "host_detail_verification_failed",
-                    method: analyticsMethod,
-                    stage: .verificationFailed,
-                    flowID: hostSetupFlowID,
-                    usesTailscaleAddress: draft.isUsingSuggestedTailscaleAddress,
-                    errorCategory: .connectionVerification,
-                    errorMessage: error.localizedDescription,
-                    analyticsMetadata: analyticsMetadata,
-                    verificationAttemptCount: 1,
-                    verificationFailureOutcome: outcome
-                )
-                saveTask = nil
-                self.pendingSave = pendingSave
-                connectionReachabilityFailureSubtype = nil
-                connectionTroubleshootingOutcome = outcome
-                connectionValidationWarningMessage = verificationWarningMessage(for: outcome)
+                let event = verificationFailedEvent(outcome, message: error.localizedDescription)
+                record(event)
+                event.reportFailureToSentry(context: "host_detail_verification_failed")
+                failure = .unverified(outcome)
             }
+
+            lastValidationFailure = failure
+            if let failure {
+                saveStep = .validationFailed(pendingSave, failure)
+            } else {
+                saveStep = .editing
+                finishSave(with: pendingSave)
+            }
+        })
+    }
+
+    private func validationFailure(for pendingSave: PendingHostSave) async throws -> HostValidationFailure? {
+        let hostDraft = pendingSave.hostDraft
+        if case .passwordBootstrap = hostDraft.authentication {
+            try await AgenTTYHostReachabilityProbe.verifyReachable(host: hostDraft.address, port: hostDraft.port)
+            try Task.checkCancellation()
+            return nil
         }
+
+        let hostID = pendingSave.target.existingHostID ?? UUID()
+        var startedEvent = setupEvent(.verificationStarted, hostID: hostID)
+        startedEvent.verification = AgenTTYAnalyticsVerificationPayload(attemptCount: 1)
+        record(startedEvent)
+        let result = try await verifyHostConnection(
+            hostDraft: hostDraft,
+            hostID: hostID,
+            keyStore: keyStore,
+            trustedHostKeyStore: trustedHostKeyStore
+        )
+        try Task.checkCancellation()
+        switch result {
+        case .succeeded:
+            var event = setupEvent(.verificationSucceeded, hostID: hostID)
+            event.verification = AgenTTYAnalyticsVerificationPayload(attemptCount: 1)
+            record(event)
+            return nil
+        case .failed(let outcome):
+            record(verificationFailedEvent(outcome, message: outcome.rawReason, hostID: hostID))
+            return .unverified(outcome)
+        }
+    }
+
+    private func verificationFailedEvent(
+        _ outcome: AgenTTYSSHTerminationOutcome,
+        message: String,
+        hostID: UUID? = nil
+    ) -> AgenTTYAnalyticsHostSetupFlowEvent {
+        var event = setupEvent(.verificationFailed, hostID: hostID)
+        event.verification = AgenTTYAnalyticsVerificationPayload(attemptCount: 1, failure: outcome)
+        event.error = AgenTTYAnalyticsHostSetupErrorPayload(
+            category: .connectionVerification,
+            message: message
+        )
+        return event
     }
 
     private func resolvedReplacementDraft(
         _ hostDraft: AgenTTYHostDraft,
-        existingHost: AgenTTYHost?
+        existingHost: AgenTTYHost
     ) -> AgenTTYHostDraft {
         guard draft.setupMethod == .automaticReview,
-              let existingHost,
               let automaticOriginalAddress = draft.automaticOriginalAddress,
               hostDraft.label == automaticOriginalAddress,
               hostDraft.label != existingHost.label,
@@ -1500,11 +1311,9 @@ private struct HostReachabilityTroubleshootingGuidanceSection: View {
 private struct HostReachabilityTroubleshootingView: View {
     let draft: HostFormDraft
     let failureMessage: String?
-    let failureOutcome: AgenTTYSSHTerminationOutcome?
-    let failureSubtype: AgenTTYHostReachabilityFailureSubtype?
+    let validationFailure: HostValidationFailure?
 
     var body: some View {
-        let guidance = reachabilityGuidance
         List {
             Section {
                 HostInfoRow(
@@ -1531,7 +1340,7 @@ private struct HostReachabilityTroubleshootingView: View {
                 }
             }
 
-            HostReachabilityTroubleshootingGuidanceSection(suggestions: guidance?.suggestions)
+            HostReachabilityTroubleshootingGuidanceSection(suggestions: validationFailure?.guidance.suggestions)
         }
         .listSectionSpacing(24)
         .scrollContentBackground(.hidden)
@@ -1540,29 +1349,12 @@ private struct HostReachabilityTroubleshootingView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var reachabilityGuidance: AgenTTYSSHRecoveryDescription? {
-        if let failureOutcome {
-            return AgenTTYSSHRecoveryGuidance.guidance(for: failureOutcome)
-        }
-        if let failureSubtype, let failureMessage {
-            return AgenTTYHostReachabilityGuidance.guidance(
-                for: .failed(
-                    host: draft.normalizedAddress,
-                    port: draft.parsedPort ?? AgenTTYConnection.defaultPort,
-                    reason: failureMessage,
-                    subtype: failureSubtype
-                )
-            )
-        }
-        return nil
-    }
 }
 
 @safe
 struct AutomaticHostSetupTroubleshootingView: View {
     @Environment(AgenTTYSSHKeyStore.self) private var keyStore
 
-    let analyticsClient: AgenTTYAnalyticsClient
     let trustedHostKeyStore: AgenTTYTrustedHostKeyStore
     let onContinueToReview: (HostFormDraft) -> Void
 
@@ -1592,11 +1384,9 @@ struct AutomaticHostSetupTroubleshootingView: View {
 
     init(
         draft: HostFormDraft,
-        analyticsClient: AgenTTYAnalyticsClient,
         trustedHostKeyStore: AgenTTYTrustedHostKeyStore,
         onContinueToReview: @escaping (HostFormDraft) -> Void
     ) {
-        self.analyticsClient = analyticsClient
         self.trustedHostKeyStore = trustedHostKeyStore
         self.onContinueToReview = onContinueToReview
         _draft = State(initialValue: draft)
@@ -2060,7 +1850,7 @@ struct AutomaticHostSetupView: View {
             restorePendingStateIfNeeded()
             if !didRecordStartedAnalytics {
                 didRecordStartedAnalytics = true
-                recordHostSetupFlow(stage: .screenViewed)
+                record(setupEvent(.screenViewed))
             }
             resumePendingStateIfNeeded(reason: "view_appeared")
         }
@@ -2126,7 +1916,7 @@ struct AutomaticHostSetupView: View {
             errorMessage = PairingQRCodeScannerError.unavailable.localizedDescription
             return
         }
-        recordHostSetupFlow(stage: .scannerOpened)
+        record(setupEvent(.scannerOpened))
         showScanner = true
     }
 
@@ -2161,25 +1951,8 @@ struct AutomaticHostSetupView: View {
         pendingSetupState = restored
         hostSetupFlowID = restored.flowID
         if pairingTask == nil {
-            statusMessage = switch restored {
-            case .claiming:
-                "Claiming pairing session..."
-            case .claimed:
-                "Waiting for the host to finish setup..."
-            }
+            statusMessage = restored.statusMessage
         }
-    }
-
-    private func persistPendingClaim(
-        pairingCode: String,
-        keyID: UUID
-    ) {
-        AgenTTYAutomaticSetupPendingStateStore.saveClaiming(
-            pairingCode: pairingCode,
-            keyID: keyID,
-            flowID: hostSetupFlowID
-        )
-        pendingSetupState = AgenTTYAutomaticSetupPendingStateStore.load()
     }
 
     private func persistClaimedSession(
@@ -2206,9 +1979,9 @@ struct AutomaticHostSetupView: View {
     private func resumePendingStateIfNeeded(reason: String) {
         guard pairingTask == nil, let pendingSetupState else { return }
         errorMessage = nil
+        statusMessage = pendingSetupState.statusMessage
         switch pendingSetupState {
         case .claiming(let claim):
-            statusMessage = "Claiming pairing session..."
             launchPairingTask(
                 failureContext: [
                     "resume_reason": reason,
@@ -2222,7 +1995,6 @@ struct AutomaticHostSetupView: View {
                 )
             }
         case .claimed(let session):
-            statusMessage = "Waiting for the host to finish setup..."
             launchPairingTask(
                 failureContext: [
                     "resume_reason": reason,
@@ -2253,22 +2025,16 @@ struct AutomaticHostSetupView: View {
                 try await operation()
             } catch {
                 if isNonTerminalPairingInterruption(error) {
-                    switch pendingSetupState {
-                    case .claiming:
-                        statusMessage = "Claiming pairing session..."
-                    case .claimed:
-                        statusMessage = "Waiting for the host to finish setup..."
-                    case nil:
-                        statusMessage = nil
-                    }
+                    statusMessage = pendingSetupState?.statusMessage
                     return
                 }
 
-                recordHostSetupFlow(
-                    stage: .failed,
-                    errorCategory: .pairing,
-                    errorMessage: error.localizedDescription
+                var failureEvent = setupEvent(.failed)
+                failureEvent.error = AgenTTYAnalyticsHostSetupErrorPayload(
+                    category: .pairing,
+                    message: error.localizedDescription
                 )
+                record(failureEvent)
                 EsmaLog.notifications.error(
                     "event=pairing_flow_failure error=\(String(describing: error), privacy: .public)"
                 )
@@ -2305,12 +2071,16 @@ struct AutomaticHostSetupView: View {
         }
 
         cancelPairingTask()
-        clearPendingState()
-        persistPendingClaim(pairingCode: pairingCode, keyID: keyID)
+        AgenTTYAutomaticSetupPendingStateStore.saveClaiming(
+            pairingCode: pairingCode,
+            keyID: keyID,
+            flowID: hostSetupFlowID
+        )
+        pendingSetupState = AgenTTYAutomaticSetupPendingStateStore.load()
         errorMessage = nil
-        statusMessage = "Claiming pairing session..."
-        recordHostSetupFlow(stage: .attemptStarted)
-        recordHostSetupFlow(stage: .pairingClaimStarted)
+        statusMessage = pendingSetupState?.statusMessage
+        record(setupEvent(.attemptStarted))
+        record(setupEvent(.pairingClaimStarted))
         EsmaLog.notifications.notice(
             "event=pairing_flow_start code_tail=\(String(pairingCode.suffix(4)), privacy: .public) key_id=\(keyID.uuidString, privacy: .public)"
         )
@@ -2345,7 +2115,7 @@ struct AutomaticHostSetupView: View {
             code: pairingCode,
             publicKey: authorizedKeyLine
         )
-        recordHostSetupFlow(stage: .pairingClaimed)
+        record(setupEvent(.pairingClaimed))
         EsmaLog.notifications.notice(
             "event=pairing_flow_claimed session_id=\(claim.sessionID, privacy: .public)"
         )
@@ -2376,11 +2146,11 @@ struct AutomaticHostSetupView: View {
                 guard let completion = status.completion else {
                     throw AgenTTYPairingRelayError.invalidResponse
                 }
-                recordHostSetupFlow(
-                    stage: .pairingCompleted,
-                    usesTailscaleAddress: completion.shouldUseTailscale,
-                    completion: completion
-                )
+                record(setupEvent(
+                    .pairingCompleted,
+                    completion: completion,
+                    usesTailscaleAddress: completion.shouldUseTailscale
+                ))
                 EsmaLog.notifications.notice(
                     "event=pairing_completion_received session_id=\(sessionID, privacy: .public) username_present=\(completion.detectedUsername != nil) hostname_candidates=\(completion.hostnameCandidates.count)"
                 )
@@ -2471,12 +2241,9 @@ struct AutomaticHostSetupView: View {
             return .addAutomaticReview(reviewDraft)
         }
 
-        recordHostSetupFlow(
-            stage: .verificationStarted,
-            usesTailscaleAddress: false,
-            completion: completion,
-            verificationAttemptCount: candidates.count
-        )
+        var startedEvent = setupEvent(.verificationStarted, completion: completion)
+        startedEvent.verification = AgenTTYAnalyticsVerificationPayload(attemptCount: candidates.count)
+        record(startedEvent)
 
         var firstFailure: (candidate: AgenTTYResolvedPairingHostCandidate, outcome: AgenTTYSSHTerminationOutcome)?
         for (index, candidate) in candidates.enumerated() {
@@ -2506,12 +2273,13 @@ struct AutomaticHostSetupView: View {
             }
             switch verificationResult {
             case .succeeded:
-                recordHostSetupFlow(
-                    stage: .verificationSucceeded,
-                    usesTailscaleAddress: candidateDraft.isUsingSuggestedTailscaleAddress,
+                var event = setupEvent(
+                    .verificationSucceeded,
                     completion: completion,
-                    verificationAttemptCount: index + 1
+                    usesTailscaleAddress: candidateDraft.isUsingSuggestedTailscaleAddress
                 )
+                event.verification = AgenTTYAnalyticsVerificationPayload(attemptCount: index + 1)
+                record(event)
                 return .addAutomaticReview(candidateDraft)
             case .failed(let outcome):
                 if firstFailure == nil { firstFailure = (candidate, outcome) }
@@ -2536,37 +2304,22 @@ struct AutomaticHostSetupView: View {
         )
         var troubleshootingDraft = fallbackDraft
         troubleshootingDraft.automaticVerificationFailureOutcome = verificationFailureOutcome
-        recordHostSetupFlow(
-            stage: .verificationFailed,
-            errorCategory: .connectionVerification,
-            errorMessage: verificationFailureOutcome.rawReason,
-            usesTailscaleAddress: troubleshootingDraft.isUsingSuggestedTailscaleAddress,
+        var failureEvent = setupEvent(
+            .verificationFailed,
             completion: completion,
-            verificationAttemptCount: candidates.count,
-            verificationFailureOutcome: verificationFailureOutcome
-        )
-        let analyticsMetadata = HostSetupAnalyticsMetadata(
-            flowID: hostSetupFlowID,
-            detectedUsername: completion.detectedUsername,
-            detectedUsernameSource: completion.detectedUsernameSource,
-            usernameSuspicious: completion.detectedUsernameSuspicious,
-            candidates: candidates,
             selectedCandidate: failedCandidate,
-            hostPlatform: completion.platform?.analyticsValue,
-            hostEnvironmentFlags: completion.hostEnvironmentFlags.compactMap(\.analyticsValue)
+            usesTailscaleAddress: troubleshootingDraft.isUsingSuggestedTailscaleAddress
         )
-        reportHostSetupFailureToSentry(
-            context: "automatic_host_setup_verification_failed",
-            method: .automatic,
-            stage: .verificationFailed,
-            flowID: hostSetupFlowID,
-            usesTailscaleAddress: troubleshootingDraft.isUsingSuggestedTailscaleAddress,
-            errorCategory: .connectionVerification,
-            errorMessage: verificationFailureOutcome.rawReason,
-            analyticsMetadata: analyticsMetadata,
-            verificationAttemptCount: candidates.count,
-            verificationFailureOutcome: verificationFailureOutcome
+        failureEvent.verification = AgenTTYAnalyticsVerificationPayload(
+            attemptCount: candidates.count,
+            failure: verificationFailureOutcome
         )
+        failureEvent.error = AgenTTYAnalyticsHostSetupErrorPayload(
+            category: .connectionVerification,
+            message: verificationFailureOutcome.rawReason
+        )
+        record(failureEvent)
+        failureEvent.reportFailureToSentry(context: "automatic_host_setup_verification_failed")
         return .addAutomaticTroubleshooting(troubleshootingDraft)
     }
 
@@ -2598,8 +2351,7 @@ struct AutomaticHostSetupView: View {
         draft.automaticFlowID = hostSetupFlowID
         draft.detectedUsernameSource = completion.detectedUsernameSource
         draft.detectedUsernameSuspicious = completion.detectedUsernameSuspicious
-        draft.automaticHostPlatform = completion.platform?.analyticsValue
-        draft.automaticHostEnvironmentFlags = completion.hostEnvironmentFlags.compactMap(\.analyticsValue)
+        draft.automaticHostEnvironment = completion.analyticsHostEnvironment
         draft.automaticOriginalAddress = hostDraft.address
         draft.automaticOriginalPort = hostDraft.port
         draft.automaticOriginalUsername = hostDraft.username
@@ -2609,66 +2361,23 @@ struct AutomaticHostSetupView: View {
         return draft
     }
 
-    private func recordHostSetupFlow(
-        stage: AgenTTYAnalyticsHostSetupStage,
-        errorCategory: AgenTTYAnalyticsHostSetupErrorCategory? = nil,
-        errorMessage: String? = nil,
-        usesTailscaleAddress: Bool = false,
+    private func setupEvent(
+        _ stage: AgenTTYAnalyticsHostSetupStage,
         completion: AgenTTYPairingSessionCompletionMetadata? = nil,
-        probeAttemptCount: Int? = nil,
-        reachabilityFailureSubtype: AgenTTYHostReachabilityFailureSubtype? = nil,
-        verificationAttemptCount: Int? = nil,
-        verificationFailureOutcome: AgenTTYSSHTerminationOutcome? = nil
-    ) {
-        let resolvedCompletion = completion
-        let resolvedCandidates = resolvedCompletion.map { completion in
-            AgenTTYPairingHostCandidateRanking.resolvedCandidates(from: completion)
-        } ?? []
-        let analyticsMetadata = HostSetupAnalyticsMetadata(
+        selectedCandidate: AgenTTYResolvedPairingHostCandidate? = nil,
+        usesTailscaleAddress: Bool = false
+    ) -> AgenTTYAnalyticsHostSetupFlowEvent {
+        AgenTTYAnalyticsHostSetupFlowEvent(
+            stage: stage,
             flowID: hostSetupFlowID,
-            detectedUsername: resolvedCompletion?.detectedUsername,
-            detectedUsernameSource: resolvedCompletion?.detectedUsernameSource,
-            usernameSuspicious: resolvedCompletion?.detectedUsernameSuspicious,
-            candidates: resolvedCandidates,
-            hostPlatform: resolvedCompletion?.platform?.analyticsValue,
-            hostEnvironmentFlags: resolvedCompletion?.hostEnvironmentFlags.compactMap(\.analyticsValue) ?? []
+            completion: completion,
+            selectedCandidate: selectedCandidate,
+            usesTailscaleAddress: usesTailscaleAddress
         )
-        Task {
-            await analyticsClient.recordHostSetupFlow(
-                AgenTTYAnalyticsHostSetupFlowEvent(
-                    method: .automatic,
-                    stage: stage,
-                    isEdit: false,
-                    usesTailscaleAddress: usesTailscaleAddress,
-                    flowID: analyticsMetadata.flowID,
-                    savedHostCount: nil,
-                    hostID: nil,
-                    errorCategory: errorCategory,
-                    errorMessage: errorMessage,
-                    detectedUsername: analyticsMetadata.detectedUsername,
-                    detectedUsernameSource: analyticsMetadata.detectedUsernameSource,
-                    usernameSuspicious: analyticsMetadata.usernameSuspicious,
-                    hostEdited: nil,
-                    portEdited: nil,
-                    usernameEdited: nil,
-                    selectedCandidateKind: analyticsMetadata.selectedCandidateKind,
-                    selectedCandidateSource: analyticsMetadata.selectedCandidateSource,
-                    selectedCandidateRank: analyticsMetadata.selectedCandidateRank,
-                    selectedCandidateValue: analyticsMetadata.selectedCandidateValue,
-                    candidateValues: analyticsMetadata.candidateValues,
-                    candidateCount: analyticsMetadata.candidateCount,
-                    highConfidenceCandidateCount: analyticsMetadata.highConfidenceCandidateCount,
-                    allLowConfidenceCandidates: analyticsMetadata.allLowConfidenceCandidates,
-                    hostPlatform: analyticsMetadata.hostPlatform,
-                    hostEnvironmentFlags: analyticsMetadata.hostEnvironmentFlags ?? [],
-                    probeAttemptCount: probeAttemptCount,
-                    reachabilityFailureSubtype: reachabilityFailureSubtype?.analyticsValue,
-                    verificationAttemptCount: verificationAttemptCount,
-                    verificationFailureStage: verificationFailureOutcome?.failureStage?.analyticsValue,
-                    verificationDisconnectCategory: verificationFailureOutcome?.category.analyticsValue
-                )
-            )
-        }
+    }
+
+    private func record(_ event: AgenTTYAnalyticsHostSetupFlowEvent) {
+        Task { await analyticsClient.recordHostSetupFlow(event) }
     }
 
     @MainActor
@@ -2682,7 +2391,7 @@ struct AutomaticHostSetupView: View {
             level: "info",
             data: [:]
         )
-        recordHostSetupFlow(stage: .reviewPresented)
+        record(setupEvent(.reviewPresented))
         onPairingCompleted(route)
     }
 
@@ -2793,189 +2502,153 @@ private func verifyHostConnection(
     )
 }
 
-private struct HostSetupAnalyticsMetadata {
-    let flowID: String
-    let detectedUsername: String?
-    let detectedUsernameSource: AgenTTYPairingDetectedUsernameSource?
-    let usernameSuspicious: Bool?
-    let selectedCandidateKind: AgenTTYAnalyticsHostCandidateKind?
-    let selectedCandidateSource: AgenTTYAnalyticsHostCandidateSource?
-    let selectedCandidateRank: Int?
-    let selectedCandidateValue: String?
-    let candidateValues: [String]?
-    let candidateCount: Int?
-    let highConfidenceCandidateCount: Int?
-    let allLowConfidenceCandidates: Bool?
-    let hostPlatform: AgenTTYAnalyticsHostPlatform?
-    let hostEnvironmentFlags: [AgenTTYAnalyticsHostEnvironmentFlag]?
+extension AgenTTYPairingSessionCompletionMetadata {
+    var analyticsHostEnvironment: AgenTTYAnalyticsHostEnvironmentPayload? {
+        platform.flatMap { AgenTTYAnalyticsHostPlatform(rawValue: $0.lowercased()) }.map {
+            AgenTTYAnalyticsHostEnvironmentPayload(platform: $0, flags: hostEnvironmentFlags)
+        }
+    }
+}
+
+extension AgenTTYAnalyticsHostSetupFlowEvent {
+    init(stage: AgenTTYAnalyticsHostSetupStage, flowID: String, draft: HostFormDraft, isEdit: Bool) {
+        self.init(
+            flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
+                id: flowID,
+                method: draft.setupMethod.analyticsMethod,
+                stage: stage,
+                isEdit: isEdit,
+                usesTailscaleAddress: draft.isUsingSuggestedTailscaleAddress
+            ),
+            detectedUsername: AgenTTYAnalyticsDetectedUsernamePayload(
+                username: draft.normalizedUsername.isEmpty ? nil : draft.normalizedUsername,
+                source: draft.detectedUsernameSource,
+                isSuspicious: draft.detectedUsernameSuspicious
+            ),
+            edits: draft.automaticHostEdited.map {
+                AgenTTYAnalyticsHostSetupEditsPayload(
+                    host: $0,
+                    port: draft.automaticPortEdited,
+                    username: draft.automaticUsernameEdited
+                )
+            },
+            candidates: AgenTTYAnalyticsCandidateSummaryPayload(
+                draft.pairingHostCandidates,
+                selected: draft.selectedPairingCandidate
+            ),
+            hostEnvironment: draft.automaticHostEnvironment
+        )
+    }
 
     init(
+        stage: AgenTTYAnalyticsHostSetupStage,
         flowID: String,
-        detectedUsername: String?,
-        detectedUsernameSource: AgenTTYPairingDetectedUsernameSource?,
-        usernameSuspicious: Bool?,
-        candidates: [AgenTTYResolvedPairingHostCandidate],
-        selectedCandidate: AgenTTYResolvedPairingHostCandidate? = nil,
-        hostPlatform: AgenTTYAnalyticsHostPlatform?,
-        hostEnvironmentFlags: [AgenTTYAnalyticsHostEnvironmentFlag]
+        completion: AgenTTYPairingSessionCompletionMetadata?,
+        selectedCandidate: AgenTTYResolvedPairingHostCandidate?,
+        usesTailscaleAddress: Bool
     ) {
-        let resolvedSelectedCandidate = selectedCandidate ?? candidates.first
-        let candidateCount = candidates.isEmpty ? nil : candidates.count
-        let highConfidenceCandidateCount = candidates.isEmpty
-            ? nil
-            : candidates.filter { !AgenTTYPairingHostCandidateRanking.isLowConfidence(kind: $0.kind) }
-                .count
-        let selectedCandidateRank = resolvedSelectedCandidate.flatMap { candidate in
-            candidates.firstIndex(where: {
-                $0.value.caseInsensitiveCompare(candidate.value) == .orderedSame
-            }).map { $0 + 1 }
+        self.init(
+            flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
+                id: flowID,
+                method: .automatic,
+                stage: stage,
+                isEdit: false,
+                usesTailscaleAddress: usesTailscaleAddress
+            ),
+            detectedUsername: AgenTTYAnalyticsDetectedUsernamePayload(
+                username: completion?.detectedUsername,
+                source: completion?.detectedUsernameSource,
+                isSuspicious: completion?.detectedUsernameSuspicious
+            ),
+            candidates: AgenTTYAnalyticsCandidateSummaryPayload(
+                completion.map(AgenTTYPairingHostCandidateRanking.resolvedCandidates(from:)) ?? [],
+                selected: selectedCandidate
+            ),
+            hostEnvironment: completion?.analyticsHostEnvironment
+        )
+    }
+
+    func reportFailureToSentry(context: String) {
+        var data: [String: String] = [
+            "flow_id": flow.id ?? "none",
+            "method": flow.method.rawValue,
+            "stage": flow.stage.rawValue,
+            "uses_tailscale_address": String(flow.usesTailscaleAddress),
+            "error_category": error?.category.rawValue ?? "none",
+            "host_platform": hostEnvironment?.platform.rawValue ?? "unknown",
+            "selected_candidate_kind": candidates?.selected?.kind.rawValue ?? "none",
+            "selected_candidate_source": candidates?.selected?.source.rawValue ?? "none",
+            "selected_candidate_rank": candidates?.selected.map { String($0.rank) } ?? "none",
+            "candidate_count": candidates?.count.map(String.init) ?? "none",
+            "high_confidence_candidate_count": candidates?.highConfidenceCount.map(String.init) ?? "none",
+            "all_low_confidence_candidates": candidates?.allLowConfidence.map(String.init) ?? "none",
+        ]
+        if let reachability {
+            data["probe_attempt_count"] = String(reachability.attemptCount)
+        }
+        if let verification {
+            data["verification_attempt_count"] = String(verification.attemptCount)
+            data["verification_failure_stage"] = verification.failureStage?.rawValue ?? "none"
+            data["verification_disconnect_category"] = verification.disconnectCategory?.rawValue ?? "none"
+        }
+        if let flags = hostEnvironment?.flags, !flags.isEmpty {
+            data["host_environment_flags"] = flags.map(\.rawValue).joined(separator: ",")
         }
 
-        self.flowID = flowID
-        self.detectedUsername = detectedUsername
-        self.detectedUsernameSource = detectedUsernameSource
-        self.usernameSuspicious = usernameSuspicious
-        self.selectedCandidateKind = resolvedSelectedCandidate?.kind.analyticsValue
-        self.selectedCandidateSource = resolvedSelectedCandidate?.source?.analyticsValue
-        self.selectedCandidateRank = selectedCandidateRank
-        self.selectedCandidateValue = resolvedSelectedCandidate?.value
-        self.candidateValues = candidates.isEmpty ? nil : candidates.map(\.value)
-        self.candidateCount = candidateCount
-        self.highConfidenceCandidateCount = highConfidenceCandidateCount
-        self.allLowConfidenceCandidates = highConfidenceCandidateCount.map { $0 == 0 }
-        self.hostPlatform = hostPlatform
-        self.hostEnvironmentFlags = hostEnvironmentFlags.isEmpty ? nil : hostEnvironmentFlags
+        AgenTTYSentryService.captureHandledError(
+            message: error?.message ?? "Host setup failed.",
+            context: context,
+            data: data
+        )
     }
 }
 
-private func reportHostSetupFailureToSentry(
-    context: String,
-    method: AgenTTYAnalyticsHostSetupMethod,
-    stage: AgenTTYAnalyticsHostSetupStage,
-    flowID: String,
-    usesTailscaleAddress: Bool,
-    errorCategory: AgenTTYAnalyticsHostSetupErrorCategory?,
-    errorMessage: String,
-    analyticsMetadata: HostSetupAnalyticsMetadata,
-    probeAttemptCount: Int? = nil,
-    verificationAttemptCount: Int? = nil,
-    verificationFailureOutcome: AgenTTYSSHTerminationOutcome? = nil
-) {
-    var data: [String: String] = [
-        "flow_id": flowID,
-        "method": method.rawValue,
-        "stage": stage.rawValue,
-        "uses_tailscale_address": usesTailscaleAddress ? "true" : "false",
-        "error_category": errorCategory?.rawValue ?? "none",
-        "host_platform": analyticsMetadata.hostPlatform?.rawValue ?? "unknown",
-        "selected_candidate_kind": analyticsMetadata.selectedCandidateKind?.rawValue ?? "none",
-        "selected_candidate_source": analyticsMetadata.selectedCandidateSource?.rawValue ?? "none",
-        "selected_candidate_rank": analyticsMetadata.selectedCandidateRank.map(String.init) ?? "none",
-        "candidate_count": analyticsMetadata.candidateCount.map(String.init) ?? "none",
-        "high_confidence_candidate_count": analyticsMetadata.highConfidenceCandidateCount.map(String.init) ?? "none",
-        "all_low_confidence_candidates": analyticsMetadata.allLowConfidenceCandidates.map { $0 ? "true" : "false" } ?? "none",
-    ]
-    if let probeAttemptCount {
-        data["probe_attempt_count"] = String(probeAttemptCount)
+extension AgenTTYAnalyticsVerificationPayload {
+    init(attemptCount: Int, failure: AgenTTYSSHTerminationOutcome? = nil) {
+        self.init(
+            attemptCount: attemptCount,
+            failureStage: failure?.failureStage?.analyticsValue,
+            disconnectCategory: failure?.category.analyticsValue
+        )
     }
-    if let verificationAttemptCount {
-        data["verification_attempt_count"] = String(verificationAttemptCount)
-    }
-    if let verificationFailureOutcome {
-        data["verification_failure_stage"] = verificationFailureOutcome.failureStage?.analyticsValue.rawValue ?? "none"
-        data["verification_disconnect_category"] = verificationFailureOutcome.category.analyticsValue.rawValue
-    }
-    if let hostEnvironmentFlags = analyticsMetadata.hostEnvironmentFlags, !hostEnvironmentFlags.isEmpty {
-        data["host_environment_flags"] = hostEnvironmentFlags.map(\.rawValue).joined(separator: ",")
-    }
-
-    AgenTTYSentryService.captureHandledError(
-        message: errorMessage,
-        context: context,
-        data: data
-    )
 }
 
-private extension AgenTTYPairingHostCandidateKind {
-    var analyticsValue: AgenTTYAnalyticsHostCandidateKind {
-        switch self {
-        case .tailscaleShort:
-            .tailscaleShort
-        case .tailscaleFQDN:
-            .tailscaleFQDN
-        case .fqdn:
-            .fqdn
-        case .singleLabel:
-            .singleLabel
-        case .localDomain:
-            .localDomain
+private extension AgenTTYAnalyticsDetectedUsernamePayload {
+    init?(username: String?, source: AgenTTYPairingDetectedUsernameSource?, isSuspicious: Bool?) {
+        guard username != nil || source != nil || isSuspicious != nil else { return nil }
+        self.init(value: username, source: source, suspicious: isSuspicious)
+    }
+}
+
+private extension AgenTTYAnalyticsCandidateSummaryPayload {
+    init?(
+        _ candidates: [AgenTTYResolvedPairingHostCandidate],
+        selected: AgenTTYResolvedPairingHostCandidate?
+    ) {
+        guard let selected = selected ?? candidates.first else { return nil }
+        let index = candidates.firstIndex {
+            $0.value.caseInsensitiveCompare(selected.value) == .orderedSame
         }
-    }
-}
-
-private extension AgenTTYPairingHostCandidateSource {
-    var analyticsValue: AgenTTYAnalyticsHostCandidateSource {
-        switch self {
-        case .scutilHostname:
-            .scutilHostname
-        case .scutilLocalhostname:
-            .scutilLocalhostname
-        case .hostnameFQDN:
-            .hostnameFQDN
-        case .hostname:
-            .hostname
-        case .osHostname:
-            .osHostname
-        case .envHostname:
-            .envHostname
-        case .tailscaleShort:
-            .tailscaleShort
-        case .tailscaleMagicDNS:
-            .tailscaleMagicDNS
-        case .legacyHostnameCandidates:
-            .legacyHostnameCandidates
-        }
-    }
-}
-
-private extension AgenTTYPairingHostEnvironmentFlag {
-    var analyticsValue: AgenTTYAnalyticsHostEnvironmentFlag {
-        switch self {
-        case .container:
-            .container
-        case .wsl:
-            .wsl
-        }
-    }
-}
-
-private extension String {
-    var analyticsValue: AgenTTYAnalyticsHostPlatform? {
-        switch lowercased() {
-        case "linux":
-            .linux
-        case "macos":
-            .macos
-        default:
+        let selectedPayload: AgenTTYAnalyticsSelectedCandidatePayload? = if let source = selected.source, let index {
+            AgenTTYAnalyticsSelectedCandidatePayload(
+                value: selected.value,
+                kind: selected.kind,
+                source: source,
+                rank: index + 1
+            )
+        } else {
             nil
         }
-    }
-}
-
-private extension AgenTTYHostReachabilityFailureSubtype {
-    var analyticsValue: AgenTTYAnalyticsReachabilityFailureSubtype {
-        switch self {
-        case .dns:
-            .dns
-        case .timeout:
-            .timeout
-        case .connectionRefused:
-            .connectionRefused
-        case .networkUnreachable:
-            .networkUnreachable
-        case .other:
-            .other
+        let highConfidenceCount = candidates.count {
+            !AgenTTYPairingHostCandidateRanking.isLowConfidence(kind: $0.kind)
         }
+        self.init(
+            selected: selectedPayload,
+            allValues: candidates.map(\.value),
+            count: candidates.count,
+            highConfidenceCount: highConfidenceCount,
+            allLowConfidence: highConfidenceCount == 0
+        )
     }
 }
 

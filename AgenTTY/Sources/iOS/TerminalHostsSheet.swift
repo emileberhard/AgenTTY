@@ -96,8 +96,7 @@ struct HostFormDraft: Hashable {
     var automaticFlowID: String?
     var detectedUsernameSource: AgenTTYPairingDetectedUsernameSource?
     var detectedUsernameSuspicious: Bool?
-    var automaticHostPlatform: AgenTTYAnalyticsHostPlatform?
-    var automaticHostEnvironmentFlags: [AgenTTYAnalyticsHostEnvironmentFlag] = []
+    var automaticHostEnvironment: AgenTTYAnalyticsHostEnvironmentPayload?
     var automaticOriginalAddress: String?
     var automaticOriginalPort: Int?
     var automaticOriginalUsername: String?
@@ -370,7 +369,7 @@ extension HostReachabilityIndicatorState {
 }
 
 enum HostDetailMode {
-    case add(prefilledDraft: HostFormDraft?)
+    case add(HostFormDraft)
     case edit(AgenTTYHost)
 
     var isAdd: Bool {
@@ -386,17 +385,6 @@ enum HostDetailMode {
         }
         return nil
     }
-}
-
-enum PendingHostSaveDisposition: Hashable {
-    case addNew
-    case replaceExisting(UUID)
-}
-
-struct PendingHostSave {
-    let hostDraft: AgenTTYHostDraft
-    let disposition: PendingHostSaveDisposition
-    let relatedMatch: AgenTTYHost?
 }
 
 @MainActor
@@ -456,14 +444,7 @@ struct TerminalHostsSheet: View {
                             }
                         )
                     case .addManual:
-                        HostDetailView(
-                            mode: .add(prefilledDraft: nil),
-                            fixedSetupMethod: .manual,
-                            onFinished: { nav.resetToRoot() },
-                            trustedHostKeyStore: trustedHostKeyStore,
-                            passwordStore: passwordStore,
-                            analyticsClient: analyticsClient
-                        )
+                        hostDetail(.add(HostFormDraft(defaultKeyID: nil, setupMethod: .manual)))
                     case .addAutomatic:
                         AutomaticHostSetupView(
                             analyticsClient: analyticsClient,
@@ -474,38 +455,16 @@ struct TerminalHostsSheet: View {
                     case .addAutomaticTroubleshooting(let seed):
                         AutomaticHostSetupTroubleshootingView(
                             draft: seed,
-                            analyticsClient: analyticsClient,
                             trustedHostKeyStore: trustedHostKeyStore
                         ) { draft in
                             nav.presentDetail(.addAutomaticReview(draft))
                         }
                     case .addAutomaticReview(let seed):
-                        HostDetailView(
-                            mode: .add(prefilledDraft: seed),
-                            fixedSetupMethod: .automaticReview,
-                            onFinished: { nav.resetToRoot() },
-                            trustedHostKeyStore: trustedHostKeyStore,
-                            passwordStore: passwordStore,
-                            analyticsClient: analyticsClient
-                        )
+                        hostDetail(.add(seed))
                     case .addOneTimePassword:
-                        HostDetailView(
-                            mode: .add(prefilledDraft: nil),
-                            fixedSetupMethod: .oneTimePassword,
-                            onFinished: { nav.resetToRoot() },
-                            trustedHostKeyStore: trustedHostKeyStore,
-                            passwordStore: passwordStore,
-                            analyticsClient: analyticsClient
-                        )
+                        hostDetail(.add(HostFormDraft(defaultKeyID: nil, setupMethod: .oneTimePassword)))
                     case .edit(let host):
-                        HostDetailView(
-                            mode: .edit(host),
-                            fixedSetupMethod: nil,
-                            onFinished: { nav.resetToRoot() },
-                            trustedHostKeyStore: trustedHostKeyStore,
-                            passwordStore: passwordStore,
-                            analyticsClient: analyticsClient
-                        )
+                        hostDetail(.edit(host))
                     }
                 }
         }
@@ -524,6 +483,16 @@ struct TerminalHostsSheet: View {
             nav.selectedDetent = .large
             nav.path = [.addAutomatic]
         }
+    }
+
+    private func hostDetail(_ mode: HostDetailMode) -> some View {
+        HostDetailView(
+            mode: mode,
+            onFinished: { nav.resetToRoot() },
+            trustedHostKeyStore: trustedHostKeyStore,
+            passwordStore: passwordStore,
+            analyticsClient: analyticsClient
+        )
     }
 
     @ViewBuilder

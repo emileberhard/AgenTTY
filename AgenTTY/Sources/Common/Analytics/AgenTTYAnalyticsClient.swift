@@ -277,46 +277,19 @@ actor AgenTTYAnalyticsClient {
     func recordHostSetupFlow(_ event: AgenTTYAnalyticsHostSetupFlowEvent) async {
         let payload = AgenTTYAnalyticsHostSetupFlowPayload(
             context: makeContextInfo(appSessionID: currentAppSessionStart?.sessionID),
-            flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
-                id: event.flowID,
-                method: event.method,
-                stage: event.stage,
-                isEdit: event.isEdit,
-                usesTailscaleAddress: event.usesTailscaleAddress
-            ),
+            flow: event.flow,
             host: makeHostReferencePayload(
                 hostID: event.hostID,
                 hostKeyHash: nil,
                 savedHostCount: event.savedHostCount
             ),
-            detectedUsername: makeDetectedUsernamePayload(
-                value: event.detectedUsername,
-                source: event.detectedUsernameSource,
-                suspicious: event.usernameSuspicious
-            ),
-            edits: makeHostSetupEditsPayload(
-                hostEdited: event.hostEdited,
-                portEdited: event.portEdited,
-                usernameEdited: event.usernameEdited
-            ),
-            candidates: makeCandidateSummaryPayload(from: event),
-            hostEnvironment: makeHostEnvironmentPayload(
-                platform: event.hostPlatform,
-                flags: event.hostEnvironmentFlags
-            ),
-            reachability: makeReachabilityPayload(
-                attemptCount: event.probeAttemptCount,
-                failureSubtype: event.reachabilityFailureSubtype
-            ),
-            verification: makeVerificationPayload(
-                attemptCount: event.verificationAttemptCount,
-                failureStage: event.verificationFailureStage,
-                disconnectCategory: event.verificationDisconnectCategory
-            ),
-            error: makeHostSetupErrorPayload(
-                category: event.errorCategory,
-                message: event.errorMessage
-            )
+            detectedUsername: event.detectedUsername,
+            edits: event.edits,
+            candidates: event.candidates,
+            hostEnvironment: event.hostEnvironment,
+            reachability: event.reachability,
+            verification: event.verification,
+            error: event.error
         )
         await enqueueEvent(type: .hostSetupFlowEvent, payload: payload)
     }
@@ -833,111 +806,6 @@ actor AgenTTYAnalyticsClient {
             keyHash: hostKeyHash,
             savedHostCount: savedHostCount
         )
-    }
-
-    private func makeDetectedUsernamePayload(
-        value: String?,
-        source: AgenTTYPairingDetectedUsernameSource?,
-        suspicious: Bool?
-    ) -> AgenTTYAnalyticsDetectedUsernamePayload? {
-        guard value != nil || source != nil || suspicious != nil else {
-            return nil
-        }
-        return AgenTTYAnalyticsDetectedUsernamePayload(
-            value: value,
-            source: source,
-            suspicious: suspicious
-        )
-    }
-
-    private func makeHostSetupEditsPayload(
-        hostEdited: Bool?,
-        portEdited: Bool?,
-        usernameEdited: Bool?
-    ) -> AgenTTYAnalyticsHostSetupEditsPayload? {
-        guard hostEdited != nil || portEdited != nil || usernameEdited != nil else {
-            return nil
-        }
-        return AgenTTYAnalyticsHostSetupEditsPayload(
-            host: hostEdited,
-            port: portEdited,
-            username: usernameEdited
-        )
-    }
-
-    private func makeCandidateSummaryPayload(
-        from event: AgenTTYAnalyticsHostSetupFlowEvent
-    ) -> AgenTTYAnalyticsCandidateSummaryPayload? {
-        let selectedCandidate: AgenTTYAnalyticsSelectedCandidatePayload? =
-            if let selectedCandidateValue = event.selectedCandidateValue,
-               let selectedCandidateKind = event.selectedCandidateKind,
-               let selectedCandidateSource = event.selectedCandidateSource,
-               let selectedCandidateRank = event.selectedCandidateRank {
-                AgenTTYAnalyticsSelectedCandidatePayload(
-                    value: selectedCandidateValue,
-                    kind: selectedCandidateKind,
-                    source: selectedCandidateSource,
-                    rank: selectedCandidateRank
-                )
-            } else {
-                nil
-            }
-
-        guard selectedCandidate != nil
-            || event.candidateValues != nil
-            || event.candidateCount != nil
-            || event.highConfidenceCandidateCount != nil
-            || event.allLowConfidenceCandidates != nil else {
-            return nil
-        }
-
-        return AgenTTYAnalyticsCandidateSummaryPayload(
-            selected: selectedCandidate,
-            allValues: event.candidateValues,
-            count: event.candidateCount,
-            highConfidenceCount: event.highConfidenceCandidateCount,
-            allLowConfidence: event.allLowConfidenceCandidates
-        )
-    }
-
-    private func makeHostEnvironmentPayload(
-        platform: AgenTTYAnalyticsHostPlatform?,
-        flags: [AgenTTYAnalyticsHostEnvironmentFlag]
-    ) -> AgenTTYAnalyticsHostEnvironmentPayload? {
-        guard let platform else { return nil }
-        return AgenTTYAnalyticsHostEnvironmentPayload(platform: platform, flags: flags)
-    }
-
-    private func makeReachabilityPayload(
-        attemptCount: Int?,
-        failureSubtype: AgenTTYAnalyticsReachabilityFailureSubtype?
-    ) -> AgenTTYAnalyticsReachabilityPayload? {
-        guard let attemptCount else { return nil }
-        return AgenTTYAnalyticsReachabilityPayload(
-            attemptCount: attemptCount,
-            failureSubtype: failureSubtype
-        )
-    }
-
-    private func makeVerificationPayload(
-        attemptCount: Int?,
-        failureStage: AgenTTYAnalyticsSSHFailureStage?,
-        disconnectCategory: AgenTTYAnalyticsSSHDisconnectCategory?
-    ) -> AgenTTYAnalyticsVerificationPayload? {
-        guard let attemptCount else { return nil }
-        return AgenTTYAnalyticsVerificationPayload(
-            attemptCount: attemptCount,
-            failureStage: failureStage,
-            disconnectCategory: disconnectCategory
-        )
-    }
-
-    private func makeHostSetupErrorPayload(
-        category: AgenTTYAnalyticsHostSetupErrorCategory?,
-        message: String?
-    ) -> AgenTTYAnalyticsHostSetupErrorPayload? {
-        guard let category else { return nil }
-        return AgenTTYAnalyticsHostSetupErrorPayload(category: category, message: message)
     }
 
     private func currentDeviceContext() async -> AgenTTYAnalyticsDeviceContext {

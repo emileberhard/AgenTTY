@@ -6,40 +6,6 @@ import Testing
 struct AnalyticsTests {
     @MainActor
     @Test
-    func saveSucceededUnverifiedAnalyticsIncludesVerificationFailure() {
-        let verificationFailure = AgenTTYSSHTerminationOutcome(
-            category: .authFailed,
-            failureStage: .sshAuth,
-            rawReason: "Public-key authentication was rejected by the server.",
-            wasReady: false,
-            shouldReconnect: false
-        )
-
-        let outcome = HostSetupSaveAnalyticsOutcome(
-            overrideValidationWarning: true,
-            verificationFailureOutcome: verificationFailure
-        )
-
-        #expect(outcome.stage == .saveSucceededUnverified)
-        #expect(outcome.verificationAttemptCount == 1)
-        #expect(outcome.verificationFailureOutcome == verificationFailure)
-    }
-
-    @MainActor
-    @Test
-    func saveSucceededUnreachableAnalyticsDoesNotAttachVerificationPayload() {
-        let outcome = HostSetupSaveAnalyticsOutcome(
-            overrideValidationWarning: true,
-            verificationFailureOutcome: nil
-        )
-
-        #expect(outcome.stage == .saveSucceededUnreachable)
-        #expect(outcome.verificationAttemptCount == nil)
-        #expect(outcome.verificationFailureOutcome == nil)
-    }
-
-    @MainActor
-    @Test
     func analyticsHostSetupPayloadEncodesStructuredDiagnosticsKeys() throws {
         let payload = AgenTTYAnalyticsHostSetupFlowPayload(
             context: AgenTTYAnalyticsContextInfo(appSessionID: "app-session-1"),
@@ -187,36 +153,15 @@ struct AnalyticsTests {
 
         await client.recordHostSetupFlow(
             AgenTTYAnalyticsHostSetupFlowEvent(
-                method: .automatic,
-                stage: .saveSucceeded,
-                isEdit: false,
-                usesTailscaleAddress: true,
-                flowID: nil,
+                flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
+                    id: nil,
+                    method: .automatic,
+                    stage: .saveSucceeded,
+                    isEdit: false,
+                    usesTailscaleAddress: true
+                ),
                 savedHostCount: 1,
-                hostID: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"),
-                errorCategory: nil,
-                errorMessage: nil,
-                detectedUsername: nil,
-                detectedUsernameSource: nil,
-                usernameSuspicious: nil,
-                hostEdited: nil,
-                portEdited: nil,
-                usernameEdited: nil,
-                selectedCandidateKind: nil,
-                selectedCandidateSource: nil,
-                selectedCandidateRank: nil,
-                selectedCandidateValue: nil,
-                candidateValues: nil,
-                candidateCount: nil,
-                highConfidenceCandidateCount: nil,
-                allLowConfidenceCandidates: nil,
-                hostPlatform: nil,
-                hostEnvironmentFlags: [],
-                probeAttemptCount: nil,
-                reachabilityFailureSubtype: nil,
-                verificationAttemptCount: nil,
-                verificationFailureStage: nil,
-                verificationDisconnectCategory: nil
+                hostID: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")
             )
         )
         await client.recordPaywall(
@@ -284,36 +229,28 @@ struct AnalyticsTests {
 
         await client.recordHostSetupFlow(
             AgenTTYAnalyticsHostSetupFlowEvent(
-                method: .automatic,
-                stage: .failed,
-                isEdit: false,
-                usesTailscaleAddress: false,
-                flowID: nil,
-                savedHostCount: nil,
-                hostID: nil,
-                errorCategory: .reachability,
-                errorMessage: nil,
-                detectedUsername: nil,
-                detectedUsernameSource: nil,
-                usernameSuspicious: nil,
-                hostEdited: true,
-                portEdited: false,
-                usernameEdited: true,
-                selectedCandidateKind: .localDomain,
-                selectedCandidateSource: .hostnameFQDN,
-                selectedCandidateRank: 1,
-                selectedCandidateValue: "agentty.local",
-                candidateValues: nil,
-                candidateCount: nil,
-                highConfidenceCandidateCount: nil,
-                allLowConfidenceCandidates: nil,
-                hostPlatform: nil,
-                hostEnvironmentFlags: [],
-                probeAttemptCount: 2,
-                reachabilityFailureSubtype: .dns,
-                verificationAttemptCount: nil,
-                verificationFailureStage: nil,
-                verificationDisconnectCategory: nil
+                flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
+                    id: nil,
+                    method: .automatic,
+                    stage: .failed,
+                    isEdit: false,
+                    usesTailscaleAddress: false
+                ),
+                edits: AgenTTYAnalyticsHostSetupEditsPayload(host: true, port: false, username: true),
+                candidates: AgenTTYAnalyticsCandidateSummaryPayload(
+                    selected: AgenTTYAnalyticsSelectedCandidatePayload(
+                        value: "agentty.local",
+                        kind: .localDomain,
+                        source: .hostnameFQDN,
+                        rank: 1
+                    ),
+                    allValues: nil,
+                    count: nil,
+                    highConfidenceCount: nil,
+                    allLowConfidence: nil
+                ),
+                reachability: AgenTTYAnalyticsReachabilityPayload(attemptCount: 2, failureSubtype: .dns),
+                error: AgenTTYAnalyticsHostSetupErrorPayload(category: .reachability, message: nil)
             )
         )
         await client.flushPendingEvents()
@@ -335,6 +272,41 @@ struct AnalyticsTests {
         #expect(reachability["attempt_count"] as? Int == 2)
         #expect(reachability["failure_subtype"] as? String == "dns")
         #expect(error["category"] as? String == "reachability")
+    }
+
+    @MainActor
+    @Test
+    func automaticReviewDraftDescribesItsCandidatesAndEdits() throws {
+        var draft = HostFormDraft(defaultKeyID: nil, setupMethod: .automaticReview)
+        draft.pairingHostCandidates = [
+            AgenTTYResolvedPairingHostCandidate(
+                value: "studio.tail1234.ts.net",
+                kind: .tailscaleFQDN,
+                source: .tailscaleMagicDNS,
+                rank: 1
+            ),
+            AgenTTYResolvedPairingHostCandidate(value: "studio.local", kind: .localDomain, source: .hostname, rank: 2),
+        ]
+        draft.setAutomaticConnectionValues(address: "studio.tail1234.ts.net", port: 22, username: "emil")
+        draft.address = "Studio.local"
+        draft.portText = "2222"
+
+        let event = AgenTTYAnalyticsHostSetupFlowEvent(
+            stage: .saveTapped,
+            flowID: "flow-1",
+            draft: draft,
+            isEdit: false
+        )
+
+        #expect(event.flow.method == .automatic)
+        #expect(event.detectedUsername?.value == "emil")
+        #expect(event.edits == AgenTTYAnalyticsHostSetupEditsPayload(host: true, port: true, username: false))
+        let candidates = try #require(event.candidates)
+        #expect(candidates.selected?.kind == .localDomain)
+        #expect(candidates.selected?.rank == 2)
+        #expect(candidates.count == 2)
+        #expect(candidates.highConfidenceCount == 1)
+        #expect(candidates.allLowConfidence == false)
     }
 
     @Test
@@ -419,36 +391,14 @@ struct AnalyticsTests {
         )
         await client.recordHostSetupFlow(
             AgenTTYAnalyticsHostSetupFlowEvent(
-                method: .manual,
-                stage: .saveSucceeded,
-                isEdit: false,
-                usesTailscaleAddress: false,
-                flowID: nil,
-                savedHostCount: 1,
-                hostID: nil,
-                errorCategory: nil,
-                errorMessage: nil,
-                detectedUsername: nil,
-                detectedUsernameSource: nil,
-                usernameSuspicious: nil,
-                hostEdited: nil,
-                portEdited: nil,
-                usernameEdited: nil,
-                selectedCandidateKind: nil,
-                selectedCandidateSource: nil,
-                selectedCandidateRank: nil,
-                selectedCandidateValue: nil,
-                candidateValues: nil,
-                candidateCount: nil,
-                highConfidenceCandidateCount: nil,
-                allLowConfidenceCandidates: nil,
-                hostPlatform: nil,
-                hostEnvironmentFlags: [],
-                probeAttemptCount: nil,
-                reachabilityFailureSubtype: nil,
-                verificationAttemptCount: nil,
-                verificationFailureStage: nil,
-                verificationDisconnectCategory: nil
+                flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
+                    id: nil,
+                    method: .manual,
+                    stage: .saveSucceeded,
+                    isEdit: false,
+                    usesTailscaleAddress: false
+                ),
+                savedHostCount: 1
             )
         )
 
@@ -486,36 +436,14 @@ struct AnalyticsTests {
         )
         await writerClient.recordHostSetupFlow(
             AgenTTYAnalyticsHostSetupFlowEvent(
-                method: .manual,
-                stage: .saveSucceeded,
-                isEdit: false,
-                usesTailscaleAddress: false,
-                flowID: nil,
-                savedHostCount: 1,
-                hostID: nil,
-                errorCategory: nil,
-                errorMessage: nil,
-                detectedUsername: nil,
-                detectedUsernameSource: nil,
-                usernameSuspicious: nil,
-                hostEdited: nil,
-                portEdited: nil,
-                usernameEdited: nil,
-                selectedCandidateKind: nil,
-                selectedCandidateSource: nil,
-                selectedCandidateRank: nil,
-                selectedCandidateValue: nil,
-                candidateValues: nil,
-                candidateCount: nil,
-                highConfidenceCandidateCount: nil,
-                allLowConfidenceCandidates: nil,
-                hostPlatform: nil,
-                hostEnvironmentFlags: [],
-                probeAttemptCount: nil,
-                reachabilityFailureSubtype: nil,
-                verificationAttemptCount: nil,
-                verificationFailureStage: nil,
-                verificationDisconnectCategory: nil
+                flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
+                    id: nil,
+                    method: .manual,
+                    stage: .saveSucceeded,
+                    isEdit: false,
+                    usesTailscaleAddress: false
+                ),
+                savedHostCount: 1
             )
         )
 
@@ -605,36 +533,14 @@ struct AnalyticsTests {
 
         await client.recordHostSetupFlow(
             AgenTTYAnalyticsHostSetupFlowEvent(
-                method: .automatic,
-                stage: .verificationFailed,
-                isEdit: false,
-                usesTailscaleAddress: false,
-                flowID: "flow-rejected",
-                savedHostCount: nil,
-                hostID: nil,
-                errorCategory: .connectionVerification,
-                errorMessage: nil,
-                detectedUsername: nil,
-                detectedUsernameSource: nil,
-                usernameSuspicious: nil,
-                hostEdited: nil,
-                portEdited: nil,
-                usernameEdited: nil,
-                selectedCandidateKind: nil,
-                selectedCandidateSource: nil,
-                selectedCandidateRank: nil,
-                selectedCandidateValue: nil,
-                candidateValues: nil,
-                candidateCount: nil,
-                highConfidenceCandidateCount: nil,
-                allLowConfidenceCandidates: nil,
-                hostPlatform: nil,
-                hostEnvironmentFlags: [],
-                probeAttemptCount: nil,
-                reachabilityFailureSubtype: nil,
-                verificationAttemptCount: nil,
-                verificationFailureStage: nil,
-                verificationDisconnectCategory: nil
+                flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
+                    id: "flow-rejected",
+                    method: .automatic,
+                    stage: .verificationFailed,
+                    isEdit: false,
+                    usesTailscaleAddress: false
+                ),
+                error: AgenTTYAnalyticsHostSetupErrorPayload(category: .connectionVerification, message: nil)
             )
         )
         await client.recordPaywall(
@@ -740,36 +646,14 @@ struct AnalyticsTests {
         )
         await client.recordHostSetupFlow(
             AgenTTYAnalyticsHostSetupFlowEvent(
-                method: .automatic,
-                stage: .verificationFailed,
-                isEdit: false,
-                usesTailscaleAddress: false,
-                flowID: "flow-rejected",
-                savedHostCount: nil,
-                hostID: nil,
-                errorCategory: .connectionVerification,
-                errorMessage: nil,
-                detectedUsername: nil,
-                detectedUsernameSource: nil,
-                usernameSuspicious: nil,
-                hostEdited: nil,
-                portEdited: nil,
-                usernameEdited: nil,
-                selectedCandidateKind: nil,
-                selectedCandidateSource: nil,
-                selectedCandidateRank: nil,
-                selectedCandidateValue: nil,
-                candidateValues: nil,
-                candidateCount: nil,
-                highConfidenceCandidateCount: nil,
-                allLowConfidenceCandidates: nil,
-                hostPlatform: nil,
-                hostEnvironmentFlags: [],
-                probeAttemptCount: nil,
-                reachabilityFailureSubtype: nil,
-                verificationAttemptCount: nil,
-                verificationFailureStage: nil,
-                verificationDisconnectCategory: nil
+                flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
+                    id: "flow-rejected",
+                    method: .automatic,
+                    stage: .verificationFailed,
+                    isEdit: false,
+                    usesTailscaleAddress: false
+                ),
+                error: AgenTTYAnalyticsHostSetupErrorPayload(category: .connectionVerification, message: nil)
             )
         )
         await client.recordKeyMaterial(

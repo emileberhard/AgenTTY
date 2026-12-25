@@ -64,6 +64,15 @@ nonisolated enum AgenTTYAutomaticSetupPendingState: Equatable, Sendable, Codable
         }
     }
 
+    var statusMessage: String {
+        switch self {
+        case .claiming:
+            "Claiming pairing session..."
+        case .claimed:
+            "Waiting for the host to finish setup..."
+        }
+    }
+
     func isExpired(at date: Date = .init()) -> Bool {
         switch self {
         case .claiming(let claim):
