@@ -33,6 +33,8 @@ App source paths above are relative to `AgenTTY/Sources`.
   avoid renderer mutex deadlock. Retain C callback userdata before actor hops.
 - `TerminalBridge` owns connection generations. Discard stale async results.
   `AgenTTYHostConnectionPhase.allowsHostInteraction` gates host actions.
+  Only the bridge queues swipes. The indicator discards its prediction when
+  the queue drains or the transport closes.
   Send focus pulses only after `.connected`, never during tmux attachment.
 - Host-key validation is strict TOFU with mismatch rejection. Private keys
   stay in Keychain. Password bootstrap ends after installing a public key.

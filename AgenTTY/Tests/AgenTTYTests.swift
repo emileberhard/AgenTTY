@@ -120,6 +120,39 @@ struct AgenTTYTests {
 
     @MainActor
     @Test
+    func failedSwipeRestoresTheLastConfirmedShell() {
+        let state = ShellIndicatorState(shellTitleAIEnabled: true)
+        state.update(ShellSelection(windowIds: [123], activePosition: 0))
+        state.updateWindowTitle(windowID: 123, title: "build")
+        state.predictSwipe(.forward)
+        #expect(state.windowCount == 2)
+        #expect(state.activeShellTitle.isEmpty)
+        state.finishSwipes()
+        #expect(state.windowCount == 1)
+        #expect(state.activeWindowId == 123)
+        #expect(state.activeShellTitle == "build")
+    }
+
+    @MainActor
+    @Test
+    func consecutiveSwipesKeepTheirDestinationUntilTheQueueDrains() {
+        let state = ShellIndicatorState(shellTitleAIEnabled: false)
+        state.update(ShellSelection(windowIds: [4, 8], activePosition: 0))
+        state.predictSwipe(.forward)
+        state.predictSwipe(.forward)
+        let provisional = state.activeWindowId
+        state.update(ShellSelection(windowIds: [4, 8], activePosition: 1))
+        #expect(state.activeWindowId == provisional)
+        #expect(state.activePosition == 2)
+        state.update(ShellSelection(windowIds: [4, 8, 15], activePosition: 2))
+        state.finishSwipes()
+        #expect(state.activeWindowId == 15)
+        #expect(state.windowCount == 3)
+        #expect(state.spacebarShellCards.map(\.windowID) == [4, 8, 15, ShellIndicatorState.createShellPlaceholderWindowID])
+    }
+
+    @MainActor
+    @Test
     func modifierLocksSurviveDeactivationWithoutTurningCapsLockIntoShift() {
         let keyboard = KeyboardState()
         keyboard.handleModifierTap(ModifierKey.shift)

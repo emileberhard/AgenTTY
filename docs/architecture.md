@@ -83,6 +83,13 @@ does not release an original recording. The app bounds its producer spool.
 
 ## Decisions
 
+- **One shell swipe queue.** The bridge sends one command at a time. The
+  indicator keeps the latest tmux selection and a temporary prediction, so
+  rapid swipes respond immediately. Matching a second queue of predictions
+  against polls lost corrections when a failed swipe left tmux unchanged.
+  The prediction expires when the bridge finishes or drops the queue. This
+  depends on serial execution and each swipe returning the window list.
+
 - **Identity through xcconfig.** The public build resolves without private
   credentials while the official app keeps its identities.
   `Config/Defaults.xcconfig` holds the example identity and every setting the

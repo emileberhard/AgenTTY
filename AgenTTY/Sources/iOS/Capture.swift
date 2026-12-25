@@ -366,7 +366,7 @@ final class CaptureFixture {
         let shells = screen == .switchHosts
             ? [(1, "~/projects/site", "fix-checkout")]
             : [(1, "~/projects/agentty", "main"), (2, "~/projects/agentty", "release"), (3, "~/projects/backend", "main")]
-        state.update(windowCount: shells.count, activePosition: 0, windowIds: shells.map(\.0))
+        state.update(ShellSelection(windowIds: shells.map(\.0), activePosition: 0))
         for (id, directory, branch) in shells {
             state.updateWindowContext(windowID: id, workingDirectoryPath: directory, branchName: branch)
         }
