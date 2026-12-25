@@ -136,11 +136,6 @@ export interface TailscaleStatus {
   readonly shortHostname: string | null;
 }
 
-export interface InstallAuthorizedKeyResult {
-  readonly alreadyPresent: boolean;
-  readonly authorizedKeysPath: string;
-}
-
 export type Environment = NodeJS.ProcessEnv;
 
 export interface ExecFileResult {

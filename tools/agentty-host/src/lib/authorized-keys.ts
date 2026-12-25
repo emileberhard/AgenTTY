@@ -1,7 +1,6 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { InstallAuthorizedKeyResult } from "./types.js";
 import { isCodeError } from "./error-utils.js";
 
 interface InstallAuthorizedKeyOptions {
@@ -11,7 +10,7 @@ interface InstallAuthorizedKeyOptions {
 export async function installAuthorizedKey(
   publicKey: string,
   { homeDirectory = os.homedir() }: InstallAuthorizedKeyOptions = {}
-): Promise<InstallAuthorizedKeyResult> {
+): Promise<{ alreadyPresent: boolean }> {
   const normalizedPublicKey = normalizePublicKey(publicKey);
   const keyBlob = extractKeyBlob(normalizedPublicKey);
 
@@ -55,10 +54,7 @@ export async function installAuthorizedKey(
 
   await fs.chmod(authorizedKeysPath, 0o600);
 
-  return {
-    authorizedKeysPath,
-    alreadyPresent,
-  };
+  return { alreadyPresent };
 }
 
 function normalizePublicKey(publicKey: string): string {
