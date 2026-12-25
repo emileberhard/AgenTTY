@@ -102,13 +102,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           while :; do
-            build=$(gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --json jobs \
+            build=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
               --jq '.jobs[] | select(.name == "ios-build") | "\(.status) \(.conclusion)"') || build=
             case $build in
               in_progress*|"completed success") exit 0 ;;
               completed*) echo "::error::ios-build ended without a build."; exit 1 ;;
             esac
-            sleep 10
+            sleep 30
           done
 
   ios-tests:

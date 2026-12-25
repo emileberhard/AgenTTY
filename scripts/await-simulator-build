@@ -3,10 +3,12 @@ set -euo pipefail
 products="${1:?Name the build products directory to fill from this workflow run}"
 staging="$(mktemp -d)"
 trap 'rm -rf "$staging"' EXIT
-until gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name simulator-build --dir "$staging" 2>/dev/null; do
-  build=$(gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --json jobs --jq '.jobs[] | select(.name == "ios-build") | .conclusion' || true)
-  [[ $build != failure ]] || { echo "ios-build failed, so there is nothing to run." >&2; exit 1; }
-  sleep 10
+run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+until [[ $(gh api "$run/artifacts?name=simulator-build" --jq .total_count) =~ ^[1-9] ]]; do
+  build=$(gh api "$run/jobs?per_page=100" --jq '.jobs[] | select(.name == "ios-build") | .conclusion // empty') || build=
+  [[ -z $build || $build == success ]] || { echo "ios-build ended with $build, so there is nothing to run." >&2; exit 1; }
+  sleep 15
 done
+gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name simulator-build --dir "$staging"
 mkdir -p "$products"
 tar -xf "$staging/simulator-build.tar.zst" -C "$products"
