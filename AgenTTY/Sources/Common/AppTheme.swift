@@ -8,8 +8,6 @@ enum AppTheme {
         let foreground: UIColor
         let selectionBackground: UIColor
         let cursorColor: UIColor
-        let namedColors: [GhosttyNamedColorKey: UIColor]
-        let extraNamedColors: [String: UIColor]
         let palette: [UIColor]
 
         static let fallback = GhosttyResolvedTheme(
@@ -17,8 +15,6 @@ enum AppTheme {
             foreground: UIColor.white,
             selectionBackground: UIColor(red: 0.20, green: 0.38, blue: 0.65, alpha: 1),
             cursorColor: UIColor.white,
-            namedColors: [:],
-            extraNamedColors: [:],
             palette: []
         )
     }
