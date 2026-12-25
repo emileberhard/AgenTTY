@@ -91,7 +91,28 @@ jobs:
       - name: Compile the live LLM integration tests without running them
         run: scripts/ios-public build-llm-tests
 
+  build-started:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      actions: read
+    steps:
+      - name: Wait until ios-build has a Mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while :; do
+            build=$(gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --json jobs \
+              --jq '.jobs[] | select(.name == "ios-build") | "\(.status) \(.conclusion)"') || build=
+            case $build in
+              in_progress*|"completed success") exit 0 ;;
+              completed*) echo "::error::ios-build ended without a build."; exit 1 ;;
+            esac
+            sleep 10
+          done
+
   ios-tests:
+    needs: build-started
     runs-on: xcode-27
     timeout-minutes: 60
     permissions:
@@ -138,7 +159,7 @@ jobs:
         run: rm -rf "$ARCHIVE_PATH"
 
   capture:
-    needs: changes
+    needs: [changes, build-started]
     if: needs.changes.outputs.capture == 'true'
     strategy:
       matrix:

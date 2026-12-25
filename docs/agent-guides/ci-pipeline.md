@@ -15,7 +15,9 @@ simulators. `ios-build` compiles the app and its tests once and hands them over
 as the `simulator-build` artifact; `ios-tests` and `capture` boot their
 simulators on their own runners meanwhile and take it with
 `scripts/await-simulator-build`. A booting simulator and a build on one hosted
-Mac starve each other. Apple jobs select
+Mac starve each other. `build-started`, on Linux, holds both back until
+`ios-build` has a Mac: the account's five hosted Macs are shared, and jobs
+waiting for queued builds could otherwise occupy all of them. Apple jobs select
 the Xcode that `.xcode-version` names with `scripts/select-xcode` and fail when
 the runner lacks it.
 
@@ -84,7 +86,7 @@ backend deploy.
 8. `screenshots` holds no credentials. Alongside `archive`, it captures each
    display's slides on its own runner and uploads them as artifacts. The
    iPhone's runner builds the app for both; the iPad's boots meanwhile, because
-   a fresh iPad simulator needs about nine minutes to settle.
+   a fresh iPad simulator takes four to nine minutes before it installs an app.
    `app-store`, on Linux, downloads them and
    prepares the App Store version with manual release: it applies
    `AppStore/metadata/<locale>/*.txt` (description, keywords, promotional text,
