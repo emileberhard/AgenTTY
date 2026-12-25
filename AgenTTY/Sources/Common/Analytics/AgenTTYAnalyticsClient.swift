@@ -388,88 +388,47 @@ actor AgenTTYAnalyticsClient {
                 let flushedEvents = try await flushBatchWithValidationIsolation(batch, context: requestContext)
                 try removeAndPersistFlushedEvents(flushedEvents)
                 didRetryUnauthorizedBatch = false
-            } catch let partialError as AgenTTYAnalyticsPartialFlushError {
-                do {
-                    try removeAndPersistFlushedEvents(partialError.flushedEvents)
-                } catch {
-                    EsmaLog.app.error(
-                        "event=analytics_flush_failed reason=partial_persist error=\(String(describing: error), privacy: .public)"
-                    )
-                    AgenTTYSentryService.capture(
-                        error: error,
-                        context: "analytics_flush_failed_partial_persist",
-                        data: analyticsBatchDiagnosticData(batch)
-                    )
-                    return
+            } catch {
+                let partial = error as? AgenTTYAnalyticsPartialFlushError
+                let cause = partial?.underlyingError ?? error
+                if let partial {
+                    do {
+                        try removeAndPersistFlushedEvents(partial.flushedEvents)
+                    } catch {
+                        reportFlushFailure(error, batch: batch, context: "analytics_flush_failed_partial_persist")
+                        return
+                    }
                 }
 
-                if isUnauthorized(partialError.underlyingError), !didRetryUnauthorizedBatch {
+                if isUnauthorized(cause), !didRetryUnauthorizedBatch {
                     do {
                         try await deviceIdentityEnsurer(AgenTTYRelayConfiguration.baseURL, urlSession)
                         didRetryUnauthorizedBatch = true
                         continue
                     } catch {
-                        EsmaLog.app.error(
-                            "event=analytics_flush_failed retry=after_partial_ensure error=\(String(describing: error), privacy: .public)"
-                        )
-                        AgenTTYSentryService.capture(
-                            error: error,
-                            context: "analytics_flush_failed",
-                            data: analyticsBatchDiagnosticData(batch)
-                        )
+                        reportFlushFailure(error, batch: batch)
                         return
                     }
                 }
 
-                EsmaLog.app.error(
-                    "event=analytics_flush_failed reason=partial underlying_error=\(String(describing: partialError.underlyingError), privacy: .public)"
-                )
-                var data = analyticsBatchDiagnosticData(batch)
-                data["partial_flushed_count"] = String(partialError.flushedEvents.count)
-                AgenTTYSentryService.capture(
-                    error: partialError.underlyingError,
-                    context: "analytics_flush_failed",
-                    data: data
-                )
-                return
-            } catch AgenTTYAnalyticsClientError.unauthorized {
-                guard !didRetryUnauthorizedBatch else {
-                    EsmaLog.app.error("event=analytics_flush_failed retry=after_ensure error=unauthorized")
-                    AgenTTYSentryService.capture(
-                        error: AgenTTYAnalyticsClientError.unauthorized,
-                        context: "analytics_flush_failed",
-                        data: analyticsBatchDiagnosticData(batch)
-                    )
-                    return
-                }
-
-                do {
-                    try await deviceIdentityEnsurer(AgenTTYRelayConfiguration.baseURL, urlSession)
-                    didRetryUnauthorizedBatch = true
-                    continue
-                } catch {
-                    EsmaLog.app.error(
-                        "event=analytics_flush_failed retry=after_ensure error=\(String(describing: error), privacy: .public)"
-                    )
-                    AgenTTYSentryService.capture(
-                        error: error,
-                        context: "analytics_flush_failed",
-                        data: analyticsBatchDiagnosticData(batch)
-                    )
-                    return
-                }
-            } catch {
-                EsmaLog.app.error(
-                    "event=analytics_flush_failed error=\(String(describing: error), privacy: .public)"
-                )
-                AgenTTYSentryService.capture(
-                    error: error,
-                    context: "analytics_flush_failed",
-                    data: analyticsBatchDiagnosticData(batch)
-                )
+                reportFlushFailure(cause, batch: batch, partialFlushedCount: partial?.flushedEvents.count)
                 return
             }
         }
+    }
+
+    private func reportFlushFailure(
+        _ error: any Error,
+        batch: [AgenTTYAnalyticsQueuedEvent],
+        context: String = "analytics_flush_failed",
+        partialFlushedCount: Int? = nil
+    ) {
+        EsmaLog.app.error(
+            "event=\(context, privacy: .public) error=\(String(describing: error), privacy: .public)"
+        )
+        var data = analyticsBatchDiagnosticData(batch)
+        data["partial_flushed_count"] = partialFlushedCount.map(String.init)
+        AgenTTYSentryService.capture(error: error, context: context, data: data)
     }
 
     private func flushBatchWithValidationIsolation(
