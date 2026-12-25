@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-operation="${1:?Use build, test [suite...], build-llm-tests, test-llm or archive}"
+operation="${1:?Use build, test [suite...], build-llm-tests, test-llm, archive or release-settings}"
 ./scripts/ghostty-xcframework ensure
 derived=.local/DerivedData
 resolved=AgenTTY.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
@@ -43,6 +43,9 @@ case "$operation" in
     xcodebuild archive "${common[@]}" -scheme AgenTTY-iOS -configuration Release \
       -destination 'generic/platform=iOS' -archivePath "$ARCHIVE_PATH" \
       ${versions[@]+"${versions[@]}"} CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO
+    ;;
+  release-settings)
+    xcodebuild "${common[@]}" -scheme AgenTTY-iOS -configuration Release -showBuildSettings
     ;;
   *) echo "Unknown operation: $operation" >&2; exit 2 ;;
 esac
