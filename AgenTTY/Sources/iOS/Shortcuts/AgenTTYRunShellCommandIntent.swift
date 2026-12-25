@@ -311,8 +311,6 @@ struct AgenTTYRunShellCommandIntent: AppIntent {
                     throw AgenTTYRunShellCommandIntentError.commandFailed(failure)
                 case .disconnected(let outcome):
                     throw AgenTTYRunShellCommandIntentError.connectionFailed(outcome.rawReason)
-                case .sessionUnavailable:
-                    throw AgenTTYRunShellCommandIntentError.connectionFailed("SSH session unavailable")
                 }
             } catch is CancellationError {
                 throw CancellationError()
