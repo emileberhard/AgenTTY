@@ -37,7 +37,9 @@ Runtime SSH keys come from two layers:
 - New hosts now always run a short TCP reachability probe on the iPhone before persisting, and edited hosts rerun that probe when the address or port changes. If the probe fails, the sheet shows a warning with `Edit Host` and `Save Anyway` choices instead of silently saving an unreachable destination. DNS failures use subtype `.dns`, say the hostname does not resolve from this iPhone, and suggest IP address, full Tailscale/MagicDNS hostname, `.local`, or rerunning Automatic Setup.
 - The key picker still exposes an `Add New Key...` option, and successful key creation dismisses back to the host form and auto-selects the new usable key.
 
-Host-key trust is managed by `AgenTTYTrustedHostKeyStore` (TOFU).
+`AgenTTYTrustedHostKeyStore` applies trust on first use. Automatic Setup,
+Retry and Save require the presented key to match both the pairing keys
+and any saved record before provisioning.
 
 ## SSH Session (`SSHClientSession`)
 

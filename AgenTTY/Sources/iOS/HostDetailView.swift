@@ -1140,7 +1140,8 @@ struct HostDetailView: View {
             hostDraft: hostDraft,
             hostID: hostID,
             keyStore: keyStore,
-            trustedHostKeyStore: trustedHostKeyStore
+            trustedHostKeyStore: trustedHostKeyStore,
+            pinnedSSHHostPublicKeys: draft.pinnedSSHHostPublicKeys
         )
         try Task.checkCancellation()
         switch result {
