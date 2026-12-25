@@ -69,7 +69,6 @@ struct InAppNotificationBanner: View {
         GeometryReader { geo in
             GlassCapsuleBar(
                 fixedWidth: geo.size.width * 0.55,
-                fitContentHeight: true,
                 horizontalContentPadding: 20,
                 verticalContentPadding: 10
             ) {

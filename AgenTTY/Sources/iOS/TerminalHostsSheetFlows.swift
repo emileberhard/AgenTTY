@@ -274,12 +274,7 @@ struct HostDetailView: View {
 
             switch draft.setupMethod {
             case .manual, .automaticReview:
-                hostDetailsSection(
-                    showLabelField: true,
-                    showConnectionFields: true,
-                    includePasswordField: false,
-                    header: "Connection Details"
-                )
+                hostDetailsSection(includePasswordField: false)
                 manualKeySection
 
                 if let selectedAuthorizedKeyLine {
@@ -292,12 +287,7 @@ struct HostDetailView: View {
                     }
                 }
             case .oneTimePassword:
-                hostDetailsSection(
-                    showLabelField: true,
-                    showConnectionFields: true,
-                    includePasswordField: true,
-                    header: "Connection Details"
-                )
+                hostDetailsSection(includePasswordField: true)
                 oneTimePasswordKeySection
             }
 
@@ -392,8 +382,7 @@ struct HostDetailView: View {
                 guard let pendingSave else { return }
                 recordHostSetupFlow(
                     stage: .saveAnywayTapped,
-                    hostID: mode.existing?.id,
-                    usesTailscaleAddress: pendingSave.hostDraft.address == draft.normalizedSuggestedTailscaleAddress
+                    hostID: mode.existing?.id
                 )
                 connectionValidationWarningMessage = nil
                 self.pendingSave = nil
@@ -682,86 +671,63 @@ struct HostDetailView: View {
         }
     }
 
-    @ViewBuilder
-    private func hostDetailsSection(
-        showLabelField: Bool,
-        showConnectionFields: Bool,
-        includePasswordField: Bool,
-        header: String,
-        footer: String? = nil
-    ) -> some View {
+    private func hostDetailsSection(includePasswordField: Bool) -> some View {
         Section {
-            if showLabelField {
-                fieldRow(
-                    icon: "tag",
-                    label: "Label",
-                    placeholder: "Host label",
-                    text: $draft.label,
-                    field: .label,
-                    isValid: draft.isLabelValid,
-                    autocapitalization: .words,
-                    submitLabel: showConnectionFields ? .next : .done
-                ) {
-                    if showConnectionFields {
-                        focusedField = .address
-                    } else {
-                        focusedField = nil
-                    }
-                }
+            fieldRow(
+                icon: "tag",
+                label: "Label",
+                placeholder: "Host label",
+                text: $draft.label,
+                field: .label,
+                isValid: draft.isLabelValid,
+                autocapitalization: .words,
+                submitLabel: .next
+            ) { focusedField = .address }
+
+            fieldRow(
+                icon: "network",
+                label: "Host",
+                placeholder: "IP or hostname",
+                text: $draft.address,
+                field: .address,
+                isValid: draft.isAddressValid,
+                keyboardType: .URL,
+                submitLabel: .next
+            ) { focusedField = .port }
+
+            if let hostAddressNormalizationNote {
+                infoRow(
+                    icon: "textformat",
+                    title: "Host Normalized",
+                    subtitle: hostAddressNormalizationNote
+                )
             }
 
-            if showConnectionFields {
-                fieldRow(
-                    icon: "network",
-                    label: "Host",
-                    placeholder: "IP or hostname",
-                    text: $draft.address,
-                    field: .address,
-                    isValid: draft.isAddressValid,
-                    keyboardType: .URL,
-                    submitLabel: .next
-                ) { focusedField = .port }
+            fieldRow(
+                icon: "point.3.connected.trianglepath.dotted",
+                label: "Port",
+                placeholder: "22",
+                text: $draft.portText,
+                field: .port,
+                isValid: draft.isPortValid,
+                keyboardType: .numberPad,
+                submitLabel: .next
+            ) { focusedField = .username }
 
-                if let hostAddressNormalizationNote {
-                    infoRow(
-                        icon: "textformat",
-                        title: "Host Normalized",
-                        subtitle: hostAddressNormalizationNote
-                    )
+            fieldRow(
+                icon: "person",
+                label: "User",
+                placeholder: "SSH username",
+                text: $draft.username,
+                field: .username,
+                isValid: draft.isUsernameValid,
+                submitLabel: includePasswordField ? .next : .done
+            ) {
+                if includePasswordField {
+                    focusedField = .password
+                } else {
+                    commitSave()
                 }
-
-                fieldRow(
-                    icon: "point.3.connected.trianglepath.dotted",
-                    label: "Port",
-                    placeholder: "22",
-                    text: $draft.portText,
-                    field: .port,
-                    isValid: draft.isPortValid,
-                    keyboardType: .numberPad,
-                    submitLabel: .next
-                ) { focusedField = .username }
-
-                fieldRow(
-                    icon: "person",
-                    label: "User",
-                    placeholder: "SSH username",
-                    text: $draft.username,
-                    field: .username,
-                    isValid: draft.isUsernameValid,
-                    submitLabel: includePasswordField ? .next : .done
-                ) {
-                    if includePasswordField {
-                        focusedField = .password
-                    } else {
-                        commitSave()
-                    }
-                }
-            } else {
-                infoRow(
-                    icon: "wand.and.stars",
-                    title: "Connection details come from pairing",
-                    subtitle: "Run the host command below, then review the suggested values here."
-                )
             }
 
             if includePasswordField {
@@ -776,11 +742,7 @@ struct HostDetailView: View {
                 )
             }
         } header: {
-            Text(header)
-        } footer: {
-            if let footer {
-                Text(footer)
-            }
+            Text("Connection Details")
         }
     }
 
@@ -977,8 +939,7 @@ struct HostDetailView: View {
         }
         recordHostSetupFlow(
             stage: .saveTapped,
-            hostID: mode.existing?.id,
-            usesTailscaleAddress: pendingSave.hostDraft.address == draft.normalizedSuggestedTailscaleAddress
+            hostID: mode.existing?.id
         )
         if case .add = mode,
            let existingHost = pendingSave.relatedMatch {
@@ -1086,7 +1047,6 @@ struct HostDetailView: View {
                 stage: saveAnalyticsOutcome.stage,
                 savedHostCount: hostStore.hosts.count,
                 hostID: savedHostID,
-                usesTailscaleAddress: pendingSave.hostDraft.address == draft.normalizedSuggestedTailscaleAddress,
                 verificationAttemptCount: saveAnalyticsOutcome.verificationAttemptCount,
                 verificationFailureOutcome: saveAnalyticsOutcome.verificationFailureOutcome
             )
@@ -1097,8 +1057,7 @@ struct HostDetailView: View {
                 stage: .failed,
                 hostID: mode.existing?.id,
                 errorCategory: .save,
-                errorMessage: error.localizedDescription,
-                usesTailscaleAddress: pendingSave.hostDraft.address == draft.normalizedSuggestedTailscaleAddress
+                errorMessage: error.localizedDescription
             )
         }
     }
@@ -1210,7 +1169,6 @@ struct HostDetailView: View {
         hostID: UUID? = nil,
         errorCategory: AgenTTYAnalyticsHostSetupErrorCategory? = nil,
         errorMessage: String? = nil,
-        usesTailscaleAddress: Bool? = nil,
         probeAttemptCount: Int? = nil,
         reachabilityFailureSubtype: AgenTTYHostReachabilityFailureSubtype? = nil,
         verificationAttemptCount: Int? = nil,
@@ -1218,7 +1176,7 @@ struct HostDetailView: View {
     ) {
         let method = analyticsMethod
         let isEdit = !mode.isAdd
-        let resolvedUsesTailscaleAddress = usesTailscaleAddress ?? draft.isUsingSuggestedTailscaleAddress
+        let usesTailscaleAddress = draft.isUsingSuggestedTailscaleAddress
         let analyticsMetadata = HostSetupAnalyticsMetadata(
             flowID: hostSetupFlowID,
             detectedUsername: draft.normalizedUsername.isEmpty ? nil : draft.normalizedUsername,
@@ -1235,7 +1193,7 @@ struct HostDetailView: View {
                     method: method,
                     stage: stage,
                     isEdit: isEdit,
-                    usesTailscaleAddress: resolvedUsesTailscaleAddress,
+                    usesTailscaleAddress: usesTailscaleAddress,
                     flowID: analyticsMetadata.flowID,
                     savedHostCount: savedHostCount,
                     hostID: hostID,
@@ -1295,7 +1253,6 @@ struct HostDetailView: View {
                 recordHostSetupFlow(
                     stage: .verificationStarted,
                     hostID: mode.existing?.id ?? verificationHostID,
-                    usesTailscaleAddress: pendingSave.hostDraft.address == draft.normalizedSuggestedTailscaleAddress,
                     verificationAttemptCount: 1
                 )
                 let verificationResult = try await verifyHostConnection(
@@ -1313,7 +1270,6 @@ struct HostDetailView: View {
                     recordHostSetupFlow(
                         stage: .verificationSucceeded,
                         hostID: mode.existing?.id ?? verificationHostID,
-                        usesTailscaleAddress: pendingSave.hostDraft.address == draft.normalizedSuggestedTailscaleAddress,
                         verificationAttemptCount: 1
                     )
                     await MainActor.run {
@@ -1327,7 +1283,6 @@ struct HostDetailView: View {
                         hostID: mode.existing?.id ?? verificationHostID,
                         errorCategory: .connectionVerification,
                         errorMessage: outcome.rawReason,
-                        usesTailscaleAddress: pendingSave.hostDraft.address == draft.normalizedSuggestedTailscaleAddress,
                         verificationAttemptCount: 1,
                         verificationFailureOutcome: outcome
                     )
@@ -1348,7 +1303,6 @@ struct HostDetailView: View {
                     hostID: mode.existing?.id,
                     errorCategory: .reachability,
                     errorMessage: reachabilityError.localizedDescription,
-                    usesTailscaleAddress: pendingSave.hostDraft.address == draft.normalizedSuggestedTailscaleAddress,
                     probeAttemptCount: 1,
                     reachabilityFailureSubtype: reachabilityError.failureSubtype
                 )
@@ -1367,7 +1321,7 @@ struct HostDetailView: View {
                     method: analyticsMethod,
                     stage: .failed,
                     flowID: hostSetupFlowID,
-                    usesTailscaleAddress: pendingSave.hostDraft.address == draft.normalizedSuggestedTailscaleAddress,
+                    usesTailscaleAddress: draft.isUsingSuggestedTailscaleAddress,
                     errorCategory: .reachability,
                     errorMessage: reachabilityError.localizedDescription,
                     analyticsMetadata: analyticsMetadata,
@@ -1387,7 +1341,6 @@ struct HostDetailView: View {
                     hostID: mode.existing?.id,
                     errorCategory: .connectionVerification,
                     errorMessage: error.localizedDescription,
-                    usesTailscaleAddress: pendingSave.hostDraft.address == draft.normalizedSuggestedTailscaleAddress,
                     verificationAttemptCount: 1,
                     verificationFailureOutcome: outcome
                 )
@@ -1406,7 +1359,7 @@ struct HostDetailView: View {
                     method: analyticsMethod,
                     stage: .verificationFailed,
                     flowID: hostSetupFlowID,
-                    usesTailscaleAddress: pendingSave.hostDraft.address == draft.normalizedSuggestedTailscaleAddress,
+                    usesTailscaleAddress: draft.isUsingSuggestedTailscaleAddress,
                     errorCategory: .connectionVerification,
                     errorMessage: error.localizedDescription,
                     analyticsMetadata: analyticsMetadata,

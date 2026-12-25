@@ -16,9 +16,6 @@ extension TerminalInputRouter {
 
     nonisolated
     static var dictationDisabledMessage: String {
-        if !AgenTTYFeatureFlags.dictationAIAvailableInCurrentFlavor {
-            return AgenTTYFeatureFlags.enhancedDictationComingSoonMessage
-        }
         let store = AgenTTYSharedDefaults.store
         if store.object(forKey: AgenTTYFeatureFlags.dictationAIStorageKey) != nil,
            !store.bool(forKey: AgenTTYFeatureFlags.dictationAIStorageKey) {

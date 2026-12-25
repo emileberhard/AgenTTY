@@ -246,7 +246,7 @@ actor AgenTTYHostRuntimeArtifactStore {
 
     func resolvedArtifacts(
         for hostPlatform: AgenTTYRemoteHostPlatform,
-        buildFlavor: AgenTTYBuildFlavor = .current()
+        buildFlavor: AgenTTYBuildFlavor
     ) async throws -> AgenTTYResolvedHostRuntimeArtifacts {
         let manifest = try await manifest(for: buildFlavor)
         let target = try manifest.target(for: hostPlatform)
@@ -269,7 +269,6 @@ actor AgenTTYHostRuntimeArtifactStore {
                 relativePath: descriptor.relativePath,
                 url: descriptor.url,
                 expectedSHA256: descriptor.sha256,
-                checksumName: descriptor.relativePath,
                 runtimeVersion: manifest.runtimeVersion,
                 hostPlatform: hostPlatform
             )
@@ -297,7 +296,7 @@ actor AgenTTYHostRuntimeArtifactStore {
 
     func hostConnectorReference(
         for hostPlatform: AgenTTYRemoteHostPlatform,
-        buildFlavor: AgenTTYBuildFlavor = .current()
+        buildFlavor: AgenTTYBuildFlavor
     ) async throws -> AgenTTYHostConnectorArtifactReference? {
         let manifest = try await manifest(for: buildFlavor)
         let target = try manifest.target(for: hostPlatform)
@@ -319,7 +318,6 @@ actor AgenTTYHostRuntimeArtifactStore {
             relativePath: "agentty-host-connector",
             url: reference.url,
             expectedSHA256: reference.sha256,
-            checksumName: "agentty-host-connector",
             runtimeVersion: reference.runtimeVersion,
             hostPlatform: reference.hostPlatform
         )
@@ -378,7 +376,6 @@ actor AgenTTYHostRuntimeArtifactStore {
             relativePath: name,
             url: descriptor.url,
             expectedSHA256: descriptor.sha256,
-            checksumName: name,
             runtimeVersion: runtimeVersion,
             hostPlatform: hostPlatform
         )
@@ -393,7 +390,6 @@ actor AgenTTYHostRuntimeArtifactStore {
         relativePath: String,
         url: URL,
         expectedSHA256: String,
-        checksumName: String,
         runtimeVersion: String,
         hostPlatform: AgenTTYRemoteHostPlatform
     ) async throws -> Data {
@@ -415,14 +411,14 @@ actor AgenTTYHostRuntimeArtifactStore {
             throw AgenTTYHostRuntimeArtifactError.invalidBinaryResponse(httpResponse.statusCode)
         }
         guard isExpectedDigest(data, expectedHex: expectedSHA256) else {
-            throw AgenTTYHostRuntimeArtifactError.checksumMismatch(name: checksumName)
+            throw AgenTTYHostRuntimeArtifactError.checksumMismatch(name: relativePath)
         }
 
         do {
             try writeAtomically(data, to: cacheURL)
         } catch {
             EsmaLog.terminal.error(
-                "host runtime artifact cache write failed name=\(checksumName, privacy: .public) error=\(String(describing: error), privacy: .public)"
+                "host runtime artifact cache write failed name=\(relativePath, privacy: .public) error=\(String(describing: error), privacy: .public)"
             )
         }
         return data

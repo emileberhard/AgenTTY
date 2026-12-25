@@ -2330,7 +2330,6 @@ async fn handle_connector_control_socket(
     let (control_tx, mut control_rx) = mpsc::unbounded_channel();
     let control_connection_id = state.relay_broker.register_connector_control(
         relay_host_id.clone(),
-        connector_id.clone(),
         control_tx,
     );
     let connected_at = Instant::now();
