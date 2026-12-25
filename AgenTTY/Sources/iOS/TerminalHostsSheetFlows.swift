@@ -228,10 +228,9 @@ struct HostDetailView: View {
         return reachabilityMonitor.trackersByHostID[host.id]?.lastFailureMessage
     }
 
-    private var connectionMethodStatus: AgenTTYHostConnectionMethodStatus? {
+    private var connectionMethod: AgenTTYHostConnectionMethod? {
         guard case .edit = mode else { return nil }
-        guard let resolvedConnectionStatus else { return nil }
-        return AgenTTYHostConnectionMethodStatus(method: resolvedConnectionStatus.method)
+        return resolvedConnectionStatus?.method
     }
 
     private var canRetryReachability: Bool {
@@ -527,8 +526,8 @@ struct HostDetailView: View {
     private var reachabilityStatusSection: some View {
         Section {
             reachabilityStatusRow
-            if let connectionMethodStatus {
-                connectionMethodStatusRow(status: connectionMethodStatus)
+            if let connectionMethod {
+                connectionMethodStatusRow(method: connectionMethod)
             }
 
             if shouldShowReachabilityActions {
@@ -557,11 +556,9 @@ struct HostDetailView: View {
         .listRowBackground(AppTheme.sheetListRowBackground)
     }
 
-    private func connectionMethodStatusRow(
-        status: AgenTTYHostConnectionMethodStatus
-    ) -> some View {
+    private func connectionMethodStatusRow(method: AgenTTYHostConnectionMethod) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: status.method.symbolName)
+            Image(systemName: method.symbolName)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(AppTheme.secondaryText)
                 .frame(width: 18)
@@ -571,7 +568,7 @@ struct HostDetailView: View {
 
             Spacer(minLength: 4)
 
-            DetailConnectionMethodPill(method: status.method)
+            DetailConnectionMethodPill(method: method)
         }
         .padding(.vertical, 4)
         .listRowBackground(AppTheme.sheetListRowBackground)
@@ -880,9 +877,7 @@ struct HostDetailView: View {
                 .animation(.spring(duration: 0.3, bounce: 0.3), value: isValid)
         }
         .padding(.vertical, 4)
-        .listRowBackground(
-            focusedField == field ? AppTheme.surfaceOrnamentFill : AppTheme.sheetListRowBackground
-        )
+        .listRowBackground(AppTheme.sheetListRowBackground)
     }
 
     private func syncSelectedKeyIfNeeded() {
@@ -1113,7 +1108,7 @@ struct HostDetailView: View {
     }
 
     private var analyticsMethod: AgenTTYAnalyticsHostSetupMethod {
-        draft.setupMethod.cardMethod.analyticsMethod
+        draft.setupMethod.analyticsMethod
     }
 
     private var automaticReviewWarnings: [(icon: String, title: String, subtitle: String)] {

@@ -147,7 +147,7 @@ struct DirectionalPadKeyButton: View {
                 expandedArrows
             } else {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(idleBackground)
+                    .fill(AppTheme.keyModifierIdle)
                     .shadow(color: AppTheme.keyShadow, radius: 0, x: 0, y: 1)
                     .frame(width: width, height: keyHeight)
 
@@ -384,9 +384,5 @@ struct DirectionalPadKeyButton: View {
             return .second
         }
         return .third
-    }
-
-    private var idleBackground: Color {
-        AppTheme.dpadIdleBackground
     }
 }

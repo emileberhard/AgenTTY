@@ -65,24 +65,11 @@ enum HostDetailSetupMethod: Hashable {
     case automaticReview
     case oneTimePassword
 
-    var cardMethod: HostSetupMethod {
-        switch self {
-        case .manual:
-            .manual
-        case .automaticReview:
-            .pairWithCommand
-        case .oneTimePassword:
-            .oneTimePassword
-        }
-    }
-}
-
-extension HostSetupMethod {
     var analyticsMethod: AgenTTYAnalyticsHostSetupMethod {
         switch self {
         case .manual:
             .manual
-        case .pairWithCommand:
+        case .automaticReview:
             .automatic
         case .oneTimePassword:
             .oneTimePassword

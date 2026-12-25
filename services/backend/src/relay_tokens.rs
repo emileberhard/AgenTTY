@@ -1,17 +1,9 @@
 use anyhow::Result;
 
-use crate::config::Settings;
 use crate::models::generate_pairing_host_token;
 use crate::storage::current_epoch_seconds;
 
-const CONNECTOR_CONTROL_TOKEN_TTL_SECONDS: i64 = 5 * 60;
-const CONNECTOR_SESSION_TOKEN_TTL_SECONDS: i64 = 5 * 60;
-const APP_SESSION_TOKEN_TTL_SECONDS: i64 = 5 * 60;
-
-struct RelayTokenIssueSpec<'a> {
-    ttl_seconds: i64,
-    websocket_path: &'a str,
-}
+const TOKEN_TTL_SECONDS: i64 = 5 * 60;
 
 #[derive(Clone)]
 pub struct RelayTokenManager {
@@ -43,50 +35,33 @@ impl RelayTokenKind {
 }
 
 impl RelayTokenManager {
-    pub fn from_settings(settings: &Settings) -> Result<Self> {
-        Self::new(settings.public_base_url.clone())
-    }
-
-    pub fn new(public_base_url: String) -> Result<Self> {
+    pub fn new(public_base_url: &str) -> Result<Self> {
         Ok(Self {
-            public_base_url: normalize_public_base_url(&public_base_url)?,
+            public_base_url: normalize_public_base_url(public_base_url)?,
         })
-    }
-
-    pub fn for_test(public_base_url: &str) -> Result<Self> {
-        Self::new(public_base_url.to_owned())
     }
 
     pub fn issue_app_session(&self, relay_session_id: &str) -> RelayTokenIssue {
-        self.issue(RelayTokenIssueSpec {
-            ttl_seconds: APP_SESSION_TOKEN_TTL_SECONDS,
-            websocket_path: &format!("/v1/ssh-relay-sessions/{relay_session_id}/ws"),
-        })
+        self.issue(&format!("/v1/ssh-relay-sessions/{relay_session_id}/ws"))
     }
 
     pub fn issue_connector_control(&self) -> RelayTokenIssue {
-        self.issue(RelayTokenIssueSpec {
-            ttl_seconds: CONNECTOR_CONTROL_TOKEN_TTL_SECONDS,
-            websocket_path: "/v1/connectors/ws",
-        })
+        self.issue("/v1/connectors/ws")
     }
 
     pub fn issue_connector_session(&self, relay_session_id: &str) -> RelayTokenIssue {
-        self.issue(RelayTokenIssueSpec {
-            ttl_seconds: CONNECTOR_SESSION_TOKEN_TTL_SECONDS,
-            websocket_path: &format!("/v1/connectors/sessions/{relay_session_id}/ws"),
-        })
+        self.issue(&format!("/v1/connectors/sessions/{relay_session_id}/ws"))
     }
 
-    fn issue(&self, spec: RelayTokenIssueSpec<'_>) -> RelayTokenIssue {
-        let expires_at_epoch_seconds = current_epoch_seconds() + spec.ttl_seconds;
+    fn issue(&self, websocket_path: &str) -> RelayTokenIssue {
+        let expires_at_epoch_seconds = current_epoch_seconds() + TOKEN_TTL_SECONDS;
         RelayTokenIssue {
             expires_at_epoch_seconds,
             authorization_token: generate_pairing_host_token(),
             websocket_url: format!(
                 "{}{}",
                 websocket_base_url(&self.public_base_url),
-                spec.websocket_path
+                websocket_path
             ),
         }
     }

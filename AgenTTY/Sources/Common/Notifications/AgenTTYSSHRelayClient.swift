@@ -139,7 +139,7 @@ final class AgenTTYSSHRelayClient {
             // The shared relay decoder uses convertFromSnakeCase, which turns
             // relay_session_id into relaySessionId and breaks acronym-backed
             // properties like relaySessionID/websocketURL.
-            return try Self.makeRelaySessionDecoder().decode(AgenTTYSSHRelaySession.self, from: data)
+            return try JSONDecoder().decode(AgenTTYSSHRelaySession.self, from: data)
         } catch {
             throw AgenTTYSSHRelayError.invalidResponse
         }
@@ -152,9 +152,5 @@ final class AgenTTYSSHRelayClient {
             try await deviceIdentityEnsurer(baseURL, urlSession)
             return try await AgenTTYRelayTransport.send(request, using: urlSession, expecting: 200)
         }
-    }
-
-    private static func makeRelaySessionDecoder() -> JSONDecoder {
-        JSONDecoder()
     }
 }

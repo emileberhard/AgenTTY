@@ -3,11 +3,6 @@ import UIKit
 
 @MainActor
 enum AppTheme {
-    enum GlassStyle {
-        case regular
-        case clear
-    }
-
     struct GhosttyResolvedTheme {
         let background: UIColor
         let foreground: UIColor
@@ -31,11 +26,7 @@ enum AppTheme {
     private struct Palette {
         let terminalBackground: UIColor
         let keyboardBackground: UIColor
-        let keyboardGradientTop: UIColor
-        let keyboardGradientBottom: UIColor
         let accent: UIColor
-        let actionKey: UIColor
-        let actionKeyPressed: UIColor
         let destructiveKey: UIColor
         let destructiveKeyPressed: UIColor
         let processingKey: UIColor
@@ -50,13 +41,10 @@ enum AppTheme {
         let keyLockedModifierPressed: UIColor
         let keyLockedModifierStroke: UIColor
         let keyLockedModifierIcon: UIColor
-        let keySpaceIdle: UIColor
-        let keySpacePressed: UIColor
         let keyStroke: UIColor
         let primaryText: UIColor
         let secondaryText: UIColor
         let keyShadow: UIColor
-        let dpadIdleBackground: UIColor
         let dpadActiveArrow: UIColor
         let dpadActiveGlow: UIColor
         let dpadInactiveArrow: UIColor
@@ -77,11 +65,7 @@ enum AppTheme {
             return Palette(
                 terminalBackground: terminalBackground,
                 keyboardBackground: keyboardBackground,
-                keyboardGradientTop: keyboardBackground,
-                keyboardGradientBottom: keyboardBackground,
                 accent: accent,
-                actionKey: modFill,
-                actionKeyPressed: modFillPressed,
                 destructiveKey: destructive,
                 destructiveKeyPressed: destructive.mixed(with: terminalForeground, amount: 0.18),
                 processingKey: UIColor(red: 0.68, green: 0.55, blue: 0.18, alpha: 1),
@@ -96,13 +80,10 @@ enum AppTheme {
                 keyLockedModifierPressed: UIColor(red: 0.74, green: 0.20, blue: 0.58, alpha: 1.0),
                 keyLockedModifierStroke: UIColor(red: 1.00, green: 0.56, blue: 0.88, alpha: 1.0),
                 keyLockedModifierIcon: UIColor(red: 1.00, green: 0.88, blue: 0.97, alpha: 0.99),
-                keySpaceIdle: charFill,
-                keySpacePressed: charFillPressed,
                 keyStroke: terminalForeground.withAlphaComponent(0.20),
                 primaryText: terminalForeground,
                 secondaryText: terminalForeground.withAlphaComponent(0.65),
                 keyShadow: UIColor.black.withAlphaComponent(0.4),
-                dpadIdleBackground: modFill,
                 dpadActiveArrow: terminalForeground,
                 dpadActiveGlow: terminalForeground.withAlphaComponent(0.5),
                 dpadInactiveArrow: terminalForeground.withAlphaComponent(0.3),
@@ -127,12 +108,8 @@ enum AppTheme {
 
     // MARK: - Shared materials
 
-    static func glass(_ style: GlassStyle) -> Glass {
-        let base: Glass = switch style {
-        case .regular: .regular
-        case .clear: .clear
-        }
-        return base.tint(glassTint(for: style))
+    static func glass(_ base: Glass) -> Glass {
+        base.tint(terminalBackground.opacity(0.4))
     }
 
     static var controlGlassTint: Color { terminalBackground.opacity(0.25) }
@@ -144,29 +121,13 @@ enum AppTheme {
     static var surfaceOrnamentStroke: Color { primaryText.opacity(0.14) }
     static var sheetListRowBackground: Color { surfaceOrnamentFill }
 
-    private static func glassTint(for style: GlassStyle) -> Color {
-        switch style {
-        case .regular, .clear:
-            return terminalBackground.opacity(0.4)
-        }
-    }
-
     // MARK: - Keyboard chrome
 
     static var keyboardBackground: Color { Color(uiColor: palette.keyboardBackground) }
-    static var keyboardBackgroundGradient: LinearGradient {
-        LinearGradient(
-            colors: [Color(uiColor: palette.keyboardGradientTop), Color(uiColor: palette.keyboardGradientBottom)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
 
     // MARK: - Accent
 
     static var accent: Color { Color(uiColor: palette.accent) }
-    static var actionKey: Color { Color(uiColor: palette.actionKey) }
-    static var actionKeyPressed: Color { Color(uiColor: palette.actionKeyPressed) }
     static var destructiveKey: Color { Color(uiColor: palette.destructiveKey) }
     static var destructiveKeyPressed: Color { Color(uiColor: palette.destructiveKeyPressed) }
     static var processingKey: Color { Color(uiColor: palette.processingKey) }
@@ -184,8 +145,6 @@ enum AppTheme {
     static var keyLockedModifierPressed: Color { Color(uiColor: palette.keyLockedModifierPressed) }
     static var keyLockedModifierStroke: Color { Color(uiColor: palette.keyLockedModifierStroke) }
     static var keyLockedModifierIcon: Color { Color(uiColor: palette.keyLockedModifierIcon) }
-    static var keySpaceIdle: Color { Color(uiColor: palette.keySpaceIdle) }
-    static var keySpacePressed: Color { Color(uiColor: palette.keySpacePressed) }
     static var keyStroke: Color { Color(uiColor: palette.keyStroke) }
 
     // MARK: - Text
@@ -199,7 +158,6 @@ enum AppTheme {
 
     // MARK: - D-pad
 
-    static var dpadIdleBackground: Color { Color(uiColor: palette.dpadIdleBackground) }
     static var dpadActiveArrow: Color { Color(uiColor: palette.dpadActiveArrow) }
     static var dpadActiveGlow: Color { Color(uiColor: palette.dpadActiveGlow) }
     static var dpadInactiveArrow: Color { Color(uiColor: palette.dpadInactiveArrow) }
@@ -265,11 +223,7 @@ enum AppTheme {
         palette = Palette(
             terminalBackground: terminalBackground,
             keyboardBackground: keyboardBackground,
-            keyboardGradientTop: keyboardBackground,
-            keyboardGradientBottom: keyboardBackground,
             accent: accent,
-            actionKey: keyModifierIdle,
-            actionKeyPressed: keyModifierPressed,
             destructiveKey: destructiveKey,
             destructiveKeyPressed: destructiveKeyPressed,
             processingKey: processingKey,
@@ -284,13 +238,10 @@ enum AppTheme {
             keyLockedModifierPressed: keyLockedModifierPressed,
             keyLockedModifierStroke: keyLockedModifierStroke,
             keyLockedModifierIcon: keyLockedModifierIcon,
-            keySpaceIdle: keyIdle,
-            keySpacePressed: keyPressed,
             keyStroke: keyStroke,
             primaryText: terminalForeground,
             secondaryText: terminalForeground.withAlphaComponent(0.65),
             keyShadow: keyShadow,
-            dpadIdleBackground: keyModifierIdle,
             dpadActiveArrow: terminalForeground,
             dpadActiveGlow: terminalForeground.withAlphaComponent(0.5),
             dpadInactiveArrow: terminalForeground.withAlphaComponent(0.3),

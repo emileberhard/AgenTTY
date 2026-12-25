@@ -602,7 +602,7 @@ struct KeyButton: View {
     }
 
     private var spacebarFillColor: Color {
-        return isPressed ? AppTheme.keySpacePressed : AppTheme.keySpaceIdle
+        return isPressed ? AppTheme.keyCharacterPressed : AppTheme.keyCharacterIdle
     }
 
     private var spacebarVisualOpacity: Double {
@@ -1253,7 +1253,7 @@ struct KeyButton: View {
             if renderInput.isDictationCaptureActive {
                 return isPressed ? AppTheme.destructiveKeyPressed : AppTheme.destructiveKey
             }
-            return isPressed ? AppTheme.actionKeyPressed : AppTheme.actionKey
+            return isPressed ? AppTheme.keyModifierPressed : AppTheme.keyModifierIdle
         }
 
         if isLockedModifier {
@@ -1269,20 +1269,14 @@ struct KeyButton: View {
         }
 
         switch definition.style {
-        case .character:
+        case .character, .space:
             return isPressed
                 ? AppTheme.keyCharacterPressed
                 : AppTheme.keyCharacterIdle
-        case .modifier:
+        case .modifier, .action:
             return isPressed
                 ? AppTheme.keyModifierPressed
                 : AppTheme.keyModifierIdle
-        case .action:
-            return isPressed ? AppTheme.actionKeyPressed : AppTheme.actionKey
-        case .space:
-            return isPressed
-                ? AppTheme.keySpacePressed
-                : AppTheme.keySpaceIdle
         }
     }
 

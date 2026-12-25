@@ -229,7 +229,7 @@ async fn run_control_connection(
             };
         }
     };
-    let (websocket, _) = match connect_async(request)
+    let (mut websocket, _) = match connect_async(request)
         .await
         .context("failed to connect connector control websocket")
     {
@@ -243,7 +243,12 @@ async fn run_control_connection(
     };
 
     let connected_at = Instant::now();
-    let result = run_control_websocket(websocket, config.ssh_port).await;
+    let result = run_control_websocket_with_keepalive(
+        &mut websocket,
+        config.ssh_port,
+        CONTROL_WEBSOCKET_KEEPALIVE_INTERVAL,
+    )
+    .await;
     ControlConnectionAttempt {
         result,
         connected_duration: Some(connected_at.elapsed()),
@@ -259,21 +264,6 @@ fn reconnect_delay_after_failure(
     } else {
         current_delay_seconds
     }
-}
-
-async fn run_control_websocket<S>(
-    mut websocket: tokio_tungstenite::WebSocketStream<S>,
-    ssh_port: u16,
-) -> Result<()>
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    run_control_websocket_with_keepalive(
-        &mut websocket,
-        ssh_port,
-        CONTROL_WEBSOCKET_KEEPALIVE_INTERVAL,
-    )
-    .await
 }
 
 async fn run_control_websocket_with_keepalive<S>(
@@ -502,7 +492,6 @@ async fn shutdown_signal() {
         let _ = signal::ctrl_c().await;
     };
 
-    #[cfg(unix)]
     let terminate = async {
         use tokio::signal::unix::{SignalKind, signal};
 
@@ -513,9 +502,6 @@ async fn shutdown_signal() {
             Err(_) => std::future::pending::<()>().await,
         }
     };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
 
     tokio::select! {
         _ = ctrl_c => {}

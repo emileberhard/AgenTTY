@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use agentty_notify::{
     AgentEvent, ShellTitleHostState, apply_agent_event, is_codex_turn_complete,
     normalize_notification, notification_source, parse_claude_prompt_event,
-    parse_completed_agent_turn, parse_notify_config, parse_payload, preserved_codex_notify,
+    parse_completed_agent_turn, parse_notify_config, preserved_codex_notify,
     should_skip_preserved_codex_notify_command, trim_log_contents, truncate_chars,
 };
 use reqwest::blocking::Client;
@@ -187,7 +187,7 @@ fn run_record_prompt() {
         return;
     };
     let attempt_id = generate_attempt_id();
-    let Ok(payload_json) = parse_payload(&payload) else {
+    let Ok(payload_json) = serde_json::from_str::<serde_json::Value>(&payload) else {
         logger.log_event(
             "agent_event_skip",
             vec![
@@ -239,7 +239,7 @@ fn run_notify(payload_arg: Option<OsString>) {
         ],
     );
 
-    let Ok(payload_json) = parse_payload(&payload) else {
+    let Ok(payload_json) = serde_json::from_str::<serde_json::Value>(&payload) else {
         logger.log_event(
             "attempt_skip",
             vec![
@@ -577,11 +577,15 @@ fn validated_tmux_context(
 
     let expected_session_name = read_tmux_session_name(&agentty_dir, logger, attempt_id, source)?;
     let pane = env::var("TMUX_PANE").ok().filter(|value| !value.is_empty());
-    let current_session = if let Some(pane) = pane.as_deref() {
-        capture_tmux_output(&agentty_dir, ["display-message", "-t", pane, "-p", "#S"])
-    } else {
-        capture_tmux_output(&agentty_dir, ["display-message", "-p", "#S"])
+    let display_message = |format: &str| {
+        let mut args = vec!["display-message"];
+        if let Some(pane) = pane.as_deref() {
+            args.extend(["-t", pane]);
+        }
+        args.extend(["-p", format]);
+        capture_tmux_output(&agentty_dir, args)
     };
+    let current_session = display_message("#S");
     let Some(current_session) = current_session else {
         logger.log_event(
             "attempt_skip",
@@ -607,23 +611,7 @@ fn validated_tmux_context(
         return None;
     }
 
-    let output = if let Some(pane) = pane.as_deref() {
-        capture_tmux_output(
-            &agentty_dir,
-            [
-                "display-message",
-                "-t",
-                pane,
-                "-p",
-                "#{session_created}\t#{window_id}",
-            ],
-        )
-    } else {
-        capture_tmux_output(
-            &agentty_dir,
-            ["display-message", "-p", "#{session_created}\t#{window_id}"],
-        )
-    };
+    let output = display_message("#{session_created}\t#{window_id}");
     let Some(output) = output else {
         logger.log_event(
             "attempt_skip",
@@ -777,30 +765,25 @@ fn publish_shell_title_metadata(
     })
 }
 
-#[cfg(unix)]
 fn set_private_directory_permissions(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
 }
 
-#[cfg(not(unix))]
-fn set_private_directory_permissions(_path: &Path) {}
-
-#[cfg(unix)]
 fn set_private_file_permissions(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
 }
 
-#[cfg(not(unix))]
-fn set_private_file_permissions(_path: &Path) {}
-
-fn capture_process_output<I, S>(program: &Path, args: I) -> Option<String>
+fn capture_tmux_output<I, S>(agentty_dir: &Path, args: I) -> Option<String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let output = Command::new(program).args(args).output().ok()?;
+    let output = Command::new(agentty_dir.join(TMUX_WRAPPER_RELATIVE_PATH))
+        .args(args)
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -812,15 +795,6 @@ where
     } else {
         Some(trimmed)
     }
-}
-
-fn capture_tmux_output<I, S>(agentty_dir: &Path, args: I) -> Option<String>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<std::ffi::OsStr>,
-{
-    let tmux_wrapper = agentty_dir.join(TMUX_WRAPPER_RELATIVE_PATH);
-    capture_process_output(&tmux_wrapper, args)
 }
 
 fn run_tmux_command<I, S>(agentty_dir: &Path, args: I) -> bool

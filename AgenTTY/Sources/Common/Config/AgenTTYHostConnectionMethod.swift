@@ -83,14 +83,6 @@ nonisolated enum AgenTTYHostConnectionMethod: String, Equatable, Sendable {
     }
 }
 
-struct AgenTTYHostConnectionMethodStatus: Equatable, Sendable {
-    let method: AgenTTYHostConnectionMethod
-
-    init(method: AgenTTYHostConnectionMethod) {
-        self.method = method
-    }
-}
-
 struct AgenTTYHostConnectionStatusResolution: Equatable, Sendable {
     let method: AgenTTYHostConnectionMethod
     let isReachable: Bool

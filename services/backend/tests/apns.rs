@@ -1,9 +1,9 @@
 use serde_json::json;
 
 use agentty_backend::apns::{
-    build_internal_alert_payload, build_live_activity_payload, build_location_payload,
-    build_notification_payload,
+    ApnsPushRequest, build_location_payload, build_notification_payload,
 };
+use agentty_backend::config::InternalCaller;
 use agentty_backend::models::{
     AttemptId, InternalAlertRequest, InternalLiveActivityAlert, InternalLiveActivityRequest,
     LiveActivityEvent, NonEmptyString, NotifyRequest, PushEnvironment,
@@ -66,7 +66,7 @@ fn build_internal_alert_payload_preserves_optional_fields_and_custom_data() {
         ),
     };
 
-    let payload = build_internal_alert_payload(&request);
+    let payload = ApnsPushRequest::internal_alert(InternalCaller::RemoteCoder, request).payload;
 
     assert_eq!(payload["aps"]["alert"]["title"], "RemoteCoder");
     assert_eq!(payload["aps"]["alert"]["subtitle"], "session");
@@ -96,7 +96,8 @@ fn build_live_activity_payload_serializes_update_and_end_fields() {
         }),
     };
 
-    let update_payload = build_live_activity_payload(&update_request);
+    let update_payload =
+        ApnsPushRequest::internal_live_activity(InternalCaller::RemoteCoder, update_request).payload;
 
     assert_eq!(update_payload["aps"]["event"], "update");
     assert_eq!(update_payload["aps"]["timestamp"], 10);
@@ -115,7 +116,8 @@ fn build_live_activity_payload_serializes_update_and_end_fields() {
         alert: None,
     };
 
-    let end_payload = build_live_activity_payload(&end_request);
+    let end_payload =
+        ApnsPushRequest::internal_live_activity(InternalCaller::RemoteCoder, end_request).payload;
 
     assert_eq!(end_payload["aps"]["event"], "end");
     assert_eq!(end_payload["aps"]["dismissal-date"], 30);

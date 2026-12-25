@@ -395,9 +395,7 @@ private struct SSHKeyDetailView: View {
                 .onSubmit { commitSave() }
         }
         .padding(.vertical, 4)
-        .listRowBackground(
-            focusedField == .passphrase ? AppTheme.surfaceOrnamentFill : AppTheme.sheetListRowBackground
-        )
+        .listRowBackground(AppTheme.sheetListRowBackground)
     }
 
     private func detailRow(icon: String, label: String, value: String, monospaced: Bool = false) -> some View {

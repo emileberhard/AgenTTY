@@ -667,12 +667,6 @@ actor AgenTTYAnalyticsClient {
 
     private func requestContextIfAvailable() async -> AgenTTYAnalyticsRequestContext? {
         guard let identity = await identityIfAvailable() else { return nil }
-        return await makeRequestContext(identity: identity)
-    }
-
-    private func makeRequestContext(
-        identity: AgenTTYAnalyticsResolvedIdentity
-    ) async -> AgenTTYAnalyticsRequestContext? {
         let deviceIdentity = deviceIdentityProvider()
         let appVersion = appVersionOverride ?? bundle.infoDictionary?["CFBundleShortVersionString"] as? String
         let buildNumber = buildNumberOverride ?? bundle.infoDictionary?["CFBundleVersion"] as? String
@@ -971,25 +965,16 @@ actor AgenTTYAnalyticsClient {
         return deviceContext
     }
 
-    private static func currentDeviceContext() async -> AgenTTYAnalyticsDeviceContext {
+    private static func defaultDeviceContext() async -> AgenTTYAnalyticsDeviceContext {
         await MainActor.run {
             AgenTTYAnalyticsDeviceContext(
-                systemVersion: Self.currentSystemVersion(),
+                systemVersion: UIDevice.current.systemVersion,
                 deviceModelIdentifier: Self.currentDeviceModelIdentifier(),
                 deviceFamily: Self.currentDeviceFamily(),
                 localeIdentifier: Locale.current.identifier,
                 preferredLanguages: Locale.preferredLanguages
             )
         }
-    }
-
-    private static func defaultDeviceContext() async -> AgenTTYAnalyticsDeviceContext {
-        await currentDeviceContext()
-    }
-
-    @MainActor
-    private static func currentSystemVersion() -> String {
-        UIDevice.current.systemVersion
     }
 
     @MainActor

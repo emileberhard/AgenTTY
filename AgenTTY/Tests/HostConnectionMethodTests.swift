@@ -86,14 +86,6 @@ struct HostConnectionMethodTests {
 
     @MainActor
     @Test
-    func connectionMethodStatusUsesPersistedTailscaleHintForShortHostname() {
-        let status = AgenTTYHostConnectionMethodStatus(method: .tailscale)
-
-        #expect(status.method == .tailscale)
-    }
-
-    @MainActor
-    @Test
     func currentMethodUsesLiveMethodForConnectedActiveHost() {
         let resolution = AgenTTYHostConnectionMethodResolver.currentStatusResolution(
                 liveMethod: .relay,

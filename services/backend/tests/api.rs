@@ -3452,7 +3452,7 @@ async fn make_app_with_analytics_alerts(
         internal_clients: Arc::new(Vec::new()),
         analytics_alerts: Arc::new(analytics_alerts),
         relay_broker: RelayBroker::default(),
-        relay_tokens: Arc::new(RelayTokenManager::for_test("https://agentty-notify.test").unwrap()),
+        relay_tokens: Arc::new(RelayTokenManager::new("https://agentty-notify.test").unwrap()),
     });
 
     (app, sender, database_path)
