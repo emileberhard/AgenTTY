@@ -94,7 +94,7 @@ jobs:
           ssh -i "$HOME/.ssh/agentty-deploy" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$TARGET" "$VERSION"
 
   runtime:
-    needs: admit
+    needs: numbers
     permissions:
       actions: read
       contents: read
@@ -209,7 +209,7 @@ jobs:
           if-no-files-found: error
 
   testflight:
-    needs: [ci, numbers, archive, runtime, npm-candidate, backend]
+    needs: [ci, numbers, archive, runtime, npm-candidate]
     runs-on: xcode-27
     environment: testflight
     outputs:
@@ -277,20 +277,6 @@ jobs:
           tar -xf "$RUNNER_TEMP/AgenTTY.xcarchive.tar" -C "$RUNNER_TEMP"
           plutil -insert teamID -string "$DEVELOPMENT_TEAM" Config/ExportOptions.plist
 
-      - name: Wait for the public backend to run this version
-        timeout-minutes: 6
-        env:
-          AGENTTY_RELAY_URL: ${{ vars.AGENTTY_RELAY_URL }}
-        run: |
-          for _ in $(seq 60); do
-            running=$(curl -fsS --max-time 10 "$AGENTTY_RELAY_URL/healthz" | jq -r .version) || running=
-            if [[ $running =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $(printf '%s\n' "$VERSION" "$running" | sort -V | head -1) == "$VERSION" ]]; then
-              echo "The public backend runs $running."; exit 0
-            fi
-            sleep 5
-          done
-          echo "::error::The public backend reports ${running:-no version} instead of $VERSION or newer."; exit 1
-
       - run: npm install --global @sentry/cli@3.8.1
         if: steps.build.outputs.uploaded != 'true'
 
@@ -326,6 +312,20 @@ jobs:
               && $(plutil -extract CFBundleVersion raw "$bundle/Info.plist") == "$BUILD_NUMBER" ]] \
               || { echo "::error::$bundle does not carry version $VERSION build $BUILD_NUMBER."; exit 1; }
           done
+
+      - name: Wait for the public backend to run this version
+        timeout-minutes: 6
+        env:
+          AGENTTY_RELAY_URL: ${{ vars.AGENTTY_RELAY_URL }}
+        run: |
+          for _ in $(seq 60); do
+            running=$(curl -fsS --max-time 10 "$AGENTTY_RELAY_URL/healthz" | jq -r .version) || running=
+            if [[ $running =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $(printf '%s\n' "$VERSION" "$running" | sort -V | head -1) == "$VERSION" ]]; then
+              echo "The public backend runs $running."; exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::The public backend reports ${running:-no version} instead of $VERSION or newer."; exit 1
 
       - name: Upload to TestFlight
         if: steps.build.outputs.uploaded != 'true'

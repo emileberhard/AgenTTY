@@ -141,11 +141,11 @@ start at once: `runtime` and `npm-candidate` without release credentials,
 `numbers` picks the build number and `archive` builds unsigned and ad-hoc signs
 embedded frameworks deepest first, then app bundles. `ci` waits for `main`'s
 green CI on the same commit, and everything with an outside effect needs it:
-`backend` deploys first and `testflight` waits until the backend's
-`/healthz` reports the tag or newer, exports once through Xcode cloud signing,
-checks that export's entitlements and framework signatures, and uploads exactly
-it with `altool` behind a step-history fence. `screenshots` captures the
-slides without credentials alongside `archive`. `testflight-notes` sets What to
+`backend` deploys while `testflight` exports once through Xcode cloud signing and
+checks that export's entitlements and framework signatures; it then waits until
+the backend's `/healthz` reports the tag or newer and uploads exactly that
+export with `altool` behind a step-history fence. `screenshots` captures each
+display's slides without credentials alongside `archive`. `testflight-notes` sets What to
 Test, `app-store` applies `AppStore/` and those slides to the prepared version
 and submits it for App Review, `github-release` publishes the tag message
 verbatim with the runtime assets, and `npm` publishes the pairing package with
