@@ -33,11 +33,6 @@ struct DictationInterruptionTests {
     }
 
     private func startDictation() async throws -> (router: TerminalInputRouter, capture: FakeAudioCapture) {
-        let store = AgenTTYSharedDefaults.store
-        let previousModel = store.string(forKey: AgenTTYDictation.modelStorageKey)
-        store.set(AgenTTYDictation.Model.elevenLabsScribeV2.rawValue, forKey: AgenTTYDictation.modelStorageKey)
-        defer { store.set(previousModel, forKey: AgenTTYDictation.modelStorageKey) }
-
         let (started, startedContinuation) = AsyncStream.makeStream(of: Void.self)
         let capture = try FakeAudioCapture(onStart: { startedContinuation.yield() })
         let router = TerminalInputRouter(
@@ -45,6 +40,7 @@ struct DictationInterruptionTests {
             dictationLibrary: AgenTTYDictationLibrary(background: NoBackgroundExecution()) {
                 throw DictationLibraryError.invalidConfiguration
             },
+            dictationBackend: { .direct(.elevenLabsScribeV2) },
             makeAudioCapture: { _ in capture }
         )
         router.handleHardwareKey(action: .dictation, modifiers: [])

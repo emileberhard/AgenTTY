@@ -110,6 +110,8 @@ final class TerminalInputRouter {
     @ObservationIgnored
     private let dictationLibrary: AgenTTYDictationLibrary
     @ObservationIgnored
+    private let dictationBackend: @MainActor () throws -> AgenTTYDictation.Backend
+    @ObservationIgnored
     private let makeAudioCapture: @MainActor (_ sampleRate: Int) -> any DictationAudioCapture
     @ObservationIgnored
     private var isDirectionalPadCursorStyleActive = false
@@ -119,11 +121,13 @@ final class TerminalInputRouter {
     init(
         audioSessionBoundary: any DictationAudioSessionBoundary = SystemDictationAudioSessionBoundary(),
         dictationLibrary: AgenTTYDictationLibrary = .shared,
+        dictationBackend: @escaping @MainActor () throws -> AgenTTYDictation.Backend = AgenTTYDictation.currentBackend,
         makeAudioCapture: @escaping @MainActor (_ sampleRate: Int) -> any DictationAudioCapture = AgenTTYRealtimeAudioCapture.init(sampleRate:),
         clipboardPayloadProvider: @escaping @MainActor () async -> TerminalClipboardPastePayload? = TerminalClipboard.generalPastePayload
     ) {
         self.audioSessionBoundary = audioSessionBoundary
         self.dictationLibrary = dictationLibrary
+        self.dictationBackend = dictationBackend
         self.makeAudioCapture = makeAudioCapture
         self.clipboardPayloadProvider = clipboardPayloadProvider
     }
@@ -461,7 +465,7 @@ final class TerminalInputRouter {
         var writer: DictationRecordingWriter<String>?
         var dictation: RealtimeDictation?
         do {
-            let preparedCapture = try await dictationLibrary.prepare(backend: AgenTTYDictation.currentBackend())
+            let preparedCapture = try await dictationLibrary.prepare(backend: dictationBackend())
             capture = preparedCapture
             let accountEvents = preparedCapture.accountFence != nil
                 ? await dictationLibrary.accountEvents(for: preparedCapture) : nil
