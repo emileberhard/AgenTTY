@@ -579,8 +579,8 @@ enum AgenTTYHostRuntimeProvisioner {
         \(integrityCheck)
         \(commandLookupScript)
         if mkdir -p "$HOME/.agentty/config" \
-          && printf %s \(sessionNameLiteral) > "\(sessionNamePath).part" \
-          && mv "\(sessionNamePath).part" "\(sessionNamePath)" \
+          && printf %s \(sessionNameLiteral) > "\(sessionNamePath).part.$$" \
+          && mv "\(sessionNamePath).part.$$" "\(sessionNamePath)" \
           && chmod 600 "\(sessionNamePath)"; then
           rm -f \(legacyPaths)
           printf 'housekeeping=done\\n'
