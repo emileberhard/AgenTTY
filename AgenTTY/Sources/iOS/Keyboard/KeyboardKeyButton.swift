@@ -27,7 +27,6 @@ struct KeyButton: View {
 
     @State private var isPressed = false
     @State private var repeatEngine = KeyboardRepeatEngine()
-    @State private var modifierPressStartTime: TimeInterval?
     @State private var modifierLockHintTask: Task<Void, Never>?
     @State private var isModifierLockHintVisible = false
     @State private var isModifierSlideLockArmed = false
@@ -783,8 +782,7 @@ struct KeyButton: View {
 
         keyFrameInGlobal = frame
         synchronizeSlideChordTargetRegistration(for: definition, frame: frame)
-        if definition.action.isChordModifier,
-           let modifier = definition.action.modifierKey,
+        if let modifier = definition.action.modifierKey,
            keyboardState.isModifierHeld(modifier) {
             keyboardState.setModifierSlidePreviewAnchorX(frame.midX)
         }
@@ -1057,17 +1055,10 @@ struct KeyButton: View {
             keyboardState.beginKeyCallout(id: definition.id, rowIndex: rowIndex)
         }
 
-        if definition.action.isChordModifier {
-            guard let modifier = definition.action.modifierKey else {
-                preconditionFailure("modifier action expected a concrete modifier key")
-            }
+        if let modifier = definition.action.modifierKey {
             keyboardState.clearLifecycleUndoCandidate()
             keyboardState.elevateModifierHintRow(rowIndex)
-            ModifierPressLogic.begin(
-                modifier,
-                keyboardState: keyboardState,
-                pressStartTime: &modifierPressStartTime
-            )
+            keyboardState.beginModifierHold(modifier)
             if keyFrameInGlobal.width > 0, keyFrameInGlobal.height > 0 {
                 keyboardState.setModifierSlidePreviewAnchorX(keyFrameInGlobal.midX)
             } else {
@@ -1098,13 +1089,10 @@ struct KeyButton: View {
         stopRepeatTimer()
         defer { resetPressTracking() }
 
-        guard definition.action.isChordModifier else { return }
+        guard let modifier = definition.action.modifierKey else { return }
         keyboardState.clearModifierHintRowElevation(rowIndex)
-        guard let modifier = definition.action.modifierKey else {
-            preconditionFailure("modifier action expected a concrete modifier key")
-        }
         guard !isModifierSlideLockArmed else {
-            _ = keyboardState.endModifierHold(modifier)
+            keyboardState.endModifierHold(modifier)
             keyboardState.lockModifierFromSlideGesture(modifier)
             AppHaptics.shared.playModifierSlideLockConfirmation()
             return
@@ -1115,17 +1103,11 @@ struct KeyButton: View {
             AppHaptics.shared.playKeyTap(style: slideChordTarget.style)
             inputRouter.handleKeyAction(slideChordTarget.action, keyboardState: keyboardState)
             keyboardState.recordLifecycleUndoCandidate(for: slideChordTarget.action)
-            _ = keyboardState.endModifierHold(modifier)
+            keyboardState.endModifierHold(modifier)
             return
         }
 
-        if ModifierPressLogic.shouldRunTapAction(
-            modifier,
-            keyboardState: keyboardState,
-            pressStartTime: &modifierPressStartTime
-        ) {
-            keyboardState.handleModifierTap(modifier)
-        }
+        keyboardState.releaseModifierForTap(modifier)
     }
 
     private func executeAction() {
@@ -1175,7 +1157,7 @@ struct KeyButton: View {
     private func cancelPress() {
         hideModifierLockHint()
         if let modifier = definition.action.modifierKey {
-            _ = keyboardState.endModifierHold(modifier)
+            keyboardState.endModifierHold(modifier)
             keyboardState.clearModifierHintRowElevation(rowIndex)
         }
 
@@ -1189,7 +1171,6 @@ struct KeyButton: View {
     }
 
     private func resetPressTracking() {
-        modifierPressStartTime = nil
         modifierSlideChordTarget = nil
         hasEverHoveredChordTarget = false
         isModifierSlideLockArmed = false

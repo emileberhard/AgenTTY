@@ -120,6 +120,40 @@ struct AgenTTYTests {
 
     @MainActor
     @Test
+    func modifierLocksSurviveDeactivationWithoutTurningCapsLockIntoShift() {
+        let keyboard = KeyboardState()
+        keyboard.handleModifierTap(ModifierKey.shift)
+        #expect(keyboard.isUppercase)
+        #expect(keyboard.activeChordModifiers == [.shift])
+
+        keyboard.lockModifierFromSlideGesture(.shift)
+        keyboard.handleModifierTap(ModifierKey.ctrl)
+        #expect(keyboard.isUppercase)
+        #expect(keyboard.activeChordModifiers.isEmpty)
+
+        keyboard.lockModifierFromSlideGesture(.ctrl)
+        keyboard.beginModifierHold(.alt)
+        #expect(keyboard.activeChordModifiers == [.ctrl, .alt])
+        keyboard.handleAppWillDeactivate()
+        #expect(keyboard.activeChordModifiers == [.ctrl])
+        keyboard.handleModifierTap(ModifierKey.ctrl)
+        #expect(keyboard.activeChordModifiers.isEmpty)
+    }
+
+    @MainActor
+    @Test
+    func terminalControlKeysPreserveSpecialChords() {
+        #expect(TerminalParityKeyEncoder.encodeNonCharacter(action: .tab, modifiers: [.shift]) == [27, 91, 90])
+        #expect(TerminalParityKeyEncoder.encodeNonCharacter(action: .escape, modifiers: [.alt]) == [27, 27])
+        #expect(TerminalParityKeyEncoder.encodeNonCharacter(action: .backspace, modifiers: [.ctrl, .alt]) == [27, 8])
+        #expect(TerminalParityKeyEncoder.encodeNonCharacter(action: .enter, modifiers: [.ctrl, .shift])
+            == Array("\u{1B}[27;6;13~".utf8))
+        #expect(TerminalParityKeyEncoder.encodeNonCharacter(action: .arrowLeft, modifiers: [.ctrl, .alt, .shift])
+            == Array("\u{1B}[1;8D".utf8))
+    }
+
+    @MainActor
+    @Test
     func keyCalloutRowsTrackSimultaneousPressesAndDeactivateCleanly() {
         let keyboardState = KeyboardState()
 
@@ -1340,6 +1374,7 @@ struct AgenTTYTests {
     func lifecycleUndoSuppressionOnlyAppliesToTheNextConsumption() {
         let keyboardState = KeyboardState()
         keyboardState.suppressLifecycleUndo()
+        keyboardState.recordLifecycleUndoCandidate(for: .space)
         #expect(!keyboardState.consumeLifecycleUndoCandidate(within: 0.5))
 
         keyboardState.recordLifecycleUndoCandidate(for: .space)
