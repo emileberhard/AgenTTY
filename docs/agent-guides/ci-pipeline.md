@@ -37,18 +37,22 @@ An annotated bare MAJOR.MINOR.PATCH tag on `main`, newer than every other
 version tag, is the version everywhere: app, TestFlight, App Store version,
 GitHub release, host runtime, npm pairing package, Rust build identity and
 Sentry release. Manifest versions of 0.0.0 are inert placeholders. Tag the
-commit a push to `main` ended on, after its CI passed.
+commit a push to `main` ended on; a failed CI run stops the release before the
+backend deploy.
 
 `release.yml` runs on every tag push and fails visibly on a wrong one:
 
 1. `admit` checks the tag, that it is the newest version and on `main`, and
-   that its annotation is a Markdown list of release notes, then waits for the successful push CI
-   run of the same commit. It never reruns CI.
+   that its annotation is a Markdown list of release notes. The builds start
+   right after it. `ci` waits for the successful push CI run of the same commit
+   and never reruns it; `backend` and `testflight` need it, and every other job
+   with an outside effect follows one of them. Tag as soon as `main` is pushed.
 2. `backend` deploys the tag to the Linux host over the tailnet (see
    [backend deployment](../backend.md)). The app, the GitHub release and the
    npm package all need it, so no client ships before its server.
 3. `runtime` calls `build-host-runtime.yml`: its `tmux` jobs build the four tmux
-   targets, then its packaging job builds both Rust helpers, verifies source
+   targets while its `helpers` jobs build both Rust helpers, the Darwin targets
+   on a Mac and the Linux targets on Linux. `package` then verifies source
    fingerprints and checksums the complete runtime. It has no release environment
    or credentials. `npm-candidate` builds the tagged pairing package alongside it.
 4. `numbers` refuses a version that is already released or below a released App
@@ -135,8 +139,9 @@ boundaries: after an uncertain failure inspect all three before retrying.
 ## Host runtime
 
 `build-tmux-runtime.yml` runs manually or as a reusable release job and builds
-all four Darwin/Linux ARM64/x86_64 tmux targets. The `runtime` job builds
-both Rust helpers, checks source fingerprints, adds notices and packages a
+all four Darwin/Linux ARM64/x86_64 tmux targets. `scripts/build-host-helper`
+builds a Rust helper for all targets, or for the named ones as the `helpers`
+jobs do; `package` checks source fingerprints, adds notices and packages a
 manifest, per-target binaries, terminfo and SHA256SUMS. The immutable manifest
 lives at
 `https://github.com/<owner>/<repo>/releases/download/<version>/host-runtime-manifest.json`.

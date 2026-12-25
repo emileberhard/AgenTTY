@@ -17,6 +17,7 @@ expensive to change, before changing a boundary. `CLAUDE.md` links to this file.
 | `tools/agentty-host` | Pairing CLI, public-key installation and connector bootstrap |
 | `tools/agentty-notify`, `tools/agentty-host-connector` | Host hooks/notifications and persistent SSH relay connector |
 | `services/backend` | Pairing, device identities, relay, APNs, analytics and paid transcription admission |
+| `Packages/Sentry` | The one Sentry framework the app links, pinned by release URL and checksum |
 | `AgenTTY.xcodeproj`, `Config`, `Justfile`, `scripts` | The committed JSON Xcode project and its package lock, build identity, entitlements, Info.plists, commands and release tooling |
 | `iOS/Capture.swift`, `AppStore` | Debug capture catalog and fixtures, the simulator capture driver, the slide composer and the App Store text per locale |
 
@@ -105,7 +106,8 @@ The committed project is the source of truth: edit `project.xcproj` as JSON or
 in Xcode, and keep the app's `Package.resolved` in
 `AgenTTY.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/`. Builds read only
 that lock, so an upgrade is a reviewed change to it and to the pins in the
-project. `.xcode-version` names the Xcode that CI and the release build with.
+project. Sentry is upgraded in `Packages/Sentry/Package.swift` with the URL and
+checksum its own `Package.swift` lists for the static `Sentry` framework. `.xcode-version` names the Xcode that CI and the release build with.
 Build outputs, operator files and local configuration remain ignored. Do not
 add code comments except required notices.
 
@@ -134,11 +136,12 @@ and every uploaded App Store/TestFlight version, is the version everywhere:
 app, TestFlight, App Store metadata, GitHub release, host runtime, npm pairing
 package, Rust build identity and Sentry release. Manifest versions of 0.0.0 are
 inert development placeholders, never manually bumped. `release.yml` runs on
-every pushed tag and rejects anything but that tag; `admit` then waits for
-`main`'s CI on the same commit. `backend` deploys first. `runtime` and
-`npm-candidate` build without release credentials, `numbers` reserves the build
-number and `archive` builds unsigned and ad-hoc signs embedded frameworks
-deepest first, then app bundles. `testflight` waits until the backend's
+every pushed tag and `admit` rejects anything but that tag. The builds then
+start at once: `runtime` and `npm-candidate` without release credentials,
+`numbers` picks the build number and `archive` builds unsigned and ad-hoc signs
+embedded frameworks deepest first, then app bundles. `ci` waits for `main`'s
+green CI on the same commit, and everything with an outside effect needs it:
+`backend` deploys first and `testflight` waits until the backend's
 `/healthz` reports the tag or newer, exports once through Xcode cloud signing,
 checks that export's entitlements and framework signatures, and uploads exactly
 it with `altool` behind a step-history fence. `screenshots` captures the
