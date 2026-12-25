@@ -145,7 +145,7 @@ struct AnalyticsTests {
 
     @Test
     func analyticsClientFlushEncodesDeviceContextAndRicherEvents() async throws {
-        let transport = AnalyticsClientTestTransport()
+        let transport = ClientTestTransport()
         let client = makeAnalyticsClient(
             transport: transport,
             now: Date(timeIntervalSince1970: 1_715_000_000)
@@ -221,7 +221,7 @@ struct AnalyticsTests {
 
     @Test
     func analyticsClientHostSetupFlowEncodesExtendedAutomaticSetupFields() async throws {
-        let transport = AnalyticsClientTestTransport()
+        let transport = ClientTestTransport()
         let client = makeAnalyticsClient(
             transport: transport,
             now: Date(timeIntervalSince1970: 1_715_000_000)
@@ -311,7 +311,7 @@ struct AnalyticsTests {
 
     @Test
     func analyticsClientAppSessionCompletedIncludesSessionCounters() async throws {
-        let transport = AnalyticsClientTestTransport()
+        let transport = ClientTestTransport()
         let dateBox = AnalyticsClientDateBox(Date(timeIntervalSince1970: 1_715_000_000))
         let client = makeAnalyticsClient(
             transport: transport,
@@ -376,7 +376,7 @@ struct AnalyticsTests {
 
     @Test
     func analyticsClientFlushesPendingEventsWhileSceneRemainsActive() async throws {
-        let transport = AnalyticsClientTestTransport()
+        let transport = ClientTestTransport()
         let client = makeAnalyticsClient(
             transport: transport,
             nowProvider: { Date(timeIntervalSince1970: 1_715_000_000) },
@@ -418,7 +418,7 @@ struct AnalyticsTests {
 
     @Test
     func analyticsClientFlushLoadsLegacyOutboxEventsWithoutPayloadVersion() async throws {
-        let transport = AnalyticsClientTestTransport()
+        let transport = ClientTestTransport()
         let outboxDirectoryURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString.lowercased(), isDirectory: true)
         try FileManager.default.createDirectory(
@@ -476,7 +476,7 @@ struct AnalyticsTests {
 
     @Test
     func analyticsClientConcurrentFlushesCoalesce() async throws {
-        let transport = AnalyticsClientTestTransport()
+        let transport = ClientTestTransport()
         let client = makeAnalyticsClient(
             transport: transport,
             now: Date(timeIntervalSince1970: 1_715_000_000)
@@ -500,7 +500,7 @@ struct AnalyticsTests {
 
     @Test
     func analyticsClientQuarantinesSingleValidationRejectedEventAndFlushesLaterEvents() async throws {
-        let transport = AnalyticsClientTestTransport { request, body, _ in
+        let transport = ClientTestTransport { request, body, _ in
             let url = try #require(request.url)
             let requestBody = try #require(body)
             let requestJSON = try #require(JSONSerialization.jsonObject(with: requestBody) as? [String: Any])
@@ -564,7 +564,7 @@ struct AnalyticsTests {
 
     @Test
     func analyticsClientRetryableFailureKeepsEventInOutbox() async throws {
-        let transport = AnalyticsClientTestTransport { request, _, transport in
+        let transport = ClientTestTransport { request, _, transport in
             let url = try #require(request.url)
             if transport.requests.count == 1 {
                 return try makeJSONResponse(
@@ -602,7 +602,7 @@ struct AnalyticsTests {
 
     @Test
     func analyticsClientPersistsPartialFlushBeforeRetryableFailure() async throws {
-        let transport = AnalyticsClientTestTransport { request, body, transport in
+        let transport = ClientTestTransport { request, body, transport in
             let url = try #require(request.url)
             let requestBody = try #require(body)
             let requestJSON = try #require(JSONSerialization.jsonObject(with: requestBody) as? [String: Any])
@@ -686,7 +686,7 @@ struct AnalyticsTests {
     }
 
     private func makeAnalyticsClient(
-        transport: AnalyticsClientTestTransport,
+        transport: ClientTestTransport,
         now: Date
     ) -> AgenTTYAnalyticsClient {
         makeAnalyticsClient(
@@ -699,7 +699,7 @@ struct AnalyticsTests {
     }
 
     private func makeAnalyticsClient(
-        transport: AnalyticsClientTestTransport,
+        transport: ClientTestTransport,
         nowProvider: @escaping @Sendable () -> Date,
         outboxDirectoryURL: URL?,
         activeFlushInterval: Duration = .seconds(15),

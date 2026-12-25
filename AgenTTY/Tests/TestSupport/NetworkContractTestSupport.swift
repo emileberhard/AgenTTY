@@ -65,11 +65,11 @@ func makeRequestHandlerURLSession(
     return URLSession(configuration: sessionConfiguration)
 }
 
-final class AnalyticsClientTestTransport: @unchecked Sendable {
+final class ClientTestTransport: @unchecked Sendable {
     typealias Handler = @Sendable (
         URLRequest,
         Data?,
-        AnalyticsClientTestTransport
+        ClientTestTransport
     ) throws -> (HTTPURLResponse, Data)
 
     private let lock = NSLock()
@@ -126,61 +126,6 @@ final class AnalyticsClientTestTransport: @unchecked Sendable {
             headerFields: nil
         )!
         return (response, Data())
-    }
-}
-
-final class PairingClientTestTransport: @unchecked Sendable {
-    typealias Handler = @Sendable (
-        URLRequest,
-        PairingClientTestTransport
-    ) throws -> (HTTPURLResponse, Data)
-
-    private let lock = NSLock()
-    private let handler: Handler
-    private var claimAttemptCountStorage = 0
-    private var ensureDeviceIdentityCallCountStorage = 0
-    private var requestsStorage: [URLRequest] = []
-
-    init(handler: @escaping Handler) {
-        self.handler = handler
-    }
-
-    var claimAttemptCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return claimAttemptCountStorage
-    }
-
-    var ensureDeviceIdentityCallCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return ensureDeviceIdentityCallCountStorage
-    }
-
-    var requests: [URLRequest] {
-        lock.lock()
-        defer { lock.unlock() }
-        return requestsStorage
-    }
-
-    func incrementClaimAttemptCount() -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        claimAttemptCountStorage += 1
-        return claimAttemptCountStorage
-    }
-
-    func incrementEnsureDeviceIdentityCallCount() {
-        lock.lock()
-        ensureDeviceIdentityCallCountStorage += 1
-        lock.unlock()
-    }
-
-    func handle(_ request: URLRequest) throws -> (HTTPURLResponse, Data) {
-        lock.lock()
-        requestsStorage.append(request)
-        lock.unlock()
-        return try handler(request, self)
     }
 }
 
