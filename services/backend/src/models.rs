@@ -2857,7 +2857,7 @@ pub enum AnalyticsValidationError {
     UnsupportedBundle,
     #[error("Analytics event timestamps must be positive.")]
     NonPositiveEventTimestamp,
-    #[error("Unsupported analytics payload_version {0}.")]
+    #[error("Analytics payload_version is unsupported.")]
     UnsupportedPayloadVersion(u8),
     #[error("Analytics event payloads must be JSON objects.")]
     PayloadMustBeObject,

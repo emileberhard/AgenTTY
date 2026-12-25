@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.."
 export PATH="$PATH:$HOME/.cargo/bin:/opt/homebrew/bin"
 mkdir -p "$HOME/.agentty"
 exec cargo run -- "$@"
