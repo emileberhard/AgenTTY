@@ -206,20 +206,6 @@ pub struct AnalyticsIssueCandidate {
     pub occurrence_count: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AnalyticsStoredIssueAlert {
-    pub signature_key: String,
-    pub user_key_hash: String,
-    pub issue_kind: AnalyticsIssueKind,
-    pub issue_severity: AnalyticsIssueSeverity,
-    pub summary: String,
-    pub first_seen_at_epoch_seconds: i64,
-    pub last_seen_at_epoch_seconds: i64,
-    pub first_alerted_at_epoch_seconds: Option<i64>,
-    pub last_alerted_at_epoch_seconds: Option<i64>,
-    pub alert_count: i64,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnalyticsIssueAlertDecision {
     pub should_send_alert: bool,
@@ -1789,77 +1775,6 @@ impl Database {
             .context("failed to load analytics issue candidates")
     }
 
-    pub async fn list_analytics_blocked_user_candidates(
-        &self,
-    ) -> Result<Vec<AnalyticsIssueCandidate>> {
-        self.connection
-            .call(
-                move |connection| -> rusqlite::Result<Vec<AnalyticsIssueCandidate>> {
-                    let mut statement = connection.prepare(
-                        r#"
-                    SELECT
-                        signature_key,
-                        user_key_hash,
-                        issue_kind,
-                        issue_severity,
-                        summary,
-                        first_seen_at_epoch_seconds,
-                        last_seen_at_epoch_seconds,
-                        occurrence_count
-                    FROM analytics_blocked_user_candidates
-                    ORDER BY
-                        CASE issue_severity
-                            WHEN 'blocked' THEN 0
-                            ELSE 1
-                        END,
-                        last_seen_at_epoch_seconds DESC,
-                        signature_key ASC
-                    "#,
-                    )?;
-                    let rows = statement.query_map([], analytics_issue_candidate_from_row)?;
-                    rows.collect::<rusqlite::Result<Vec<_>>>()
-                },
-            )
-            .await
-            .context("failed to list analytics issue candidates")
-    }
-
-    pub async fn list_recent_analytics_issue_alerts(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<AnalyticsStoredIssueAlert>> {
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        self.connection
-            .call(
-                move |connection| -> rusqlite::Result<Vec<AnalyticsStoredIssueAlert>> {
-                    let mut statement = connection.prepare(
-                        r#"
-                    SELECT
-                        signature_key,
-                        user_key_hash,
-                        issue_kind,
-                        issue_severity,
-                        summary,
-                        first_seen_at_epoch_seconds,
-                        last_seen_at_epoch_seconds,
-                        first_alerted_at_epoch_seconds,
-                        last_alerted_at_epoch_seconds,
-                        alert_count
-                    FROM analytics_issue_alerts
-                    WHERE last_alerted_at_epoch_seconds IS NOT NULL
-                    ORDER BY last_alerted_at_epoch_seconds DESC, signature_key ASC
-                    LIMIT ?
-                    "#,
-                    )?;
-                    let rows =
-                        statement.query_map(params![limit], analytics_issue_alert_from_row)?;
-                    rows.collect::<rusqlite::Result<Vec<_>>>()
-                },
-            )
-            .await
-            .context("failed to list analytics issue alerts")
-    }
-
     pub async fn upsert_analytics_issue_candidate(
         &self,
         issue: AnalyticsIssueCandidate,
@@ -2741,25 +2656,6 @@ fn analytics_issue_candidate_from_row(
         first_seen_at_epoch_seconds: row.get(5)?,
         last_seen_at_epoch_seconds: row.get(6)?,
         occurrence_count: row.get(7)?,
-    })
-}
-
-fn analytics_issue_alert_from_row(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<AnalyticsStoredIssueAlert> {
-    let issue_kind: String = row.get(2)?;
-    let issue_severity: String = row.get(3)?;
-    Ok(AnalyticsStoredIssueAlert {
-        signature_key: row.get(0)?,
-        user_key_hash: row.get(1)?,
-        issue_kind: parse_analytics_issue_kind(&issue_kind)?,
-        issue_severity: parse_analytics_issue_severity(&issue_severity)?,
-        summary: row.get(4)?,
-        first_seen_at_epoch_seconds: row.get(5)?,
-        last_seen_at_epoch_seconds: row.get(6)?,
-        first_alerted_at_epoch_seconds: row.get(7)?,
-        last_alerted_at_epoch_seconds: row.get(8)?,
-        alert_count: row.get(9)?,
     })
 }
 

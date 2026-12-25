@@ -114,13 +114,11 @@ nonisolated struct AgenTTYHostRuntimeArtifactManifestTarget: Decodable, Sendable
 nonisolated struct AgenTTYHostRuntimeArtifactManifest: Decodable, Sendable {
     let schemaVersion: Int
     let runtimeVersion: String
-    let generatedAt: String
     let targets: [AgenTTYRemoteHostPlatform: AgenTTYHostRuntimeArtifactManifestTarget]
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
         case runtimeVersion = "runtime_version"
-        case generatedAt = "generated_at"
         case targets
     }
 
@@ -128,7 +126,6 @@ nonisolated struct AgenTTYHostRuntimeArtifactManifest: Decodable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
         runtimeVersion = try container.decode(String.self, forKey: .runtimeVersion)
-        generatedAt = try container.decode(String.self, forKey: .generatedAt)
 
         let decodedTargets = try container.decode(
             [String: AgenTTYHostRuntimeArtifactManifestTarget].self,

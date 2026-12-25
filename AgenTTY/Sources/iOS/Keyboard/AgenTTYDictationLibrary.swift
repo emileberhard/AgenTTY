@@ -407,13 +407,6 @@ extension AgenTTYDictation.Backend {
         }
     }
 
-    nonisolated var libraryDisplayName: String {
-        switch self {
-        case .relayMAITranscribe2: "MAI-Transcribe-2"
-        case .direct(let model): model.displayName
-        }
-    }
-
     nonisolated func resolvingLibraryModel(_ identifier: String) throws -> Self {
         switch self {
         case .relayMAITranscribe2: return .relayMAITranscribe2

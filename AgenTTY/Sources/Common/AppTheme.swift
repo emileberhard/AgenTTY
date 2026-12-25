@@ -34,7 +34,6 @@ enum AppTheme {
         let keyboardGradientTop: UIColor
         let keyboardGradientBottom: UIColor
         let accent: UIColor
-        let accentPressed: UIColor
         let actionKey: UIColor
         let actionKeyPressed: UIColor
         let destructiveKey: UIColor
@@ -56,11 +55,8 @@ enum AppTheme {
         let keyStroke: UIColor
         let primaryText: UIColor
         let secondaryText: UIColor
-        let dimText: UIColor
         let keyShadow: UIColor
-        let dpadBackground: UIColor
         let dpadIdleBackground: UIColor
-        let dpadRingStroke: UIColor
         let dpadActiveArrow: UIColor
         let dpadActiveGlow: UIColor
         let dpadInactiveArrow: UIColor
@@ -84,7 +80,6 @@ enum AppTheme {
                 keyboardGradientTop: keyboardBackground,
                 keyboardGradientBottom: keyboardBackground,
                 accent: accent,
-                accentPressed: UIColor(red: 0.25, green: 0.45, blue: 0.75, alpha: 1),
                 actionKey: modFill,
                 actionKeyPressed: modFillPressed,
                 destructiveKey: destructive,
@@ -106,11 +101,8 @@ enum AppTheme {
                 keyStroke: terminalForeground.withAlphaComponent(0.20),
                 primaryText: terminalForeground,
                 secondaryText: terminalForeground.withAlphaComponent(0.65),
-                dimText: terminalForeground.withAlphaComponent(0.3),
                 keyShadow: UIColor.black.withAlphaComponent(0.4),
-                dpadBackground: modFill,
                 dpadIdleBackground: modFill,
-                dpadRingStroke: terminalForeground.withAlphaComponent(0.7),
                 dpadActiveArrow: terminalForeground,
                 dpadActiveGlow: terminalForeground.withAlphaComponent(0.5),
                 dpadInactiveArrow: terminalForeground.withAlphaComponent(0.3),
@@ -125,7 +117,6 @@ enum AppTheme {
     // MARK: - Terminal
 
     static var terminalBackground: Color { Color(uiColor: palette.terminalBackground) }
-    static var terminalBackgroundUIColor: UIColor { palette.terminalBackground }
     static var terminalBackgroundBright: Color { Color(uiColor: palette.terminalBackgroundBright) }
     static var preferredColorScheme: ColorScheme {
         ghosttyResolvedTheme.background.relativeLuminance >= 0.5 ? .light : .dark
@@ -174,7 +165,6 @@ enum AppTheme {
     // MARK: - Accent
 
     static var accent: Color { Color(uiColor: palette.accent) }
-    static var accentPressed: Color { Color(uiColor: palette.accentPressed) }
     static var actionKey: Color { Color(uiColor: palette.actionKey) }
     static var actionKeyPressed: Color { Color(uiColor: palette.actionKeyPressed) }
     static var destructiveKey: Color { Color(uiColor: palette.destructiveKey) }
@@ -202,7 +192,6 @@ enum AppTheme {
 
     static var primaryText: Color { Color(uiColor: palette.primaryText) }
     static var secondaryText: Color { Color(uiColor: palette.secondaryText) }
-    static var dimText: Color { Color(uiColor: palette.dimText) }
 
     // MARK: - Shadows
 
@@ -210,9 +199,7 @@ enum AppTheme {
 
     // MARK: - D-pad
 
-    static var dpadBackground: Color { Color(uiColor: palette.dpadBackground) }
     static var dpadIdleBackground: Color { Color(uiColor: palette.dpadIdleBackground) }
-    static var dpadRingStroke: Color { Color(uiColor: palette.dpadRingStroke) }
     static var dpadActiveArrow: Color { Color(uiColor: palette.dpadActiveArrow) }
     static var dpadActiveGlow: Color { Color(uiColor: palette.dpadActiveGlow) }
     static var dpadInactiveArrow: Color { Color(uiColor: palette.dpadInactiveArrow) }
@@ -239,7 +226,6 @@ enum AppTheme {
         let keyBaseBackground = terminalBackground.mixed(with: terminalForeground, amount: 0.08)
 
         let accent = accentSeed.mixed(with: terminalBackground, amount: 0.20)
-        let accentPressed = accent.mixed(with: terminalForeground, amount: 0.18)
 
         // Characters: neutral. Modifiers: tinted with theme yellow.
         let keyIdle = keyBaseBackground.mixed(with: ansiBrightBlack, amount: 0.18)
@@ -282,7 +268,6 @@ enum AppTheme {
             keyboardGradientTop: keyboardBackground,
             keyboardGradientBottom: keyboardBackground,
             accent: accent,
-            accentPressed: accentPressed,
             actionKey: keyModifierIdle,
             actionKeyPressed: keyModifierPressed,
             destructiveKey: destructiveKey,
@@ -304,55 +289,13 @@ enum AppTheme {
             keyStroke: keyStroke,
             primaryText: terminalForeground,
             secondaryText: terminalForeground.withAlphaComponent(0.65),
-            dimText: terminalForeground.withAlphaComponent(0.3),
             keyShadow: keyShadow,
-            dpadBackground: keyModifierIdle.withAlphaComponent(0.50),
             dpadIdleBackground: keyModifierIdle,
-            dpadRingStroke: terminalForeground.withAlphaComponent(0.72),
             dpadActiveArrow: terminalForeground,
             dpadActiveGlow: terminalForeground.withAlphaComponent(0.5),
             dpadInactiveArrow: terminalForeground.withAlphaComponent(0.3),
             terminalBackgroundBright: terminalBackground.mixed(with: terminalForeground, amount: 0.18)
         )
-    }
-
-    static func ghosttyUIColor(for key: String) -> UIColor? {
-        if let typedKey = GhosttyNamedColorKey(rawValue: key) {
-            return ghosttyResolvedTheme.namedColors[typedKey]
-        }
-        return ghosttyResolvedTheme.extraNamedColors[key]
-    }
-
-    static func ghosttyUIColor(for key: GhosttyNamedColorKey) -> UIColor? {
-        ghosttyResolvedTheme.namedColors[key]
-    }
-
-    static func ghosttyColor(for key: String) -> Color? {
-        guard let uiColor = ghosttyUIColor(for: key) else {
-            return nil
-        }
-        return Color(uiColor: uiColor)
-    }
-
-    static func ghosttyColor(for key: GhosttyNamedColorKey) -> Color? {
-        guard let uiColor = ghosttyUIColor(for: key) else {
-            return nil
-        }
-        return Color(uiColor: uiColor)
-    }
-
-    static func ghosttyPaletteUIColor(at index: Int) -> UIColor? {
-        guard ghosttyResolvedTheme.palette.indices.contains(index) else {
-            return nil
-        }
-        return ghosttyResolvedTheme.palette[index]
-    }
-
-    static func ghosttyPaletteColor(at index: Int) -> Color? {
-        guard let uiColor = ghosttyPaletteUIColor(at: index) else {
-            return nil
-        }
-        return Color(uiColor: uiColor)
     }
 
     private static func paletteColor(at index: Int, from palette: [UIColor], fallback: UIColor) -> UIColor {

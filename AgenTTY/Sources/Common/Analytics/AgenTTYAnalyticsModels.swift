@@ -222,12 +222,6 @@ nonisolated enum AgenTTYAnalyticsCodec {
         encoder.keyEncodingStrategy = .convertToSnakeCase
         return encoder
     }
-
-    static func makeDecoder() -> JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return decoder
-    }
 }
 
 nonisolated struct AgenTTYAnalyticsAccessState: Codable, Equatable, Sendable {

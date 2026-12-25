@@ -89,7 +89,6 @@ export async function provisionRelayConnector(
     metadata: request.metadata,
   });
   const connectorBinary = await downloadConnectorBinary({
-    homeDirectory,
     metadata: request.metadata,
     platform: request.platform ?? process.platform,
   });
@@ -221,11 +220,9 @@ export async function registerConnector(
 }
 
 async function downloadConnectorBinary({
-  homeDirectory,
   metadata,
   platform,
 }: {
-  readonly homeDirectory: string;
   readonly metadata: PairingMetadata;
   readonly platform: NodeJS.Platform;
 }): Promise<Buffer> {
@@ -260,16 +257,6 @@ async function downloadConnectorBinary({
   if (actualSHA256 !== descriptor.sha256) {
     throw new Error("Relay connector checksum mismatch.");
   }
-
-  const cachePath = path.join(
-    homeDirectory,
-    ".agentty",
-    "state",
-    `relay-connector-${manifest.runtime_version}-${targetKey}`
-  );
-  await fs.mkdir(path.dirname(cachePath), { recursive: true });
-  await fs.writeFile(cachePath, binaryData);
-  await fs.chmod(cachePath, 0o700);
 
   return binaryData;
 }

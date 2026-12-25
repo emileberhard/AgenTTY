@@ -29,7 +29,6 @@ private struct AgenTTYUsageTrialSessionStart {
 
 nonisolated enum AgenTTYLifetimeAccessProduct {
     static let productID = AgenTTYBuildConfiguration.unlockProductID
-    static let fallbackDisplayName = "Lifetime Access"
 }
 
 nonisolated enum AgenTTYLocalMainInstallUnlockPolicy {
@@ -836,14 +835,6 @@ extension AgenTTYLifetimeAccessController {
                 usageLimit: AgenTTYTrialPolicy.usageLimit,
                 consumedUsage: AgenTTYTrialPolicy.usageLimit
             )
-        )
-    }
-
-    static func previewUnlocked() -> AgenTTYLifetimeAccessController {
-        AgenTTYLifetimeAccessController(
-            previewDisplayPrice: nil,
-            previewHasLifetimeAccess: true,
-            previewTrialStatus: nil
         )
     }
 }

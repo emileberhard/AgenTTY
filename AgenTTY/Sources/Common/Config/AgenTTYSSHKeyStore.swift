@@ -197,14 +197,6 @@ final class AgenTTYSSHKeyStore {
         return .success(())
     }
 
-    func contains(id: UUID) -> Bool {
-        keys.contains(where: { $0.id == id })
-    }
-
-    func hasUsableMaterial(for keyID: UUID) -> Bool {
-        usableKeyIDs.contains(keyID)
-    }
-
     func keyName(for keyID: UUID) -> String? {
         keys.first(where: { $0.id == keyID })?.name
     }

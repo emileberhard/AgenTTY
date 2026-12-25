@@ -2881,13 +2881,6 @@ private func verifyHostConnection(
     )
 }
 
-private extension String {
-    var normalizedHostnameCandidate: String? {
-        let normalized = trimmingCharacters(in: .whitespacesAndNewlines)
-        return normalized.isEmpty ? nil : normalized
-    }
-}
-
 private struct HostSetupAnalyticsMetadata {
     let flowID: String
     let detectedUsername: String?

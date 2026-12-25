@@ -286,10 +286,6 @@ impl AnalyticsEventType {
             Self::KeyMaterialEvent => "key_material_event",
         }
     }
-
-    pub fn carries_access_state(self) -> bool {
-        matches!(self, Self::AppSessionCompleted | Self::AccessStateSnapshot)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2369,12 +2365,6 @@ pub enum PairingDetectedUsernameSource {
     IdCommand,
     EnvUser,
     WhoamiCommand,
-}
-
-impl PairingDetectedUsernameSource {
-    pub fn is_legacy_ios_supported(self) -> bool {
-        matches!(self, Self::IdCommand | Self::EnvUser)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

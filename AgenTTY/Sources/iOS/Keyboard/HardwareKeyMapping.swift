@@ -31,7 +31,7 @@ enum HardwareKeyMapping {
         // Letting it fall through means standard Cmd+W / Cmd+Tab / etc. keep working.
         if key.modifierFlags.contains(.command) { return nil }
 
-        if let action = nonPrintableAction(for: key.keyCode, modifiers: modifiers) {
+        if let action = nonPrintableAction(for: key.keyCode) {
             return Mapped(action: action, modifiers: modifiers)
         }
 
@@ -127,10 +127,7 @@ enum HardwareKeyMapping {
         return result
     }
 
-    private static func nonPrintableAction(
-        for keyCode: UIKeyboardHIDUsage,
-        modifiers _: Set<ModifierKey>
-    ) -> KeyAction? {
+    private static func nonPrintableAction(for keyCode: UIKeyboardHIDUsage) -> KeyAction? {
         switch keyCode {
         case .keyboardReturnOrEnter, .keypadEnter:
             return .enter

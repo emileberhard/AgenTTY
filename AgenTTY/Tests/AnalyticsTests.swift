@@ -183,17 +183,6 @@ struct AnalyticsTests {
         #expect(abs(state.trialConsumedUsageSeconds - AgenTTYTrialPolicy.usageLimit) <= 0.000_000_1)
     }
 
-    @MainActor
-    @Test
-    func unlockedPreviewProducesUnlockedAnalyticsAccessState() {
-        let state = AgenTTYLifetimeAccessController.previewUnlocked().analyticsAccessState
-
-        #expect(state.hasLifetimeAccess)
-        #expect(!state.trialExpired)
-        #expect(abs(state.trialConsumedUsageSeconds - 0) <= 0.000_000_1)
-        #expect(abs(state.trialRemainingUsageSeconds - 0) <= 0.000_000_1)
-    }
-
     @Test
     func analyticsClientFlushEncodesDeviceContextAndRicherEvents() async throws {
         let transport = AnalyticsClientTestTransport()

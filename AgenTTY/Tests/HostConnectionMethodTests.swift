@@ -183,22 +183,4 @@ struct HostConnectionMethodTests {
         #expect(!resolution.isReachable)
         #expect(resolution.failureMessage == "relay offline")
     }
-
-    @MainActor
-    private func makeHost(
-        address: String,
-        usesTailscaleAddress: Bool = false
-    ) -> AgenTTYHost {
-        AgenTTYHost(
-            id: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!,
-            label: "Test Host",
-            address: address,
-            usesTailscaleAddress: usesTailscaleAddress,
-            port: 22,
-            username: "developer",
-            authentication: .key(UUID(uuidString: "11111111-2222-3333-4444-555555555555")!),
-            connectionRoutePolicy: .directThenRelay,
-            relayHostID: "relay-host-1"
-        )
-    }
 }

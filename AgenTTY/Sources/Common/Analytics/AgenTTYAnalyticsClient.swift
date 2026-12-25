@@ -120,7 +120,7 @@ actor AgenTTYAnalyticsClient {
     private let activeFlushInterval: Duration
     private let sleep: Sleep
     private let encoder = AgenTTYAnalyticsCodec.makeEncoder()
-    private let decoder = AgenTTYAnalyticsCodec.makeDecoder()
+    private let decoder = JSONDecoder()
 
     private var didLoadOutbox = false
     private var outbox: [AgenTTYAnalyticsQueuedEvent] = []
@@ -764,13 +764,7 @@ actor AgenTTYAnalyticsClient {
                 return
             }
             let data = try Data(contentsOf: url)
-            do {
-                outbox = try decoder.decode([AgenTTYAnalyticsQueuedEvent].self, from: data)
-            } catch {
-                // Older queued analytics files predate the centralized analytics codec.
-                // Keep a plain decoder fallback so local legacy outbox entries still flush.
-                outbox = try JSONDecoder().decode([AgenTTYAnalyticsQueuedEvent].self, from: data)
-            }
+            outbox = try decoder.decode([AgenTTYAnalyticsQueuedEvent].self, from: data)
         } catch {
             outbox = []
             EsmaLog.app.error(

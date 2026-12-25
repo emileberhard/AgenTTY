@@ -966,7 +966,6 @@ struct KeyButton: View {
             keyWidth: width,
             shellCount: spacebarShellCards.count
         )
-        guard frames.count == spacebarShellCards.count else { return nil }
 
         for (index, frame) in frames.enumerated() where frame.contains(touchLocation) {
             return spacebarShellCards[index].windowID

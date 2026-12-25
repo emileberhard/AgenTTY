@@ -90,12 +90,6 @@ final class AgenTTYHostStore {
         persistActiveHostID()
     }
 
-    func clearActiveHost() {
-        guard activeHostID != nil else { return }
-        activeHostID = nil
-        persistActiveHostID()
-    }
-
     func selectAdjacentHost(direction: AdjacentDirection) {
         guard !hosts.isEmpty else { return }
 
@@ -214,22 +208,6 @@ final class AgenTTYHostStore {
         hosts.remove(at: index)
         if activeHostID == id {
             activeHostID = nil
-        }
-        normalizeStateAfterLoad()
-        persistHosts()
-        persistActiveHostID()
-    }
-
-    func deleteHosts(atOffsets offsets: IndexSet) {
-        guard !offsets.isEmpty else { return }
-        let removedIDs = offsets.compactMap { index in
-            hosts.indices.contains(index) ? hosts[index].id : nil
-        }
-        for index in offsets.sorted(by: >) where hosts.indices.contains(index) {
-            hosts.remove(at: index)
-        }
-        if let activeHostID, removedIDs.contains(activeHostID) {
-            self.activeHostID = nil
         }
         normalizeStateAfterLoad()
         persistHosts()

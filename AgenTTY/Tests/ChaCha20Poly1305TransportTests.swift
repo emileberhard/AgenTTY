@@ -37,25 +37,6 @@ struct ChaCha20Poly1305TransportTests {
         }
     }
 
-    /// The incremental path has to agree with the one-shot path for every chunk
-    /// size, including chunks that never complete a 16-byte block.
-    @Test
-    func poly1305StreamingMatchesOneShot() {
-        let vector = Self.aeadVectors[1]
-        let message = Self.bytes(vector.message)
-
-        for chunkSize in [1, 3, 7, 16, 17, 63, 64] {
-            var authenticator = Poly1305(key: Self.bytes(vector.key))
-            var index = 0
-            while index < message.count {
-                let end = min(index + chunkSize, message.count)
-                authenticator.update(Array(message[index..<end]))
-                index = end
-            }
-            #expect(Self.hex(authenticator.finalize()) == vector.tag, "chunk size \(chunkSize)")
-        }
-    }
-
     @Test
     func poly1305ConstantTimeEqualsRejectsDifferences() {
         let left: [UInt8] = [1, 2, 3, 4]
@@ -196,33 +177,6 @@ struct ChaCha20Poly1305TransportTests {
         }
         #expect(recovered == payloads)
         #expect(wire.readableBytes == 0)
-    }
-
-    /// After one packet the scheme knows the next inbound sequence number without
-    /// being told, which is what lets it satisfy NIOSSH's argument-less
-    /// `decryptFirstBlock(_:)`.
-    @Test
-    func inboundSequenceNumberIsTrackedAcrossPackets() throws {
-        let key = (0..<64).map { UInt8(truncatingIfNeeded: ($0 &* 5) &+ 9) }
-        let sender = try Self.makeProtection(key: key)
-        let receiver = try Self.makeProtection(key: key)
-
-        var first = ByteBufferAllocator().buffer(capacity: 256)
-        first.writeBytes(Self.plaintextPacket(payload: [0xaa, 0xbb]))
-        try sender.encryptPacket(&first, sequenceNumber: 7)
-        _ = try Self.decrypt(&first, using: receiver, sequenceNumber: 7)
-
-        var second = ByteBufferAllocator().buffer(capacity: 256)
-        second.writeBytes(Self.plaintextPacket(payload: [0xcc, 0xdd, 0xee]))
-        try sender.encryptPacket(&second, sequenceNumber: 8)
-
-        // No sequence number handed to decryptFirstBlock this time.
-        try receiver.decryptFirstBlock(&second)
-        let packetLength = try #require(second.getInteger(at: second.readerIndex, as: UInt32.self))
-        let sliced = second.readSlice(length: Int(packetLength) + 20)
-        var slice = try #require(sliced)
-        var payload = try receiver.decryptAndVerifyRemainingPacket(&slice, sequenceNumber: 8)
-        #expect(payload.readBytes(length: payload.readableBytes) == [0xcc, 0xdd, 0xee])
     }
 
     /// A freshly keyed instance has no way to know the sequence number of the

@@ -119,15 +119,6 @@ struct AgenTTYStoredSSHPrivateKey: Sendable {
         return String(openSSHPublicKey: privateKey.publicKey)
     }
 
-    nonisolated func fingerprint() throws -> String {
-        let publicKey = try openSSHPublicKey()
-        do {
-            return try AgenTTYSSHFingerprint.sha256(fromOpenSSHPublicKey: publicKey)
-        } catch {
-            throw AgenTTYSSHKeyMaterialError.keyMaterialCorrupt
-        }
-    }
-
     nonisolated func encodePayload() -> Data {
         var payload = Data([kindTag])
         payload.append(rawRepresentation)
@@ -245,11 +236,6 @@ nonisolated final class AgenTTYSSHKeyMaterialStore: @unchecked Sendable {
             throw AgenTTYSSHKeyMaterialError.keyMaterialCorrupt
         }
         return material
-    }
-
-    func loadPrivateKey(for keyID: UUID) throws -> NIOSSHPrivateKey {
-        let material = try loadMaterial(for: keyID)
-        return try material.makeNIOSSHPrivateKey()
     }
 
     func deleteMaterial(for keyID: UUID) throws {
