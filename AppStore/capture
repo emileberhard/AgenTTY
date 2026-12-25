@@ -17,7 +17,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / ".local" / "simulator-build"
-APP = BUILD / "Build/Products/Debug-iphonesimulator/AgenTTY_iOS.app"
+PRODUCTS = BUILD / "Build/Products"
+APP = PRODUCTS / "Debug-iphonesimulator/AgenTTY_iOS.app"
 PREVIEWS = ROOT / ".local" / "ui-previews"
 APP_STORE_SCREENS = ["terminal", "themes", "hosts", "switch-hosts", "keys"]
 PROJECT = ROOT / "AgenTTY.xcodeproj"
@@ -103,6 +104,9 @@ def build():
         "-disableAutomaticPackageResolution", "-onlyUsePackageVersionsFromResolvedFile", "-skipPackageUpdates", "-skipMacroValidation",
         f"ARCHS={platform.machine()}", "CODE_SIGN_IDENTITY=-", "CODE_SIGN_STYLE=Manual", "DEVELOPMENT_TEAM=",
         "PROVISIONING_PROFILE_SPECIFIER=", "COMPILER_INDEX_STORE_ENABLE=NO", "build")
+
+
+def bundle_identifier():
     return run("plutil", "-extract", "CFBundleIdentifier", "raw", APP / "Info.plist")
 
 
@@ -238,8 +242,9 @@ def warm_simulator(device):
 
 def previews(screens, appearance, device):
     started = time.monotonic()
-    bundle = build()
+    build()
     built = time.monotonic()
+    bundle = bundle_identifier()
     with warm_simulator(PREVIEW_DEVICES[device]) as udid:
         run("xcrun", "simctl", "install", udid, APP)
         with presented(udid, appearance, timeout=90):
@@ -263,32 +268,36 @@ def stop():
     print(json.dumps({"stopped": stopped}))
 
 
-def app_store():
-    runtime = latest_runtime(list(APP_STORE_DISPLAYS.values()))
+def app_store(displays, built_by_run):
+    runtime = latest_runtime([APP_STORE_DISPLAYS[display] for display in displays])
     started = time.monotonic()
 
     def done(phase):
         print(f"{phase} done after {time.monotonic() - started:.0f} s", flush=True)
 
-    bundle = build()
-    done("build")
-    for display, device in APP_STORE_DISPLAYS.items():
-        udid = run("xcrun", "simctl", "create", "AgenTTY Screenshots", device, runtime)
+    if not built_by_run:
+        build()
+        done("build")
+    for display in displays:
+        udid = run("xcrun", "simctl", "create", "AgenTTY Screenshots", APP_STORE_DISPLAYS[display], runtime)
         try:
             run("xcrun", "simctl", "bootstatus", udid, "-b")
             done(f"{display} boot")
+            if built_by_run:
+                run(ROOT / "scripts/await-simulator-build", PRODUCTS)
+                done("build by another job")
             run("xcrun", "simctl", "install", udid, APP)
             done(f"{display} install")
             present(udid, "dark", timeout=300)
             done(f"{display} appearance")
-            capture(udid, bundle, ROOT / ".local/screenshot-captures" / display, APP_STORE_SCREENS, appearance="dark", timeout=300)
+            capture(udid, bundle_identifier(), ROOT / ".local/screenshot-captures" / display, APP_STORE_SCREENS, appearance="dark", timeout=300)
             done(f"{display} capture")
         finally:
             subprocess.run(["xcrun", "simctl", "shutdown", udid], capture_output=True)
             deletion = subprocess.run(["xcrun", "simctl", "delete", udid], capture_output=True)
             if deletion.returncode:
                 raise RuntimeError(f"Could not delete screenshot simulator {udid}: {deletion.stderr.decode()}")
-    for display in APP_STORE_DISPLAYS:
+    for display in displays:
         slides = ROOT / ".local/screenshots" / display
         shutil.rmtree(slides, ignore_errors=True)
         slides.mkdir(parents=True)
@@ -301,7 +310,10 @@ def app_store():
 def main():
     parser = argparse.ArgumentParser(description="Capture the app's screens from the app itself in the iOS Simulator.")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("app-store", help="capture the App Store slides into .local/screenshots on fresh simulators")
+    app_store_parser = commands.add_parser("app-store", help="capture the App Store slides into .local/screenshots on fresh simulators")
+    app_store_parser.add_argument("--display", choices=tuple(APP_STORE_DISPLAYS), help="the only display to capture; all when omitted")
+    app_store_parser.add_argument("--built-by-run", action="store_true", help="boot first and take the app from this workflow run's simulator-build artifact")
+    commands.add_parser("build", help="build the app that app-store captures")
     previews_parser = commands.add_parser(
         "previews", help="capture screens into .local/ui-previews in the warm simulator this Mac's apps share")
     previews_parser.add_argument("--appearance", choices=("light", "dark"), default="dark")
@@ -310,7 +322,9 @@ def main():
     commands.add_parser("stop", help="shut down the shared warm simulators")
     args = parser.parse_args()
     if args.command == "app-store":
-        app_store()
+        app_store([args.display] if args.display else list(APP_STORE_DISPLAYS), args.built_by_run)
+    elif args.command == "build":
+        build()
     elif args.command == "previews":
         previews(args.screens, args.appearance, args.device)
     else:

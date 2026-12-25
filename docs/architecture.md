@@ -110,9 +110,16 @@ does not release an original recording. The app bounds its producer spool.
   tests are identical to `emileberhard/app-template`'s; AgenTTY's metadata,
   version check and What-to-Test-only TestFlight moved into the template rather
   than living in a fork that drifts.
-- **Backend before clients.** `testflight`, `github-release` and `npm` need the
-  `backend` deploy, and TestFlight waits until the public `/healthz` reports
-  this version or newer, so no client ships before its server. The backend keeps
+- **Builds start at the tag, effects wait for CI.** The archive, runtime, npm
+  candidate and slides depend only on the tag check, because they change nothing
+  outside their run. `ci` waits for `main`'s green run on the commit, and
+  `backend` and `testflight` need it. Waiting with everything cost the length of
+  CI on each release. Releases restore no compiler or package cache, so nothing
+  another run wrote can reach a shipped binary.
+- **Backend before clients.** `github-release` and `npm` need the `backend`
+  deploy. `testflight` exports beside it and, before the upload, waits until
+  the public `/healthz` reports this version or newer, so no client ships
+  before its server. The backend keeps
   compatibility lanes, so installed older apps keep working against it.
 - **Release runtimes on GitHub, the latest channel on R2.** A main-flavor app
   reads the host runtime attached to its own tag's GitHub release. Dev, Exp and

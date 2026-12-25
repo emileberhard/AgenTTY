@@ -121,33 +121,13 @@ test-host-shell:
 
 # Rebuild the notification helper for every host target into .local/host-runtime
 [group('host tools')]
-build-notify-helper: (_build-host-helper "agentty-notify" "notify-helper-build-config.sh" "NOTIFY_HELPER_TARGET_MATRIX" "agentty-notify-source-hash")
+build-notify-helper:
+    scripts/build-host-helper agentty-notify
 
 # Rebuild the relay connector for every host target into .local/host-runtime
 [group('host tools')]
-build-host-connector: (_build-host-helper "agentty-host-connector" "host-connector-build-config.sh" "HOST_CONNECTOR_TARGET_MATRIX" "agentty-host-connector-source-hash")
-
-[private]
-_build-host-helper $crate $config $matrix $hash_script:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    export PATH="$HOME/.cargo/bin:$PATH"
-    scripts/ensure-notify-helper-toolchain
-    source "scripts/$config"
-    entries="$matrix[@]"
-    entries=("${!entries}")
-    rust_targets=()
-    for entry in "${entries[@]}"; do rust_targets+=("${entry%%|*}"); done
-    rustup target add "${rust_targets[@]}"
-    for entry in "${entries[@]}"; do
-        IFS='|' read -r rust_target bundle_dir builder <<< "$entry"
-        cargo "$([[ $builder == zigbuild ]] && echo zigbuild || echo build)" --locked --release \
-            --manifest-path "tools/$crate/Cargo.toml" --target "$rust_target"
-        install -d ".local/host-runtime/$bundle_dir"
-        install -m 755 "tools/$crate/target/$rust_target/release/$crate" ".local/host-runtime/$bundle_dir/$crate"
-    done
-    "scripts/$hash_script" > ".local/host-runtime/.$crate-source.sha256"
-    chmod 644 ".local/host-runtime/.$crate-source.sha256"
+build-host-connector:
+    scripts/build-host-helper agentty-host-connector
 
 # Build the tmux runtime for this host, best effort
 [group('host tools')]

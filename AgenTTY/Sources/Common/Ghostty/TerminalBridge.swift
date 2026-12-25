@@ -270,7 +270,6 @@ final class TerminalBridge {
     private let minimumShellTitleCharacterLimit = 12
     private let maximumShellTitleCharacterLimit = 120
     private var shellTitleCharacterLimit = 40
-    private let shellTitleGenerationProvider: AgenTTYLLMClient.Provider = .gemini
     private let shellTitleGenerationModel = "gemini-3.1-flash-lite"
     private let shellTitleAIEnabled = AgenTTYFeatureFlags.shellTitleAIEnabled
     private let shellTitlePersistenceDebounce: TimeInterval = 0.75
@@ -2716,7 +2715,6 @@ final class TerminalBridge {
         do {
             let generated = try await AgenTTYLLMClient.generateShellTitle(
                 from: trimmedShellText,
-                provider: shellTitleGenerationProvider,
                 model: shellTitleGenerationModel,
                 maxCharacters: characterLimit,
                 currentTitle: currentTitle
@@ -2727,17 +2725,16 @@ final class TerminalBridge {
             }
             return .success(title)
         } catch {
-            let provider = self.shellTitleGenerationProvider.rawValue
             let model = self.shellTitleGenerationModel
             let errorSummary = Self.logErrorSummary(error)
             EsmaLog.terminal.error(
-                "shell title generation failed provider=\(provider, privacy: .public) model=\(model, privacy: .public) error=\(errorSummary, privacy: .public)"
+                "shell title generation failed provider=gemini model=\(model, privacy: .public) error=\(errorSummary, privacy: .public)"
             )
-            shellTitleGenerationDidFail?("[\(provider)/\(model)] \(errorSummary)")
+            shellTitleGenerationDidFail?("[gemini/\(model)] \(errorSummary)")
             NotificationCenter.default.post(
                 name: .shellTitleGenerationFailed,
                 object: nil,
-                userInfo: ["error": "[\(provider)/\(model)] \(errorSummary)"]
+                userInfo: ["error": "[gemini/\(model)] \(errorSummary)"]
             )
             return .failure
         }
