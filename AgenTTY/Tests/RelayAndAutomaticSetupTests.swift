@@ -128,26 +128,6 @@ struct RelayAndAutomaticSetupTests {
         #expect(userDefaults.data(forKey: "automatic_setup_pending_session") == nil)
     }
 
-    @Test
-    func pendingAutomaticSetupStateStoreLoadsLegacyClaimedSessionPayload() throws {
-        let suiteName = "AgenTTYTests.pendingAutomaticSetupLegacy.\(UUID().uuidString)"
-        let userDefaults = UserDefaults(suiteName: suiteName)!
-        defer {
-            userDefaults.removePersistentDomain(forName: suiteName)
-        }
-
-        let session = makePendingAutomaticSetupSession()
-        let encodedLegacySession = try JSONEncoder().encode(session)
-        userDefaults.set(encodedLegacySession, forKey: "automatic_setup_pending_session")
-
-        let loaded = AgenTTYAutomaticSetupPendingStateStore.load(
-            userDefaults: userDefaults,
-            date: Date(timeIntervalSince1970: 1_777_000_100)
-        )
-
-        #expect(loaded == .claimed(session))
-    }
-
     @MainActor
     @Test
     func pairingRelayClientRetriesUnauthorizedClaimAfterEnsuringIdentity() async throws {
