@@ -184,7 +184,6 @@ nonisolated enum AgenTTYHostReachabilityProbe {
 
 nonisolated private final class ReachabilityResolution: @unchecked Sendable {
     private let lock = NSLock()
-    private var hasResolved = false
     private var continuation: CheckedContinuation<Void, Error>?
     private var timeoutWorkItem: DispatchWorkItem?
 
@@ -203,12 +202,10 @@ nonisolated private final class ReachabilityResolution: @unchecked Sendable {
         result: Result<Void, Error>
     ) {
         lock.lock()
-        guard !hasResolved else {
+        guard let continuation else {
             lock.unlock()
             return
         }
-        hasResolved = true
-        let continuation = self.continuation
         let timeoutWorkItem = self.timeoutWorkItem
         self.continuation = nil
         self.timeoutWorkItem = nil
@@ -218,13 +215,7 @@ nonisolated private final class ReachabilityResolution: @unchecked Sendable {
         connection.stateUpdateHandler = nil
         connection.cancel()
 
-        guard let continuation else { return }
-        switch result {
-        case .success:
-            continuation.resume(returning: ())
-        case .failure(let error):
-            continuation.resume(throwing: error)
-        }
+        continuation.resume(with: result)
     }
 
     func cancel(connection: NWConnection) {
