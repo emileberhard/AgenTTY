@@ -240,7 +240,7 @@ struct DirectionalPadKeyButton: View {
         activeDirection = nil
         activeSpeedTier = nil
         inputRouter.setDirectionalPadInteractionActive(true)
-        KeyboardHaptics.keyTap(style: definition.style)
+        AppHaptics.shared.playKeyTap(style: definition.style)
     }
 
     private func updateActiveDirection(for location: CGPoint) {
@@ -269,7 +269,7 @@ struct DirectionalPadKeyButton: View {
     }
 
     private func emitDirectionPress(_ direction: DirectionPadDirection) {
-        KeyboardHaptics.directionStepTick()
+        AppHaptics.shared.play(.directionStepTick)
         inputRouter.handleKeyAction(direction.action, keyboardState: keyboardState)
     }
 
@@ -291,11 +291,11 @@ struct DirectionalPadKeyButton: View {
     private func emitSpeedTierHaptic(_ speedTier: DirectionPadSpeedTier) {
         switch speedTier {
         case .first:
-            KeyboardHaptics.directionSpeedLevelOne()
+            AppHaptics.shared.play(.directionSpeedLevelOne)
         case .second:
-            KeyboardHaptics.directionSpeedLevelTwo()
+            AppHaptics.shared.play(.directionSpeedLevelTwo)
         case .third:
-            KeyboardHaptics.directionSpeedLevelThree()
+            AppHaptics.shared.play(.directionSpeedLevelThree)
         }
     }
 

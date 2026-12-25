@@ -99,7 +99,7 @@ struct InAppKeyboardView: View {
                 }
             }
             .onAppear {
-                KeyboardHaptics.beginInteractiveSession()
+                AppHaptics.shared.beginInteractiveSession()
                 syncKeyboardLifecycle(with: scenePhase)
             }
             .onDisappear {
@@ -220,12 +220,12 @@ struct InAppKeyboardView: View {
     }
 
     private func handleAppBecameActive() {
-        KeyboardHaptics.beginInteractiveSession()
+        AppHaptics.shared.beginInteractiveSession()
         keyboardState.handleAppBecameActive()
     }
 
     private func handleAppWillDeactivate() {
-        KeyboardHaptics.endInteractiveSession()
+        AppHaptics.shared.endInteractiveSession()
         let shouldUndoRecentInput = keyboardState.consumeLifecycleUndoCandidate(within: lifecycleUndoWindow)
         keyboardState.handleAppWillDeactivate()
         if shouldUndoRecentInput {
