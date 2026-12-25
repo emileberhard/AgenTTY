@@ -25,8 +25,7 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     private var geometryVerifyResyncGeneration: UInt = 0
     private var lastAppliedSurfaceGeometry: SurfaceGeometry?
     private var lastSyncedTerminalWindowSignature: TerminalWindowSyncSignature?
-    private var appliedTerminalFontSize = TerminalFontSizeSetting.persistedValue()
-    private var hasAppliedTerminalFontSizeAtLeastOnce = false
+    private var appliedTerminalFontSize: Double?
     private var isDirectionalPadCursorStyleActive = false
     private weak var shellState: ShellIndicatorState?
     private weak var hardwareInputRouter: TerminalInputRouter?
@@ -40,8 +39,6 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     /// generic hardware-key path so we can disambiguate tap vs hold.
     private static let capsLockHoldThreshold: TimeInterval = 0.2
     private var capsLockHoldTimer: Timer?
-    private var capsLockIsPressed = false
-    private var capsLockEnteredPushToTalk = false
 
     /// True only while `KeyboardSurfaceMode` is `.systemKeyboard`, i.e. the user
     /// picked the system keyboard *and* nothing else is suppressing it. Drives
@@ -366,13 +363,13 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
         }
     }
 
-    func applyTerminalFontSize(_ fontSize: Double, force: Bool = false) {
+    func applyTerminalFontSize(_ fontSize: Double) {
         guard let surface = unsafe ghosttySurface else { return }
 
         let quantizedFontSize = TerminalFontSizeSetting.quantized(fontSize)
-        let shouldForce = force || !hasAppliedTerminalFontSizeAtLeastOnce
-        if !shouldForce {
-            guard !TerminalFontSizeSetting.approximatelyEqual(quantizedFontSize, appliedTerminalFontSize) else { return }
+        if let appliedTerminalFontSize,
+           TerminalFontSizeSetting.approximatelyEqual(quantizedFontSize, appliedTerminalFontSize) {
+            return
         }
 
         let action = "set_font_size:\(TerminalFontSizeSetting.formattedValue(quantizedFontSize))"
@@ -403,7 +400,6 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
         }
 
         appliedTerminalFontSize = quantizedFontSize
-        hasAppliedTerminalFontSizeAtLeastOnce = true
         EsmaLog.ghostty.info(
             "applied live terminal font size points=\(TerminalFontSizeSetting.formattedValue(quantizedFontSize), privacy: .public)"
         )
@@ -700,14 +696,11 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
 
     private func beginCapsLockDictationGesture() {
         cancelCapsLockHoldTimer()
-        capsLockIsPressed = true
-        capsLockEnteredPushToTalk = false
         let timer = Timer(timeInterval: Self.capsLockHoldThreshold, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self,
-                      self.capsLockIsPressed,
+                      self.capsLockHoldTimer != nil,
                       let router = self.hardwareInputRouter else { return }
-                self.capsLockEnteredPushToTalk = true
                 router.handleHardwareKey(action: .dictation, modifiers: [])
             }
         }
@@ -716,15 +709,11 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     }
 
     private func endCapsLockDictationGesture() {
-        let wasPushToTalk = capsLockEnteredPushToTalk
         cancelCapsLockHoldTimer()
-        capsLockIsPressed = false
-        capsLockEnteredPushToTalk = false
         guard let router = hardwareInputRouter else { return }
         // Tap (timer canceled before fire): single toggle = start (or stop the
         // previous tap-toggled session). Push-to-talk: timer already started
         // dictation on hold; release toggles to stop+transcribe.
-        _ = wasPushToTalk
         router.handleHardwareKey(action: .dictation, modifiers: [])
     }
 
