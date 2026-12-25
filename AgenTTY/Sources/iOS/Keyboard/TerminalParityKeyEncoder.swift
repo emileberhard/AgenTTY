@@ -32,16 +32,17 @@ enum TerminalParityKeyEncoder {
         case .arrowLeft:
             return encodeArrow(finalByte: 0x44, modifiers: modifiers)
         case .tab:
-            return encodeTab(modifiers: modifiers)
+            if modifiers == [.shift] { return [0x1B, 0x5B, 0x5A] }
+            return encodeControlKey(0x09, modifiers: modifiers)
         case .enter:
-            return encodeEnter(modifiers: modifiers)
-        case .backspace:
-            return encodeBackspace(modifiers: modifiers)
+            return encodeControlKey(0x0D, modifiers: modifiers)
         case .escape:
-            return encodeEscape(modifiers: modifiers)
+            return encodeControlKey(0x1B, modifiers: modifiers)
+        case .backspace:
+            return altPrefixed(modifiers.contains(.ctrl) ? 0x08 : 0x7F, modifiers: modifiers)
         case .space:
-            return encodeSpace(modifiers: modifiers)
-        default:
+            return altPrefixed(modifiers.contains(.ctrl) ? 0x00 : 0x20, modifiers: modifiers)
+        case .character, .shift, .ctrl, .alt, .symbolLayer, .dictation, .directionPad:
             return nil
         }
     }
@@ -50,125 +51,27 @@ enum TerminalParityKeyEncoder {
         guard let modifierCode = modifierCode(for: modifiers) else {
             return [0x1B, 0x5B, finalByte]
         }
-        return csi1(modifierCode: modifierCode, finalByte: finalByte)
+        return [0x1B, 0x5B, 0x31, 0x3B, modifierCode + 0x30, finalByte]
     }
 
-    private static func encodeTab(modifiers: Set<ModifierKey>) -> [UInt8] {
-        let hasShift = modifiers.contains(.shift)
-        let hasAlt = modifiers.contains(.alt)
-        let hasCtrl = modifiers.contains(.ctrl)
-
-        if hasShift, !hasAlt, !hasCtrl {
-            return [0x1B, 0x5B, 0x5A]
+    private static func encodeControlKey(_ byte: UInt8, modifiers: Set<ModifierKey>) -> [UInt8] {
+        guard modifiers != [.alt], let code = modifierCode(for: modifiers) else {
+            return altPrefixed(byte, modifiers: modifiers)
         }
-        if hasAlt, !hasShift, !hasCtrl {
-            return [0x1B, 0x09]
-        }
-        if let modifierCode = modifierCode(for: modifiers) {
-            return csi27(modifierCode: modifierCode, keyCode: 9)
-        }
-        return [0x09]
+        return Array("\u{1B}[27;\(code);\(byte)~".utf8)
     }
 
-    private static func encodeEnter(modifiers: Set<ModifierKey>) -> [UInt8] {
-        let hasShift = modifiers.contains(.shift)
-        let hasAlt = modifiers.contains(.alt)
-        let hasCtrl = modifiers.contains(.ctrl)
-
-        if !hasShift, !hasAlt, !hasCtrl {
-            return [0x0D]
-        }
-        if hasAlt, !hasShift, !hasCtrl {
-            return [0x1B, 0x0D]
-        }
-        if let modifierCode = modifierCode(for: modifiers) {
-            return csi27(modifierCode: modifierCode, keyCode: 13)
-        }
-        return [0x0D]
-    }
-
-    private static func encodeBackspace(modifiers: Set<ModifierKey>) -> [UInt8] {
-        let hasShift = modifiers.contains(.shift)
-        let hasAlt = modifiers.contains(.alt)
-        let hasCtrl = modifiers.contains(.ctrl)
-
-        if hasCtrl {
-            if hasAlt {
-                return [0x1B, 0x08]
-            }
-            return [0x08]
-        }
-        if hasAlt {
-            return [0x1B, 0x7F]
-        }
-        if hasShift {
-            return [0x7F]
-        }
-        return [0x7F]
-    }
-
-    private static func encodeEscape(modifiers: Set<ModifierKey>) -> [UInt8] {
-        let hasShift = modifiers.contains(.shift)
-        let hasAlt = modifiers.contains(.alt)
-        let hasCtrl = modifiers.contains(.ctrl)
-
-        if !hasShift, !hasAlt, !hasCtrl {
-            return [0x1B]
-        }
-        if hasAlt, !hasShift, !hasCtrl {
-            return [0x1B, 0x1B]
-        }
-        if let modifierCode = modifierCode(for: modifiers) {
-            return csi27(modifierCode: modifierCode, keyCode: 27)
-        }
-        return [0x1B]
-    }
-
-    private static func encodeSpace(modifiers: Set<ModifierKey>) -> [UInt8] {
-        let hasCtrl = modifiers.contains(.ctrl)
-        let hasAlt = modifiers.contains(.alt)
-        let byte: UInt8 = hasCtrl ? 0x00 : 0x20
-        if hasAlt {
-            return [0x1B, byte]
-        }
-        return [byte]
+    private static func altPrefixed(_ byte: UInt8, modifiers: Set<ModifierKey>) -> [UInt8] {
+        modifiers.contains(.alt) ? [0x1B, byte] : [byte]
     }
 
     private static func modifierCode(for modifiers: Set<ModifierKey>) -> UInt8? {
-        let hasShift = modifiers.contains(.shift)
-        let hasAlt = modifiers.contains(.alt)
-        let hasCtrl = modifiers.contains(.ctrl)
-
-        switch (hasShift, hasAlt, hasCtrl) {
-        case (false, false, false):
-            return nil
-        case (true, false, false):
-            return 2
-        case (false, true, false):
-            return 3
-        case (true, true, false):
-            return 4
-        case (false, false, true):
-            return 5
-        case (true, false, true):
-            return 6
-        case (false, true, true):
-            return 7
-        case (true, true, true):
-            return 8
-        }
-    }
-
-    private static func csi1(modifierCode: UInt8, finalByte: UInt8) -> [UInt8] {
-        [0x1B, 0x5B, 0x31, 0x3B, modifierCode + 0x30, finalByte]
-    }
-
-    private static func csi27(modifierCode: UInt8, keyCode: UInt8) -> [UInt8] {
-        [0x1B, 0x5B, 0x32, 0x37, 0x3B, modifierCode + 0x30, 0x3B] + decimalBytes(keyCode) + [0x7E]
-    }
-
-    private static func decimalBytes(_ value: UInt8) -> [UInt8] {
-        Array(String(value).utf8)
+        guard !modifiers.isEmpty else { return nil }
+        var code: UInt8 = 1
+        if modifiers.contains(.shift) { code += 1 }
+        if modifiers.contains(.alt) { code += 2 }
+        if modifiers.contains(.ctrl) { code += 4 }
+        return code
     }
 
     private static func ctrlComboByte(for char: String) -> UInt8? {

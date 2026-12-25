@@ -599,29 +599,17 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
 
     func insertClipboardText(_ text: String, fallbackBytes: [UInt8]) {
         guard !text.isEmpty else { return }
-        guard let bridge else {
-            sendTerminalBytes(fallbackBytes)
-            return
-        }
-        bridge.insertClipboardText(text, fallbackBytes: fallbackBytes)
+        bridge?.insertClipboardText(text, fallbackBytes: fallbackBytes)
     }
 
     func insertClipboardImages(_ imagePayloads: [TerminalClipboardImagePayload], fallbackBytes: [UInt8]) {
         guard !imagePayloads.isEmpty else { return }
-        guard let bridge else {
-            sendTerminalBytes(fallbackBytes)
-            return
-        }
-        bridge.insertClipboardImages(imagePayloads, fallbackBytes: fallbackBytes)
+        bridge?.insertClipboardImages(imagePayloads, fallbackBytes: fallbackBytes)
     }
 
     func insertClipboardFiles(_ fileProviders: [any TerminalClipboardItemProvider], fallbackBytes: [UInt8]) {
         guard !fileProviders.isEmpty else { return }
-        guard let bridge else {
-            sendTerminalBytes(fallbackBytes)
-            return
-        }
-        bridge.insertClipboardFiles(fileProviders, fallbackBytes: fallbackBytes)
+        bridge?.insertClipboardFiles(fileProviders, fallbackBytes: fallbackBytes)
     }
 
     func setDirectionalPadCursorStyle(active: Bool) {

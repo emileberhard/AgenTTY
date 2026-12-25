@@ -233,12 +233,8 @@ final class TerminalInputRouter {
     }
 
     private func customShortcutBytes(for action: KeyAction, modifiers: Set<ModifierKey>) -> [UInt8]? {
-        let hasShift = modifiers.contains(.shift)
-        let hasAlt = modifiers.contains(.alt)
-        let hasCtrl = modifiers.contains(.ctrl)
-
         // Option+Left/Right mirrors Mac terminal word navigation.
-        if hasAlt, !hasCtrl, !hasShift {
+        if modifiers == [.alt] {
             switch action {
             case .arrowLeft:
                 return [0x1B, 0x62] // ESC b
@@ -250,7 +246,7 @@ final class TerminalInputRouter {
         }
 
         // Ctrl/Command+Left/Right jumps to line start/end in readline-style shells.
-        if hasCtrl, !hasAlt, !hasShift {
+        if modifiers == [.ctrl] {
             switch action {
             case .backspace:
                 return [0x15] // Ctrl+U delete-to-start-of-line
@@ -297,19 +293,8 @@ final class TerminalInputRouter {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let payload = await clipboardPayloadProvider()
-            handleClipboardPastePayload(payload, fallbackBytes: fallbackBytes)
+            sink?.applyClipboardPastePayload(payload, fallbackBytes: fallbackBytes)
         }
-    }
-
-    private func handleClipboardPastePayload(
-        _ payload: TerminalClipboardPastePayload?,
-        fallbackBytes: [UInt8]
-    ) {
-        guard let sink else {
-            sendBytes(fallbackBytes)
-            return
-        }
-        sink.applyClipboardPastePayload(payload, fallbackBytes: fallbackBytes)
     }
 
     private func handleDictationTap() {
