@@ -33,13 +33,12 @@ All keyboard input bypasses Ghostty's keyboard pipeline and goes directly to SSH
 
 ## TerminalInputSink Protocol
 
-Five routes implemented by `TerminalSurfaceViewIOS`:
+Input routes implemented by `TerminalSurfaceViewIOS`:
 - `sendTerminalBytes(_ bytes:)` — direct bytes to SSH
-- `insertDictationText(_ text:, fallbackBytes:)` — tmux-aware text insertion with byte fallback
+- `dictationDestination` — the current connection and active tmux pane for context and insertion
 - `insertClipboardText(_ text:, fallbackBytes:)` — clipboard text paste via tmux
 - `insertClipboardImages(_ imagePayloads:, fallbackBytes:)` — concurrent image uploads via SSH exec + one bracketed-paste event per successful remote path, emitted in clipboard order and paced by 500 ms between multi-image path events
 - `insertClipboardFiles(_ filePayloads:, fallbackBytes:)` — sequential streamed file uploads via SSH exec + one space-separated bracketed paste containing the successful remote paths
-- `captureDictationShellContext(maxLines:) async -> String?` — tmux tail capture for LLM context
 
 ## Key Models (`KeyboardModels.swift`)
 
@@ -250,7 +249,11 @@ Model config is fail-fast: an invalid stored model or a provider without baked k
 
 **Provenance**: `DictationResultVersion` preserves the returned text before host trimming. Requests with terminal instructions are labelled `contextualOutput`, because the existing explicit development override can produce an answer; they are never labelled literal speech. Unconditioned transcription is `providerOutput`. Only context kind/use is recorded, never terminal scrollback. Model identifiers include provider, native model and transport, with explicit verbatim mode where needed. Each result has its own ID under the stable capture ID.
 
-**Insertion**: Tmux-aware path — base64-encode text, one-off SSH exec with `tmux load-buffer` + `tmux paste-buffer -p`, auto-cancel copy-mode. Falls back to raw bytes.
+**Insertion**: Arming captures the bridge, SSH generation and active tmux pane.
+Stop and an interruption that cannot resume both transcribe into that destination.
+Context capture and paste target the pane by ID. The host checks the active pane
+again before pasting from a named buffer. If the destination changed or the paste
+is unconfirmed, the alert offers Copy. Dictation never retries as raw keystrokes.
 
 ## Haptics
 

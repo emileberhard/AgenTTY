@@ -52,6 +52,8 @@ App source paths above are relative to `AgenTTY/Sources`.
   control only for a genuine user decision, such as the sync toggle.
 - The trial counts foreground usage with monotonic time. A verified lifetime
   entitlement cannot be downgraded by an entitlement lookup miss.
+- Bind dictation to the connection and pane at arming. Offer Copy when insertion
+  there is unconfirmed. Never send dictation through the raw keyboard fallback.
 - Dictation library participation follows the Mumla profile's sync setting;
   there is no AgenTTY opt-in. Account changes never adopt another
   account's captures. Keep unpublished originals durable; insertion success

@@ -119,19 +119,25 @@ extension SSHClientSession {
         }
         return text
     }
-    nonisolated static func tmuxDictationInsertCommand(for text: String) -> String {
-        let encodedText = Data(text.utf8).base64EncodedString()
-        let encodedTextLiteral = shellSingleQuoted(encodedText)
-        let target = AgenTTYConnection.tmuxSessionName
+    nonisolated static func tmuxDictationInsertCommand(for text: String, paneID: Int) -> String {
+        let target = "%\(paneID)"
+        return """
+[ "$(\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) display-message -p -t \(AgenTTYConnection.tmuxSessionName): '#{pane_id}')" = "\(target)" ] || exit 1
+\(tmuxPasteCommand(for: text, target: target))
+"""
+    }
+
+    nonisolated static func tmuxPasteCommand(for text: String, target: String) -> String {
+        let encodedText = shellSingleQuoted(Data(text.utf8).base64EncodedString())
         let tmuxCommand = AgenTTYHostRuntime.tmuxWrapperShellLiteral
         return """
 set -e
-\(tmuxCommand) has-session -t \(target)
 \(tmuxCommand) if-shell -F -t \(target) '#{pane_in_mode}' 'send-keys -X -t \(target) cancel' ''
-printf %s \(encodedTextLiteral) | { base64 --decode 2>/dev/null || base64 -d 2>/dev/null || base64 -D; } | \(tmuxCommand) load-buffer -
-\(tmuxCommand) paste-buffer -p -d -t \(target)
+printf %s \(encodedText) | { base64 --decode 2>/dev/null || base64 -d 2>/dev/null || base64 -D; } | \(tmuxCommand) load-buffer -b agentty-$$ -
+\(tmuxCommand) paste-buffer -p -d -b agentty-$$ -t \(target) || { \(tmuxCommand) delete-buffer -b agentty-$$; exit 1; }
 """
     }
+
     nonisolated static func remoteFileWriteCommand(
         for remotePath: String,
         executable: Bool,

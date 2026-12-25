@@ -7,11 +7,12 @@ import Testing
 struct ShellTitleSchedulingTests {
     @Test
     func parsesAgentMetadataWithoutCountingTheVisiblePaneAsHistory() {
-        let output = "@7\t3\t1\t42\t1\t1782935379\tclaude\tsession-1\t5\t9\t/tmp/project"
+        let output = "@7\t3\t%12\t42\t1\t1782935379\tclaude\tsession-1\t5\t9\t/tmp/project"
 
         let window = TerminalBridge.parseTmuxWindowStatesWithLineCounts(from: output).first
 
         #expect(window?.id == 7)
+        #expect(window?.activePaneID == 12)
         #expect(window?.lineCount == 42)
         #expect(window?.alternateScreenActive == true)
         #expect(window?.sessionCreated == 1_782_935_379)

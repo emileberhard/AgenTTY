@@ -151,7 +151,7 @@ Both explicit shell creation and the forward-swipe-at-end auto-create path use t
 
 ## Tmux Polling
 
-`startShellPolling()` runs recursive `DispatchWorkItem` polling at 1.0s cadence while the app is active and 15s while backgrounded (background polls double as keepalive traffic). Each poll runs `tmux list-windows` via one-off exec (5s response timeout) and updates `ShellIndicatorState`. Extended metadata polls run every fourth cycle and include scrollback history, alternate-screen state, tmux `session_created`, and the helper's provider/session/turn/revision user options. A failed or timed-out poll escalates to `verifyTransportLiveness`, which reconnects if the probe also fails.
+`startShellPolling()` runs recursive `DispatchWorkItem` polling at 1.0s cadence while the app is active and 15s while backgrounded (background polls double as keepalive traffic). Each poll reads the active pane ID with `tmux list-windows` via one-off exec (5s response timeout) and updates `ShellIndicatorState`. Extended metadata polls run every fourth cycle and include scrollback history, alternate-screen state, tmux `session_created`, and the helper's provider/session/turn/revision user options. A failed or timed-out poll escalates to `verifyTransportLiveness`, which reconnects if the probe also fails.
 
 Immediate polls trigger after swipe navigation and `Ctrl+D` to reflect window closure quickly. `tmux list-windows` includes `pane_current_path` so per-window working-directory context for quick-switcher fallback labels piggybacks on the same polling flow.
 
