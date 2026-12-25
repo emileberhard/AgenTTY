@@ -164,8 +164,7 @@ async fn ensure_device_identity(
             request.bundle_id.as_str().to_owned(),
             request.push_environment,
         )
-        .await
-        .map_err(ApiError::from)?;
+        .await?;
 
     if !ensured {
         tracing::warn!(
@@ -179,8 +178,7 @@ async fn ensure_device_identity(
         state
             .database
             .admit_verified_device(request.device_id.as_str().to_owned(), identity)
-            .await
-            .map_err(ApiError::from)?;
+            .await?;
     }
     tracing::info!(
         "agentty_backend device_ensure_ready device_id={} bundle_id={} env={}",
@@ -227,8 +225,7 @@ async fn register_device(
             request.bundle_id.as_str().to_owned(),
             request.push_environment,
         )
-        .await
-        .map_err(ApiError::from)?;
+        .await?;
 
     if !registered {
         tracing::warn!(
@@ -242,8 +239,7 @@ async fn register_device(
         state
             .database
             .admit_verified_device(request.device_id.as_str().to_owned(), identity)
-            .await
-            .map_err(ApiError::from)?;
+            .await?;
     }
     tracing::info!(
         "agentty_backend device_register device_id={} bundle_id={} env={} apns_token_tail={}",
@@ -319,8 +315,7 @@ async fn issue_dictation_session(
     state
         .database
         .admit_verified_device(device_id, app.identity)
-        .await
-        .map_err(ApiError::from)?;
+        .await?;
     authorize_device(&state, request.device_id.as_str()).await?;
     let session = state
         .database
@@ -330,8 +325,7 @@ async fn issue_dictation_session(
             "dictation".to_owned(),
             Some(dictation),
         )
-        .await
-        .map_err(ApiError::from)?
+        .await?
         .ok_or_else(|| ApiError::unauthorized("Invalid device credentials."))?;
     Ok(Json(session))
 }
@@ -346,8 +340,7 @@ async fn ingest_analytics_events(
             request.device_id.as_str().to_owned(),
             request.device_secret.as_str().to_owned(),
         )
-        .await
-        .map_err(ApiError::from)?
+        .await?
     else {
         tracing::warn!(
             "agentty_backend analytics_auth_rejected device_id={}",
@@ -490,8 +483,7 @@ async fn ingest_analytics_events(
             request.platform.as_str().to_owned(),
             events,
         )
-        .await
-        .map_err(ApiError::from)?;
+        .await?;
 
     if let Err(error) = process_analytics_alerts(&state, &device.device_id, &user_key_hash).await {
         tracing::error!(
@@ -540,12 +532,10 @@ fn analytics_event_record(
     let saved_host_count = event.parsed_payload.saved_host_count();
     let access_state = event
         .parsed_payload
-        .access_state()
-        .map_err(ApiError::from)?;
+        .access_state()?;
     let stored_payload = event
         .parsed_payload
-        .into_storage_payload()
-        .map_err(ApiError::from)?;
+        .into_storage_payload()?;
     Ok(AnalyticsEventRecord {
         event_id: event.event_id.into_inner(),
         event_type: event.event_type,
@@ -584,8 +574,7 @@ async fn process_analytics_alerts(
     let issues = state
         .database
         .analytics_issue_candidates_for_user(user_key_hash.to_owned())
-        .await
-        .map_err(ApiError::from)?;
+        .await?;
     if issues.is_empty() {
         return Ok(());
     }
@@ -593,8 +582,7 @@ async fn process_analytics_alerts(
     let Some(destination_device) = state
         .database
         .device_by_id(destination_device_id.to_owned())
-        .await
-        .map_err(ApiError::from)?
+        .await?
     else {
         return Ok(());
     };
@@ -620,13 +608,11 @@ async fn process_analytics_alerts(
         state
             .push_sender
             .send(request)
-            .await
-            .map_err(ApiError::from)?;
+            .await?;
         state
             .database
             .mark_analytics_issue_alert_sent(issue.signature_key.clone(), now)
-            .await
-            .map_err(ApiError::from)?;
+            .await?;
 
         tracing::info!(
             "agentty_backend analytics_alert_sent user_key_hash_tail={} issue_kind={} signature_key_tail={}",
@@ -683,8 +669,7 @@ async fn create_pairing_session(
     let pairing_session = state
         .database
         .create_pairing_session()
-        .await
-        .map_err(ApiError::from)?;
+        .await?;
 
     tracing::info!(
         "agentty_backend pairing_session_created session_id={} expires_at={} host_token_tail={}",
@@ -711,8 +696,7 @@ async fn pairing_session_status(
     let Some(pairing_session) = state
         .database
         .pairing_session_for_device(session_id.clone(), request.device_id.as_str().to_owned())
-        .await
-        .map_err(ApiError::from)?
+        .await?
     else {
         tracing::warn!(
             "agentty_backend pairing_session_status_missing device_id={} session_id={}",
@@ -760,8 +744,7 @@ async fn claim_pairing_session(
             request.device_id.as_str().to_owned(),
             request.public_key.as_str().to_owned(),
         )
-        .await
-        .map_err(ApiError::from)?
+        .await?
     else {
         tracing::warn!("agentty_backend pairing_session_claim_rejected");
         return Err(ApiError::bad_request(
@@ -788,8 +771,7 @@ async fn host_pairing_session_status(
     match state
         .database
         .pairing_session_for_host(session_id.clone(), host_token.clone())
-        .await
-        .map_err(ApiError::from)?
+        .await?
     {
         HostPairingSessionLookupResult::Found(pairing_session) => {
             tracing::info!(
@@ -805,8 +787,7 @@ async fn host_pairing_session_status(
                 response.connector_bootstrap = state
                     .database
                     .issue_connector_bootstrap_token(session_id, host_token)
-                    .await
-                    .map_err(ApiError::from)?;
+                    .await?;
             }
             Ok(Json(response))
         }
@@ -845,8 +826,7 @@ async fn register_connector(
                 .map(|value| value.into_inner()),
             state.admission.dictation_limits.require_host_adoption_proof,
         )
-        .await
-        .map_err(ApiError::from)?
+        .await?
     else {
         return Err(ApiError::bad_request("Invalid connector bootstrap token."));
     };
@@ -874,16 +854,14 @@ async fn issue_connector_session_token(
             request.connector_id.as_str().to_owned(),
             request.connector_secret.as_str().to_owned(),
         )
-        .await
-        .map_err(ApiError::from)?
+        .await?
     else {
         return Err(ApiError::unauthorized("Invalid connector credentials."));
     };
     state
         .database
         .touch_connector(record.connector_id.clone())
-        .await
-        .map_err(ApiError::from)?;
+        .await?;
     let issue = state.relay_tokens.issue_connector_control();
     state
         .database
@@ -895,8 +873,7 @@ async fn issue_connector_session_token(
             Some(record.connector_id.clone()),
             issue.expires_at_epoch_seconds,
         )
-        .await
-        .map_err(ApiError::from)?;
+        .await?;
 
     tracing::info!(
         "agentty_backend connector_session_token_issued relay_host_id={} connector_id={} expires_at={}",
@@ -947,8 +924,7 @@ async fn create_ssh_relay_session(
             request.device_id.as_str().to_owned(),
             state.admission.dictation_limits.clone(),
         )
-        .await
-        .map_err(ApiError::from)?
+        .await?
     {
         return Err(relay_limit_error(
             &headers,
@@ -963,8 +939,7 @@ async fn create_ssh_relay_session(
             request.device_secret.as_str().to_owned(),
             request.relay_host_id.as_str().to_owned(),
         )
-        .await
-        .map_err(ApiError::from)?
+        .await?
     else {
         return Err(ApiError::CodedForbidden {
             code: "relay_not_allowed",
@@ -988,8 +963,7 @@ async fn create_ssh_relay_session(
                 record.relay_session_id.clone(),
                 "connector_offline".to_owned(),
             )
-            .await
-            .map_err(ApiError::from)?;
+            .await?;
         return Err(ApiError::CodedForbidden {
             code: "relay_connector_offline",
             detail: "Relay connector is offline for that host.",
@@ -1012,8 +986,7 @@ async fn create_ssh_relay_session(
             None,
             app_issue.expires_at_epoch_seconds,
         )
-        .await
-        .map_err(ApiError::from)?;
+        .await?;
     state
         .database
         .store_relay_attach_token(
@@ -1024,8 +997,7 @@ async fn create_ssh_relay_session(
             None,
             connector_issue.expires_at_epoch_seconds,
         )
-        .await
-        .map_err(ApiError::from)?;
+        .await?;
 
     state
         .relay_broker
@@ -1075,8 +1047,7 @@ async fn connector_control_websocket(
     let Some(token) = state
         .database
         .consume_relay_attach_token(bearer_token(&headers)?, RelayTokenKind::ConnectorControl)
-        .await
-        .map_err(ApiError::from)?
+        .await?
     else {
         return Err(ApiError::unauthorized("Invalid relay websocket token."));
     };
@@ -1086,8 +1057,7 @@ async fn connector_control_websocket(
     state
         .database
         .touch_connector(connector_id.clone())
-        .await
-        .map_err(ApiError::from)?;
+        .await?;
     Ok(ws.on_upgrade(move |socket| async move {
         let _permit = permit;
         if is_probe {
@@ -1170,8 +1140,7 @@ async fn complete_pairing_session(
     let result = state
         .database
         .complete_pairing_session(session_id.clone(), host_token, completion)
-        .await
-        .map_err(ApiError::from)?;
+        .await?;
 
     match result {
         CompletePairingSessionResult::Updated(pairing_session) => {
@@ -1230,8 +1199,7 @@ async fn notify(
     state
         .push_sender
         .send(send_request)
-        .await
-        .map_err(ApiError::from)?;
+        .await?;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1245,8 +1213,7 @@ async fn dictation_transcription(
     let (device, dictation) = state
         .database
         .dictation_authorization(relay_token.clone())
-        .await
-        .map_err(ApiError::from)?
+        .await?
         .ok_or_else(|| ApiError::unauthorized("Invalid dictation token."))?;
     if device.bundle_id != MAIN_BUNDLE_ID {
         return Err(ApiError::forbidden(
@@ -1299,8 +1266,7 @@ async fn dictation_transcription(
     let grant = match state
         .database
         .reserve_dictation(subject.clone(), limits.clone(), windows, seconds, seconds)
-        .await
-        .map_err(ApiError::from)?
+        .await?
     {
         Ok(grant) => grant,
         Err(exhausted) if exhausted.operator_limit => {
@@ -1812,8 +1778,7 @@ async fn trusted_dictation_identity(
     let Some((secret_hash, _)) = state
         .database
         .device_admission(device_id.to_owned())
-        .await
-        .map_err(ApiError::from)?
+        .await?
     else {
         return Ok(None);
     };
@@ -1838,7 +1803,7 @@ async fn internal_alert(
     headers: HeaderMap,
     Json(request): Json<InternalAlertRequest>,
 ) -> Result<Json<BrokerSendResponse>, ApiError> {
-    request.validate().map_err(ApiError::from)?;
+    request.validate()?;
     let caller = authenticate_internal_caller(&state, &headers, PushType::Alert)?;
 
     if !caller.caller.allows_topic(request.topic.as_str()) {
@@ -1881,7 +1846,7 @@ async fn internal_live_activity(
     headers: HeaderMap,
     Json(request): Json<InternalLiveActivityRequest>,
 ) -> Result<Json<BrokerSendResponse>, ApiError> {
-    request.validate().map_err(ApiError::from)?;
+    request.validate()?;
     let caller = authenticate_internal_caller(&state, &headers, PushType::LiveActivity)?;
 
     if !caller.caller.allows_topic(request.bundle_id.as_str()) {
@@ -1919,7 +1884,7 @@ async fn internal_location(
     headers: HeaderMap,
     Json(request): Json<InternalLocationRequest>,
 ) -> Result<Json<BrokerSendResponse>, ApiError> {
-    request.validate().map_err(ApiError::from)?;
+    request.validate()?;
     let caller = authenticate_internal_caller(&state, &headers, PushType::Location)?;
 
     if !caller.caller.allows_topic(request.bundle_id.as_str()) {
@@ -1957,7 +1922,7 @@ async fn internal_voip(
     headers: HeaderMap,
     Json(request): Json<InternalVoipRequest>,
 ) -> Result<Json<BrokerSendResponse>, ApiError> {
-    request.validate().map_err(ApiError::from)?;
+    request.validate()?;
     let caller = authenticate_internal_caller(&state, &headers, PushType::Voip)?;
     if !caller.caller.allows_topic(request.bundle_id.as_str()) {
         tracing::warn!(
@@ -1986,7 +1951,7 @@ async fn send_and_wrap_response(
     let push_environment = request.push_environment;
     let push_type = request.push_type;
     let topic = request.topic.clone();
-    let PushSendSuccess { apns_id } = push_sender.send(request).await.map_err(ApiError::from)?;
+    let PushSendSuccess { apns_id } = push_sender.send(request).await?;
 
     Ok(BrokerSendResponse {
         status: "sent",
@@ -2053,8 +2018,7 @@ async fn registration_admission(
     if let Some((stored_hash, _)) = state
         .database
         .device_admission(device_id.to_owned())
-        .await
-        .map_err(ApiError::from)?
+        .await?
     {
         if stored_hash
             .as_bytes()
@@ -2113,8 +2077,7 @@ async fn authorize_device(state: &AppState, device_id: &str) -> Result<(), ApiEr
     let Some((secret_hash, identity)) = state
         .database
         .device_admission(device_id.to_owned())
-        .await
-        .map_err(ApiError::from)?
+        .await?
     else {
         return Err(ApiError::CodedForbidden {
             code: "verification_required",
@@ -2152,8 +2115,7 @@ async fn authenticate_relay_token(
     let Some(device) = state
         .database
         .get_device_for_relay_token(relay_token)
-        .await
-        .map_err(ApiError::from)?
+        .await?
     else {
         tracing::warn!(
             "agentty_backend relay_token_rejected tail={}",
@@ -2183,8 +2145,7 @@ async fn authenticate_device_credentials(
     let authenticated = state
         .database
         .authenticate_device_credentials(device_id.to_owned(), device_secret.to_owned())
-        .await
-        .map_err(ApiError::from)?;
+        .await?;
 
     if authenticated {
         Ok(())
@@ -2219,8 +2180,7 @@ async fn issue_relay_session_for_request(
             .to_owned(),
             None,
         )
-        .await
-        .map_err(ApiError::from)?
+        .await?
     else {
         tracing::warn!(
             "agentty_backend relay_session_rejected device_id={}",

@@ -1235,12 +1235,10 @@ struct HostDetailView: View {
                         port: pendingSave.hostDraft.port
                     )
                     try Task.checkCancellation()
-                    await MainActor.run {
-                        saveTask = nil
-                        connectionReachabilityFailureSubtype = nil
-                        connectionTroubleshootingOutcome = nil
-                        finishSave(with: pendingSave)
-                    }
+                    saveTask = nil
+                    connectionReachabilityFailureSubtype = nil
+                    connectionTroubleshootingOutcome = nil
+                    finishSave(with: pendingSave)
                     return
                 }
 
@@ -1257,9 +1255,7 @@ struct HostDetailView: View {
                     trustedHostKeyStore: trustedHostKeyStore
                 )
                 try Task.checkCancellation()
-                await MainActor.run {
-                    saveTask = nil
-                }
+                saveTask = nil
                 switch verificationResult {
                 case .succeeded:
                     recordHostSetupFlow(
@@ -1267,11 +1263,9 @@ struct HostDetailView: View {
                         hostID: mode.existing?.id ?? verificationHostID,
                         verificationAttemptCount: 1
                     )
-                    await MainActor.run {
-                        connectionReachabilityFailureSubtype = nil
-                        connectionTroubleshootingOutcome = nil
-                        finishSave(with: pendingSave)
-                    }
+                    connectionReachabilityFailureSubtype = nil
+                    connectionTroubleshootingOutcome = nil
+                    finishSave(with: pendingSave)
                 case .failed(let outcome):
                     recordHostSetupFlow(
                         stage: .verificationFailed,
@@ -1281,17 +1275,13 @@ struct HostDetailView: View {
                         verificationAttemptCount: 1,
                         verificationFailureOutcome: outcome
                     )
-                    await MainActor.run {
-                        connectionReachabilityFailureSubtype = nil
-                        self.pendingSave = pendingSave
-                        connectionTroubleshootingOutcome = outcome
-                        connectionValidationWarningMessage = verificationWarningMessage(for: outcome)
-                    }
+                    connectionReachabilityFailureSubtype = nil
+                    self.pendingSave = pendingSave
+                    connectionTroubleshootingOutcome = outcome
+                    connectionValidationWarningMessage = verificationWarningMessage(for: outcome)
                 }
             } catch is CancellationError {
-                await MainActor.run {
-                    saveTask = nil
-                }
+                saveTask = nil
             } catch let reachabilityError as AgenTTYHostReachabilityError {
                 recordHostSetupFlow(
                     stage: .failed,
@@ -1322,13 +1312,11 @@ struct HostDetailView: View {
                     analyticsMetadata: analyticsMetadata,
                     probeAttemptCount: 1
                 )
-                await MainActor.run {
-                    saveTask = nil
-                    self.pendingSave = pendingSave
-                    connectionReachabilityFailureSubtype = reachabilityError.failureSubtype
-                    connectionTroubleshootingOutcome = nil
-                    connectionValidationWarningMessage = reachabilityWarningMessage(for: reachabilityError)
-                }
+                saveTask = nil
+                self.pendingSave = pendingSave
+                connectionReachabilityFailureSubtype = reachabilityError.failureSubtype
+                connectionTroubleshootingOutcome = nil
+                connectionValidationWarningMessage = reachabilityWarningMessage(for: reachabilityError)
             } catch {
                 let outcome = SSHClientSession.preflightFailureOutcome(for: error)
                 recordHostSetupFlow(
@@ -1361,13 +1349,11 @@ struct HostDetailView: View {
                     verificationAttemptCount: 1,
                     verificationFailureOutcome: outcome
                 )
-                await MainActor.run {
-                    saveTask = nil
-                    self.pendingSave = pendingSave
-                    connectionReachabilityFailureSubtype = nil
-                    connectionTroubleshootingOutcome = outcome
-                    connectionValidationWarningMessage = verificationWarningMessage(for: outcome)
-                }
+                saveTask = nil
+                self.pendingSave = pendingSave
+                connectionReachabilityFailureSubtype = nil
+                connectionTroubleshootingOutcome = outcome
+                connectionValidationWarningMessage = verificationWarningMessage(for: outcome)
             }
         }
     }
@@ -1849,11 +1835,7 @@ struct AutomaticHostSetupTroubleshootingView: View {
         errorMessage = nil
         isTesting = true
         Task {
-            defer {
-                Task { @MainActor in
-                    isTesting = false
-                }
-            }
+            defer { isTesting = false }
 
             do {
                 let result = try await verifyHostConnection(
@@ -1863,24 +1845,20 @@ struct AutomaticHostSetupTroubleshootingView: View {
                     trustedHostKeyStore: trustedHostKeyStore,
                     pinnedSSHHostPublicKeys: draft.pinnedSSHHostPublicKeys
                 )
-                await MainActor.run {
-                    switch result {
-                    case .succeeded:
-                        status = .succeeded
-                        draft.automaticVerificationFailureOutcome = nil
-                        errorMessage = nil
-                    case .failed(let outcome):
-                        status = .failed(address: testedAddress, outcome: outcome)
-                        draft.automaticVerificationFailureOutcome = outcome
-                        errorMessage = AgenTTYSSHRecoveryGuidance.guidance(for: outcome).message
-                    }
+                switch result {
+                case .succeeded:
+                    status = .succeeded
+                    draft.automaticVerificationFailureOutcome = nil
+                    errorMessage = nil
+                case .failed(let outcome):
+                    status = .failed(address: testedAddress, outcome: outcome)
+                    draft.automaticVerificationFailureOutcome = outcome
+                    errorMessage = AgenTTYSSHRecoveryGuidance.guidance(for: outcome).message
                 }
             } catch {
-                await MainActor.run {
-                    status = .failed(address: testedAddress, outcome: nil)
-                    draft.automaticVerificationFailureOutcome = nil
-                    errorMessage = error.localizedDescription
-                }
+                status = .failed(address: testedAddress, outcome: nil)
+                draft.automaticVerificationFailureOutcome = nil
+                errorMessage = error.localizedDescription
             }
         }
     }
@@ -1895,8 +1873,7 @@ struct AutomaticHostSetupTroubleshootingView: View {
         draft.setAutomaticConnectionValues(
             address: nextCandidate.value,
             port: draft.parsedPort ?? AgenTTYConnection.defaultPort,
-            username: draft.normalizedUsername,
-            preserveOriginalValues: true
+            username: draft.normalizedUsername
         )
         draft.suggestedTailscaleAddress = nextCandidate.usesTailscale ? nextCandidate.value : nil
         retryCurrentValues()
@@ -2269,25 +2246,20 @@ struct AutomaticHostSetupView: View {
         let taskToken = pairingTaskToken
         pairingTask = Task {
             defer {
-                Task { @MainActor in
-                    guard pairingTaskToken == taskToken else { return }
-                    pairingTask = nil
-                }
+                if pairingTaskToken == taskToken { pairingTask = nil }
             }
 
             do {
                 try await operation()
             } catch {
                 if isNonTerminalPairingInterruption(error) {
-                    await MainActor.run {
-                        switch pendingSetupState {
-                        case .claiming:
-                            statusMessage = "Claiming pairing session..."
-                        case .claimed:
-                            statusMessage = "Waiting for the host to finish setup..."
-                        case nil:
-                            statusMessage = nil
-                        }
+                    switch pendingSetupState {
+                    case .claiming:
+                        statusMessage = "Claiming pairing session..."
+                    case .claimed:
+                        statusMessage = "Waiting for the host to finish setup..."
+                    case nil:
+                        statusMessage = nil
                     }
                     return
                 }
@@ -2305,12 +2277,10 @@ struct AutomaticHostSetupView: View {
                     context: "automatic_host_setup",
                     data: failureContext
                 )
-                await MainActor.run {
-                    clearPendingState()
-                    statusMessage = nil
-                    pairingCodeExpired = (error as? AgenTTYPairingQRCodeSetupError) == .pairingExpired
-                    errorMessage = error.localizedDescription
-                }
+                clearPendingState()
+                statusMessage = nil
+                pairingCodeExpired = (error as? AgenTTYPairingQRCodeSetupError) == .pairingExpired
+                errorMessage = error.localizedDescription
             }
         }
     }
@@ -2385,15 +2355,13 @@ struct AutomaticHostSetupView: View {
             level: "info",
             data: ["session_id": claim.sessionID]
         )
-        await MainActor.run {
-            manualCode = ""
-            persistClaimedSession(
-                sessionID: claim.sessionID,
-                keyID: keyID,
-                expiresAtEpochSeconds: claim.expiresAtEpochSeconds
-            )
-            statusMessage = "Waiting for the host to authorize the AgenTTY key..."
-        }
+        manualCode = ""
+        persistClaimedSession(
+            sessionID: claim.sessionID,
+            keyID: keyID,
+            expiresAtEpochSeconds: claim.expiresAtEpochSeconds
+        )
+        statusMessage = "Waiting for the host to authorize the AgenTTY key..."
         try await waitForCompletion(sessionID: claim.sessionID, keyID: keyID)
     }
 
@@ -2427,18 +2395,14 @@ struct AutomaticHostSetupView: View {
                     ]
                 )
                 do {
-                    await MainActor.run {
-                        statusMessage = "Verifying that this iPhone can open a usable terminal session..."
-                    }
+                    statusMessage = "Verifying that this iPhone can open a usable terminal session..."
                     let nextRoute = try await nextRouteAfterPairingCompletion(
                         from: completion,
                         keyID: keyID
                     )
-                    await MainActor.run {
-                        clearPendingState()
-                        statusMessage = nil
-                        presentNextStep(route: nextRoute)
-                    }
+                    clearPendingState()
+                    statusMessage = nil
+                    presentNextStep(route: nextRoute)
                 } catch {
                     EsmaLog.notifications.error(
                         "event=pairing_review_prep_failure session_id=\(sessionID, privacy: .public) error=\(String(describing: error), privacy: .public)"

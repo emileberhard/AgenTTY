@@ -177,70 +177,21 @@ async function detectUsername({
       .filter((value): value is string => Boolean(value))
       .map((value) => value.toLowerCase())
   );
-  let chosenUser: DetectedUsername | null = null;
+  const idConfirmed =
+    idUser.value === whoamiUser.value || idUser.value === envUser.value;
+  const whoamiConfirmed = whoamiUser.value === envUser.value;
+  const { accountLookup, envUser: environment, idCommand, whoamiCommand } =
+    DETECTED_USERNAME_SOURCES;
+  const chosenUser = [
+    { value: authoritativeUser, source: accountLookup, suspicious: false },
+    { value: idConfirmed ? idUser.value : null, source: idCommand, suspicious: false },
+    { value: whoamiConfirmed ? whoamiUser.value : null, source: whoamiCommand, suspicious: false },
+    { value: idUser.value, source: idCommand, suspicious: true },
+    { value: whoamiUser.value, source: whoamiCommand, suspicious: true },
+    { value: envUser.value, source: environment, suspicious: true },
+  ].find((candidate): candidate is DetectedUsername => Boolean(candidate.value));
 
-  if (authoritativeUser) {
-    chosenUser = {
-      value: authoritativeUser,
-      source: DETECTED_USERNAME_SOURCES.accountLookup,
-      suspicious: false,
-    };
-  }
-
-  if (chosenUser == null && idUser.value && whoamiUser.value && idUser.value === whoamiUser.value) {
-    chosenUser = {
-      value: idUser.value,
-      source: DETECTED_USERNAME_SOURCES.idCommand,
-      suspicious: false,
-    };
-  }
-
-  if (chosenUser == null && idUser.value && envUser.value && idUser.value === envUser.value) {
-    chosenUser = {
-      value: idUser.value,
-      source: DETECTED_USERNAME_SOURCES.idCommand,
-      suspicious: false,
-    };
-  }
-
-  if (
-    chosenUser == null &&
-    whoamiUser.value &&
-    envUser.value &&
-    whoamiUser.value === envUser.value
-  ) {
-    chosenUser = {
-      value: whoamiUser.value,
-      source: DETECTED_USERNAME_SOURCES.whoamiCommand,
-      suspicious: false,
-    };
-  }
-
-  if (chosenUser == null && idUser.value) {
-    chosenUser = {
-      value: idUser.value,
-      source: DETECTED_USERNAME_SOURCES.idCommand,
-      suspicious: true,
-    };
-  }
-
-  if (chosenUser == null && whoamiUser.value) {
-    chosenUser = {
-      value: whoamiUser.value,
-      source: DETECTED_USERNAME_SOURCES.whoamiCommand,
-      suspicious: true,
-    };
-  }
-
-  if (chosenUser == null && envUser.value) {
-    chosenUser = {
-      value: envUser.value,
-      source: DETECTED_USERNAME_SOURCES.envUser,
-      suspicious: true,
-    };
-  }
-
-  if (chosenUser == null) {
+  if (!chosenUser) {
     throw new Error("Failed to detect the current username.");
   }
 

@@ -34,13 +34,7 @@ nonisolated enum AgenTTYConnectionLifecyclePolicy {
         }
 
         switch event {
-        case .willResignActive:
-            if state.hasLiveTransport || state.hasPendingConnectionWork {
-                return .beginBackgroundWarmHold
-            }
-            return .none
-
-        case .didEnterBackground:
+        case .willResignActive, .didEnterBackground:
             if state.hasLiveTransport || state.hasPendingConnectionWork {
                 return .beginBackgroundWarmHold
             }

@@ -160,21 +160,10 @@ final class AgenTTYHostStore {
         guard let index = hosts.firstIndex(where: { $0.id == id }) else {
             return false
         }
-        let existing = hosts[index]
-        guard existing.authentication != authentication else {
+        guard hosts[index].authentication != authentication else {
             return false
         }
-        hosts[index] = AgenTTYHost(
-            id: existing.id,
-            label: existing.label,
-            address: existing.address,
-            usesTailscaleAddress: existing.usesTailscaleAddress,
-            port: existing.port,
-            username: existing.username,
-            authentication: authentication,
-            connectionRoutePolicy: existing.connectionRoutePolicy,
-            relayHostID: existing.relayHostID
-        )
+        hosts[index].authentication = authentication
         persistHosts()
         return true
     }

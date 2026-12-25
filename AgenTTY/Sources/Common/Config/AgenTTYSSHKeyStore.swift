@@ -164,16 +164,7 @@ final class AgenTTYSSHKeyStore {
         guard !normalizedName.isEmpty else { return false }
         guard let index = keys.firstIndex(where: { $0.id == id }) else { return false }
 
-        let existing = keys[index]
-        keys[index] = AgenTTYSSHKey(
-            id: existing.id,
-            name: normalizedName,
-            keyType: existing.keyType,
-            publicKey: existing.publicKey,
-            publicKeyFingerprint: existing.publicKeyFingerprint,
-            source: existing.source,
-            createdAt: existing.createdAt
-        )
+        keys[index].name = normalizedName
         persist()
         return true
     }

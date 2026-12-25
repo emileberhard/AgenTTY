@@ -83,29 +83,29 @@ enum HostKeyPickerSelection: Hashable {
 }
 
 struct HostFormDraft: Hashable {
-    var label: String
-    var address: String
-    var portText: String
-    var username: String
+    var label = ""
+    var address = ""
+    var portText = String(AgenTTYConnection.defaultPort)
+    var username = ""
     var suggestedTailscaleAddress: String?
     var setupMethod: HostDetailSetupMethod
     var selectedKeyID: UUID?
-    var password: String
+    var password = ""
     var passwordCredentialID: UUID?
-    var pairingHostCandidates: [AgenTTYResolvedPairingHostCandidate]
+    var pairingHostCandidates: [AgenTTYResolvedPairingHostCandidate] = []
     var automaticFlowID: String?
     var detectedUsernameSource: AgenTTYPairingDetectedUsernameSource?
     var detectedUsernameSuspicious: Bool?
     var automaticHostPlatform: AgenTTYAnalyticsHostPlatform?
-    var automaticHostEnvironmentFlags: [AgenTTYAnalyticsHostEnvironmentFlag]
+    var automaticHostEnvironmentFlags: [AgenTTYAnalyticsHostEnvironmentFlag] = []
     var automaticOriginalAddress: String?
     var automaticOriginalPort: Int?
     var automaticOriginalUsername: String?
-    var pinnedSSHHostPublicKeys: [String]
-    var connectionRoutePolicy: AgenTTYHostConnectionRoutePolicy
+    var pinnedSSHHostPublicKeys: [String] = []
+    var connectionRoutePolicy: AgenTTYHostConnectionRoutePolicy = .directOnly
     var relayHostID: String?
     var automaticVerificationFailureOutcome: AgenTTYSSHTerminationOutcome?
-    var continuedWithoutVerifiedConnection: Bool
+    var continuedWithoutVerifiedConnection = false
 
     var normalizedLabel: String {
         label.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -186,29 +186,9 @@ struct HostFormDraft: Hashable {
     }
 
     init(defaultKeyID: UUID?, setupMethod: HostDetailSetupMethod = .manual) {
-        label = ""
-        address = ""
-        portText = String(AgenTTYConnection.defaultPort)
-        username = ""
-        suggestedTailscaleAddress = nil
         self.setupMethod = setupMethod
         selectedKeyID = defaultKeyID
-        password = ""
         passwordCredentialID = UUID()
-        pairingHostCandidates = []
-        automaticFlowID = nil
-        detectedUsernameSource = nil
-        detectedUsernameSuspicious = nil
-        automaticHostPlatform = nil
-        automaticHostEnvironmentFlags = []
-        automaticOriginalAddress = nil
-        automaticOriginalPort = nil
-        automaticOriginalUsername = nil
-        pinnedSSHHostPublicKeys = []
-        connectionRoutePolicy = .directOnly
-        relayHostID = nil
-        automaticVerificationFailureOutcome = nil
-        continuedWithoutVerifiedConnection = false
     }
 
     init(host: AgenTTYHost) {
@@ -217,7 +197,6 @@ struct HostFormDraft: Hashable {
         portText = String(host.port)
         username = host.username
         suggestedTailscaleAddress = host.usesTailscaleAddress ? host.address : nil
-        password = ""
         switch host.authentication {
         case .key(let keyID):
             setupMethod = .manual
@@ -228,27 +207,14 @@ struct HostFormDraft: Hashable {
             selectedKeyID = targetKeyID
             passwordCredentialID = credentialID
         }
-        pairingHostCandidates = []
-        automaticFlowID = nil
-        detectedUsernameSource = nil
-        detectedUsernameSuspicious = nil
-        automaticHostPlatform = nil
-        automaticHostEnvironmentFlags = []
-        automaticOriginalAddress = nil
-        automaticOriginalPort = nil
-        automaticOriginalUsername = nil
-        pinnedSSHHostPublicKeys = []
         connectionRoutePolicy = host.connectionRoutePolicy
         relayHostID = host.relayHostID
-        automaticVerificationFailureOutcome = nil
-        continuedWithoutVerifiedConnection = false
     }
 
     mutating func setAutomaticConnectionValues(
         address: String,
         port: Int,
-        username: String,
-        preserveOriginalValues: Bool
+        username: String
     ) {
         let previousAddress = normalizedAddress
         self.address = address
@@ -257,11 +223,9 @@ struct HostFormDraft: Hashable {
         if label.isEmpty || label == previousAddress {
             label = address
         }
-        if preserveOriginalValues {
-            automaticOriginalAddress = automaticOriginalAddress ?? address
-            automaticOriginalPort = automaticOriginalPort ?? port
-            automaticOriginalUsername = automaticOriginalUsername ?? username
-        }
+        automaticOriginalAddress = automaticOriginalAddress ?? address
+        automaticOriginalPort = automaticOriginalPort ?? port
+        automaticOriginalUsername = automaticOriginalUsername ?? username
     }
 }
 

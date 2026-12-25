@@ -845,13 +845,11 @@ struct KeyButton: View {
         spacebarLongPressTask = Task.immediate {
             let sleepNanoseconds = UInt64(self.spacebarLongPressDuration * 1_000_000_000)
             try? await Task.sleep(nanoseconds: sleepNanoseconds)
-            await MainActor.run {
-                guard self.isPressed else { return }
-                guard self.keyboardState.isInputEnabled else { return }
-                guard !self.isSpacebarQuickMenuVisible else { return }
+            guard self.isPressed else { return }
+            guard self.keyboardState.isInputEnabled else { return }
+            guard !self.isSpacebarQuickMenuVisible else { return }
 
-                self.presentSpacebarQuickMenuFromLongPress()
-            }
+            self.presentSpacebarQuickMenuFromLongPress()
         }
     }
 
@@ -867,15 +865,13 @@ struct KeyButton: View {
         modifierLockHintTask = Task.immediate {
             let sleepNanoseconds = UInt64(self.modifierLockHintHoldDelay * 1_000_000_000)
             try? await Task.sleep(nanoseconds: sleepNanoseconds)
-            await MainActor.run {
-                guard self.isPressed else { return }
-                guard self.keyboardState.isInputEnabled else { return }
-                guard self.definition.action.isChordModifier else { return }
-                guard !self.isModifierSlideLockArmed else { return }
-                guard !self.isLockedModifier else { return }
-                withAnimation(self.modifierLockHintAppearAnimation) {
-                    self.isModifierLockHintVisible = true
-                }
+            guard self.isPressed else { return }
+            guard self.keyboardState.isInputEnabled else { return }
+            guard self.definition.action.isChordModifier else { return }
+            guard !self.isModifierSlideLockArmed else { return }
+            guard !self.isLockedModifier else { return }
+            withAnimation(self.modifierLockHintAppearAnimation) {
+                self.isModifierLockHintVisible = true
             }
         }
     }

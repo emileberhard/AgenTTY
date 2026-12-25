@@ -151,8 +151,6 @@ nonisolated enum AgenTTYHostReachabilityProbe {
                             connection: connection,
                             result: .failure(reachabilityFailure(host: normalizedHost, port: port, error: error))
                         )
-                    case .cancelled:
-                        break
                     default:
                         break
                     }
@@ -171,36 +169,12 @@ nonisolated enum AgenTTYHostReachabilityProbe {
         port: Int,
         error: NWError
     ) -> AgenTTYHostReachabilityError {
-        switch error {
-        case .dns:
-            return .failed(
-                host: host,
-                port: port,
-                reason: error.localizedDescription,
-                subtype: .dns
-            )
-        case .posix(let code):
-            return .failed(
-                host: host,
-                port: port,
-                reason: error.localizedDescription,
-                subtype: failureSubtype(for: code)
-            )
-        case .tls, .wifiAware:
-            return .failed(
-                host: host,
-                port: port,
-                reason: error.localizedDescription,
-                subtype: .other
-            )
-        @unknown default:
-            return .failed(
-                host: host,
-                port: port,
-                reason: error.localizedDescription,
-                subtype: .other
-            )
+        let subtype: AgenTTYHostReachabilityFailureSubtype = switch error {
+        case .dns: .dns
+        case .posix(let code): failureSubtype(for: code)
+        default: .other
         }
+        return .failed(host: host, port: port, reason: error.localizedDescription, subtype: subtype)
     }
 
     private static func failureSubtype(

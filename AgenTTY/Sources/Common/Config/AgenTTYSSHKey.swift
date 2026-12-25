@@ -67,7 +67,7 @@ struct AgenTTYSSHKey: Codable, Identifiable, Equatable, Hashable, Sendable {
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
 
     let id: UUID
-    let name: String
+    var name: String
     let keyType: SSHKeyType
     let publicKey: String
     let publicKeyFingerprint: String

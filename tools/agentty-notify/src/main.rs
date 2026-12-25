@@ -61,6 +61,16 @@ impl Logger {
         }
     }
 
+    fn log_skip(&self, attempt_id: &str, source: &str, reason: &str, details: Vec<(&str, String)>) {
+        let mut fields = vec![
+            ("attempt_id", attempt_id.to_owned()),
+            ("source", source.to_owned()),
+            ("reason", reason.to_owned()),
+        ];
+        fields.extend(details);
+        self.log_event("attempt_skip", fields);
+    }
+
     fn log_event(&self, event: &str, fields: Vec<(&str, String)>) {
         let mut message = format!("event={event}");
         for (key, value) in fields {
@@ -273,12 +283,11 @@ fn run_notify(payload_arg: Option<OsString>) {
 
     let current_epoch_seconds = current_epoch_seconds();
     if notify_config.expires_at_epoch_seconds <= current_epoch_seconds {
-        logger.log_event(
-            "attempt_skip",
+        logger.log_skip(
+            &attempt_id,
+            &source,
+            "expired_token",
             vec![
-                ("attempt_id", attempt_id),
-                ("source", source),
-                ("reason", "expired_token".to_owned()),
                 (
                     "expires_at",
                     notify_config.expires_at_epoch_seconds.to_string(),
@@ -295,14 +304,7 @@ fn run_notify(payload_arg: Option<OsString>) {
     let notify_payload = match serde_json::to_vec(&relay_notification) {
         Ok(payload) => payload,
         Err(_) => {
-            logger.log_event(
-                "attempt_skip",
-                vec![
-                    ("attempt_id", attempt_id),
-                    ("source", source),
-                    ("reason", "serialization_failed".to_owned()),
-                ],
-            );
+            logger.log_skip(&attempt_id, &source, "serialization_failed", vec![]);
             return;
         }
     };
@@ -477,29 +479,14 @@ fn read_notify_config(
 ) -> Option<agentty_notify::NotifyConfig> {
     let config_path = agentty_dir.join(NOTIFY_CONFIG_RELATIVE_PATH);
     let Ok(raw_config) = fs::read_to_string(&config_path) else {
-        logger.log_event(
-            "attempt_skip",
-            vec![
-                ("attempt_id", attempt_id.to_owned()),
-                ("source", source.to_owned()),
-                ("reason", "missing_notify_config".to_owned()),
-            ],
-        );
+        logger.log_skip(attempt_id, source, "missing_notify_config", vec![]);
         return None;
     };
 
     match parse_notify_config(&raw_config) {
         Ok(config) => Some(config),
         Err(error) => {
-            logger.log_event(
-                "attempt_skip",
-                vec![
-                    ("attempt_id", attempt_id.to_owned()),
-                    ("source", source.to_owned()),
-                    ("reason", "invalid_notify_config".to_owned()),
-                    ("detail", error),
-                ],
-            );
+            logger.log_skip(attempt_id, source, "invalid_notify_config", vec![("detail", error)]);
             None
         }
     }
@@ -513,27 +500,13 @@ fn read_tmux_session_name(
 ) -> Option<String> {
     let session_path = agentty_dir.join(TMUX_SESSION_NAME_RELATIVE_PATH);
     let Ok(raw_session_name) = fs::read_to_string(&session_path) else {
-        logger.log_event(
-            "attempt_skip",
-            vec![
-                ("attempt_id", attempt_id.to_owned()),
-                ("source", source.to_owned()),
-                ("reason", "missing_tmux_session_name".to_owned()),
-            ],
-        );
+        logger.log_skip(attempt_id, source, "missing_tmux_session_name", vec![]);
         return None;
     };
 
     let session_name = raw_session_name.trim().to_owned();
     if session_name.is_empty() {
-        logger.log_event(
-            "attempt_skip",
-            vec![
-                ("attempt_id", attempt_id.to_owned()),
-                ("source", source.to_owned()),
-                ("reason", "empty_tmux_session_name".to_owned()),
-            ],
-        );
+        logger.log_skip(attempt_id, source, "empty_tmux_session_name", vec![]);
         return None;
     }
 
@@ -552,26 +525,12 @@ fn validated_tmux_context(
     source: &str,
 ) -> Option<(PathBuf, TmuxWindowContext)> {
     if env::var_os("TMUX").is_none() {
-        logger.log_event(
-            "attempt_skip",
-            vec![
-                ("attempt_id", attempt_id.to_owned()),
-                ("source", source.to_owned()),
-                ("reason", "no_tmux".to_owned()),
-            ],
-        );
+        logger.log_skip(attempt_id, source, "no_tmux", vec![]);
         return None;
     }
 
     let Some(agentty_dir) = agentty_dir() else {
-        logger.log_event(
-            "attempt_skip",
-            vec![
-                ("attempt_id", attempt_id.to_owned()),
-                ("source", source.to_owned()),
-                ("reason", "no_home".to_owned()),
-            ],
-        );
+        logger.log_skip(attempt_id, source, "no_home", vec![]);
         return None;
     };
 
@@ -587,23 +546,15 @@ fn validated_tmux_context(
     };
     let current_session = display_message("#S");
     let Some(current_session) = current_session else {
-        logger.log_event(
-            "attempt_skip",
-            vec![
-                ("attempt_id", attempt_id.to_owned()),
-                ("source", source.to_owned()),
-                ("reason", "session_lookup_failed".to_owned()),
-            ],
-        );
+        logger.log_skip(attempt_id, source, "session_lookup_failed", vec![]);
         return None;
     };
     if current_session != expected_session_name {
-        logger.log_event(
-            "attempt_skip",
+        logger.log_skip(
+            attempt_id,
+            source,
+            "wrong_session",
             vec![
-                ("attempt_id", attempt_id.to_owned()),
-                ("source", source.to_owned()),
-                ("reason", "wrong_session".to_owned()),
                 ("current_session", current_session),
                 ("expected_session", expected_session_name),
             ],
@@ -613,14 +564,7 @@ fn validated_tmux_context(
 
     let output = display_message("#{session_created}\t#{window_id}");
     let Some(output) = output else {
-        logger.log_event(
-            "attempt_skip",
-            vec![
-                ("attempt_id", attempt_id.to_owned()),
-                ("source", source.to_owned()),
-                ("reason", "window_lookup_failed".to_owned()),
-            ],
-        );
+        logger.log_skip(attempt_id, source, "window_lookup_failed", vec![]);
         return None;
     };
     let mut fields = output.split('\t');

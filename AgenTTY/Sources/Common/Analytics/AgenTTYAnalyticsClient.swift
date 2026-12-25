@@ -781,26 +781,11 @@ actor AgenTTYAnalyticsClient {
     }
 
     private func outboxURL() throws -> URL {
-        let rootURL: URL
-        if let containerURL = fileManager.containerURL(
-            forSecurityApplicationGroupIdentifier: AgenTTYSharedDefaults.appGroupIdentifier
-        ) {
-            if let outboxDirectoryURL {
-                rootURL = outboxDirectoryURL
-            } else {
-                rootURL = containerURL
-                    .appendingPathComponent("Library", isDirectory: true)
-                    .appendingPathComponent("Caches", isDirectory: true)
-                    .appendingPathComponent("Analytics", isDirectory: true)
-            }
-        } else {
-            if let outboxDirectoryURL {
-                rootURL = outboxDirectoryURL
-            } else {
-                rootURL = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-                    .appendingPathComponent("Analytics", isDirectory: true)
-            }
-        }
+        let rootURL = outboxDirectoryURL
+            ?? fileManager.containerURL(forSecurityApplicationGroupIdentifier: AgenTTYSharedDefaults.appGroupIdentifier)?
+                .appendingPathComponent("Library/Caches/Analytics", isDirectory: true)
+            ?? fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Analytics", isDirectory: true)
         return rootURL.appendingPathComponent(Self.outboxFilename)
     }
 
