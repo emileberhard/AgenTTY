@@ -14,10 +14,7 @@ concurrency:
 jobs:
   admit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    permissions:
-      actions: read
-      contents: read
+    timeout-minutes: 5
     env:
       VERSION: ${{ github.ref_name }}
     steps:
@@ -38,6 +35,13 @@ jobs:
             echo "::error::The $VERSION tag message must be a Markdown list of user-visible changes."; exit 1
           fi
 
+  ci:
+    needs: admit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      actions: read
+    steps:
       - name: Wait for CI to pass on this commit
         timeout-minutes: 35
         env:
@@ -57,7 +61,7 @@ jobs:
           done
 
   backend:
-    needs: admit
+    needs: ci
     runs-on: ubuntu-24.04
     environment: agentty-backend-production
     concurrency: agentty-backend-deploy
@@ -153,7 +157,7 @@ jobs:
           echo "build=$(scripts/app-store-connect next-build-number)" >> "$GITHUB_OUTPUT"
 
   archive:
-    needs: [admit, numbers, npm-candidate]
+    needs: [admit, numbers]
     runs-on: xcode-27
     environment: testflight
     timeout-minutes: 90
@@ -205,7 +209,7 @@ jobs:
           if-no-files-found: error
 
   testflight:
-    needs: [admit, numbers, archive, runtime, npm-candidate, backend]
+    needs: [ci, numbers, archive, runtime, npm-candidate, backend]
     runs-on: xcode-27
     environment: testflight
     outputs:
@@ -421,7 +425,7 @@ jobs:
           scripts/app-store-connect app-store "$VERSION" "$BUILD_NUMBER" AppStore/metadata .local/screenshots "$RUNNER_TEMP/notes.md"
 
   github-release:
-    needs: [admit, runtime, backend, testflight]
+    needs: [runtime, backend, testflight]
     runs-on: ubuntu-24.04
     permissions:
       actions: read
