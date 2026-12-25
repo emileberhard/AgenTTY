@@ -36,11 +36,8 @@
         "revision": "ee3fd9f859d446c4f35ff768d9d79da864ae5e97",
       },
     }, {
-      "kind": "remote",
-      "repository": "https://github.com/getsentry/sentry-cocoa.git",
-      "version": {
-        "version": "9.36.1",
-      },
+      "kind": "local",
+      "path": "Packages/Sentry",
     },
   ],
   "files": [

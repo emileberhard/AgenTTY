@@ -2,15 +2,6 @@
   "originHash" : "932a7e703f41d48396111ddb0ddb1c619cc2039d5730611e1392221083fa0c23",
   "pins" : [
     {
-      "identity" : "sentry-cocoa",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/getsentry/sentry-cocoa.git",
-      "state" : {
-        "revision" : "344d969872e431ccb9c5b4fc1d02fe6933436e9f",
-        "version" : "9.36.1"
-      }
-    },
-    {
       "identity" : "speechkit",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/emileberhard/SpeechKit.git",
