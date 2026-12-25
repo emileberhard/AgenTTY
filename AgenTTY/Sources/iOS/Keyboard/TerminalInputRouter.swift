@@ -108,6 +108,8 @@ final class TerminalInputRouter {
     @ObservationIgnored
     private let audioSessionBoundary: any DictationAudioSessionBoundary
     @ObservationIgnored
+    private let dictationLibrary: AgenTTYDictationLibrary
+    @ObservationIgnored
     private let makeAudioCapture: @MainActor (_ sampleRate: Int) -> any DictationAudioCapture
     @ObservationIgnored
     private var isDirectionalPadCursorStyleActive = false
@@ -116,10 +118,12 @@ final class TerminalInputRouter {
 
     init(
         audioSessionBoundary: any DictationAudioSessionBoundary = SystemDictationAudioSessionBoundary(),
+        dictationLibrary: AgenTTYDictationLibrary = .shared,
         makeAudioCapture: @escaping @MainActor (_ sampleRate: Int) -> any DictationAudioCapture = AgenTTYRealtimeAudioCapture.init(sampleRate:),
         clipboardPayloadProvider: @escaping @MainActor () async -> TerminalClipboardPastePayload? = TerminalClipboard.generalPastePayload
     ) {
         self.audioSessionBoundary = audioSessionBoundary
+        self.dictationLibrary = dictationLibrary
         self.makeAudioCapture = makeAudioCapture
         self.clipboardPayloadProvider = clipboardPayloadProvider
     }
@@ -372,7 +376,7 @@ final class TerminalInputRouter {
         deactivateAudioSession()
 
         dictationProcessingTask = Task(priority: .userInitiated) { @MainActor [self] in
-            async let originalSealed: Void = AgenTTYDictationLibrary.shared.finishOriginal(capture)
+            async let originalSealed: Void = dictationLibrary.finishOriginal(capture)
             var recording: DictationRecording<String>?
             var messages: [String] = []
             defer {
@@ -412,7 +416,7 @@ final class TerminalInputRouter {
                         contextWasUsed: context != nil
                     )
                 }
-                await AgenTTYDictationLibrary.shared.record(
+                await dictationLibrary.record(
                     capture, text: output.text, kind: output.kind, model: output.model,
                     contextWasUsed: output.contextWasUsed
                 )
@@ -425,7 +429,7 @@ final class TerminalInputRouter {
                 }
             } catch {
                 await dictation?.cancel()
-                await AgenTTYDictationLibrary.shared.record(
+                await dictationLibrary.record(
                     capture, text: error is CancellationError ? "cancelled" : String(reflecting: type(of: error)),
                     kind: .failure, model: capture.backend.libraryIdentifier, contextWasUsed: false
                 )
@@ -457,10 +461,10 @@ final class TerminalInputRouter {
         var writer: DictationRecordingWriter<String>?
         var dictation: RealtimeDictation?
         do {
-            let preparedCapture = try await AgenTTYDictationLibrary.shared.prepare(backend: AgenTTYDictation.currentBackend())
+            let preparedCapture = try await dictationLibrary.prepare(backend: AgenTTYDictation.currentBackend())
             capture = preparedCapture
             let accountEvents = preparedCapture.accountFence != nil
-                ? await AgenTTYDictationLibrary.shared.accountEvents(for: preparedCapture) : nil
+                ? await dictationLibrary.accountEvents(for: preparedCapture) : nil
             registerDictationAudioSessionObserversIfNeeded()
             let hapticsEnabled = try await audioSessionBoundary.activateForRecording()
             if !hapticsEnabled { EsmaLog.terminal.error("dictation recording-session haptics are not enabled") }
@@ -516,8 +520,8 @@ final class TerminalInputRouter {
         } catch {
             await dictation?.cancel()
             if let capture {
-                await AgenTTYDictationLibrary.shared.finishOriginal(capture)
-                await AgenTTYDictationLibrary.shared.record(capture, text: String(reflecting: type(of: error)), kind: .failure, model: capture.backend.libraryIdentifier, contextWasUsed: false)
+                await dictationLibrary.finishOriginal(capture)
+                await dictationLibrary.record(capture, text: String(reflecting: type(of: error)), kind: .failure, model: capture.backend.libraryIdentifier, contextWasUsed: false)
             }
             if let writer { try? await writer.discard() }
             dictationAlert = .failed(AgenTTYDictationErrorPresentation.message(

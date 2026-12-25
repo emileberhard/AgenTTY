@@ -1,4 +1,5 @@
 import AVFoundation
+import DictationLibrary
 import Foundation
 import Testing
 @testable import AgenTTY_iOS
@@ -41,6 +42,9 @@ struct DictationInterruptionTests {
         let capture = try FakeAudioCapture(onStart: { startedContinuation.yield() })
         let router = TerminalInputRouter(
             audioSessionBoundary: FakeAudioSessionBoundary(),
+            dictationLibrary: AgenTTYDictationLibrary(background: NoBackgroundExecution()) {
+                throw DictationLibraryError.invalidConfiguration
+            },
             makeAudioCapture: { _ in capture }
         )
         router.handleHardwareKey(action: .dictation, modifiers: [])
@@ -72,6 +76,11 @@ private struct FakeAudioSessionBoundary: DictationAudioSessionBoundary {
     func activateForRecording() async throws -> Bool { true }
     func activateForResume() throws {}
     func deactivateAfterRecording() throws {}
+}
+
+private final class NoBackgroundExecution: DictationBackgroundExecution {
+    func hold(named name: String, onExpiration: @escaping @MainActor @Sendable () -> Void) {}
+    func release() {}
 }
 
 @MainActor
