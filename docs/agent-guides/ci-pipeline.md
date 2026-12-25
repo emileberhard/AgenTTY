@@ -7,11 +7,17 @@ runners with no secrets or operator files. It executes the three Rust test
 suites and the shell wrapper checks, builds the deployed backend image without
 pushing it, runs the pairing CLI type check, tests and bundle, the release
 tooling tests in `scripts/tests` and the iOS unit tests, compiles the live LLM
-integration tests without running them, and archives the Release configuration
+integration tests in the Dev app without running them, and archives the Release configuration
 unsigned, so a compile error in anything the release builds fails CI instead of
 the release. When `AppStore/`, `Capture.swift`, `.xcode-version` or `ci.yml`
 change, `capture` also runs the release's screenshot capture on fresh
-simulators. Apple jobs select
+simulators. `ios-build` compiles the app and its tests once and hands them over
+as the `simulator-build` artifact; `ios-tests` and `capture` boot their
+simulators on their own runners meanwhile and take it with
+`scripts/await-simulator-build`. A booting simulator and a build on one hosted
+Mac starve each other. `build-started`, on Linux, holds both back until
+`ios-build` has a Mac: the account's five hosted Macs are shared, and jobs
+waiting for queued builds could otherwise occupy all of them. Apple jobs select
 the Xcode that `.xcode-version` names with `scripts/select-xcode` and fail when
 the runner lacks it.
 
@@ -37,18 +43,23 @@ An annotated bare MAJOR.MINOR.PATCH tag on `main`, newer than every other
 version tag, is the version everywhere: app, TestFlight, App Store version,
 GitHub release, host runtime, npm pairing package, Rust build identity and
 Sentry release. Manifest versions of 0.0.0 are inert placeholders. Tag the
-commit a push to `main` ended on, after its CI passed.
+commit a push to `main` ended on; a failed CI run stops the release before the
+backend deploy.
 
 `release.yml` runs on every tag push and fails visibly on a wrong one:
 
 1. `admit` checks the tag, that it is the newest version and on `main`, and
-   that its annotation is a Markdown list of release notes, then waits for the successful push CI
-   run of the same commit. It never reruns CI.
+   that its annotation is a Markdown list of release notes. The builds start
+   right after it. `ci` waits for the successful push CI run of the same commit
+   and never reruns it; `backend` and `testflight` need it, and every other job
+   with an outside effect follows one of them. Tag as soon as `main` is pushed.
 2. `backend` deploys the tag to the Linux host over the tailnet (see
    [backend deployment](../backend.md)). The app, the GitHub release and the
    npm package all need it, so no client ships before its server.
-3. `runtime` calls `build-host-runtime.yml`: its `tmux` jobs build the four tmux
-   targets, then its packaging job builds both Rust helpers, verifies source
+3. `runtime` starts after `numbers`, so that the archive gets a Mac first, and
+   calls `build-host-runtime.yml`: its `tmux` jobs build the four tmux
+   targets while its `helpers` jobs build both Rust helpers, the Darwin targets
+   on a Mac and the Linux targets on Linux. `package` then verifies source
    fingerprints and checksums the complete runtime. It has no release environment
    or credentials. `npm-candidate` builds the tagged pairing package alongside it.
 4. `numbers` refuses a version that is already released or below a released App
@@ -60,20 +71,23 @@ commit a push to `main` ended on, after its CI passed.
    out and then each app bundle with its entitlements (`Config/entitlements.json`).
    It holds no App Store Connect key. A tar artifact preserves the archive's
    permissions, signatures and symlinks.
-6. `testflight` joins the build jobs and the backend. GitHub's step history
+6. `testflight` joins the build jobs and `ci`, and exports while the backend
+   deploys. GitHub's step history
    fences any earlier attempt that started `Upload to TestFlight`: such a rerun
    reuses that build, or waits up to 15 minutes for Apple to list it, and never
-   uploads again. Otherwise it restores the same-run archive, waits until the
-   public `/healthz` reports this version or newer, uploads the Sentry symbols,
-   exports once through Xcode cloud signing, checks that export's entitlements,
-   versions and every embedded framework's Apple Distribution signature, and
-   uploads exactly that IPA with `altool`. Its build-number output makes the
+   uploads again. Otherwise it restores the same-run archive, uploads the Sentry
+   symbols, exports once through Xcode cloud signing, checks that export's
+   entitlements, versions and every embedded framework's Apple Distribution
+   signature, waits until the public `/healthz` reports this version or newer,
+   and uploads exactly that IPA with `altool`. Its build-number output makes the
    later jobs select that exact build.
 7. `testflight-notes` sets What to Test from the tag message. The workflow
    never distributes to beta groups or submits for beta review.
-8. `screenshots` needs only `admit` and holds no credentials: alongside
-   `archive`, it captures the slides (`AppStore/capture app-store`) and
-   uploads them as an artifact. `app-store`, on Linux, downloads them and
+8. `screenshots` holds no credentials. Alongside `archive`, it captures each
+   display's slides on its own runner and uploads them as artifacts. The
+   iPhone's runner builds the app for both; the iPad's boots meanwhile, because
+   a fresh iPad simulator takes four to nine minutes before it installs an app.
+   `app-store`, on Linux, downloads them and
    prepares the App Store version with manual release: it applies
    `AppStore/metadata/<locale>/*.txt` (description, keywords, promotional text,
    support URL, and the app's name, subtitle and privacy URL), sets What's New
@@ -135,8 +149,9 @@ boundaries: after an uncertain failure inspect all three before retrying.
 ## Host runtime
 
 `build-tmux-runtime.yml` runs manually or as a reusable release job and builds
-all four Darwin/Linux ARM64/x86_64 tmux targets. The `runtime` job builds
-both Rust helpers, checks source fingerprints, adds notices and packages a
+all four Darwin/Linux ARM64/x86_64 tmux targets. `scripts/build-host-helper`
+builds a Rust helper for all targets, or for the named ones as the `helpers`
+jobs do; `package` checks source fingerprints, adds notices and packages a
 manifest, per-target binaries, terminfo and SHA256SUMS. The immutable manifest
 lives at
 `https://github.com/<owner>/<repo>/releases/download/<version>/host-runtime-manifest.json`.
