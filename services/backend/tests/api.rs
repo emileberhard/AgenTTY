@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -6,7 +6,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use rusqlite::OptionalExtension;
 use serde_json::Value;
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempPath};
 use tower::ServiceExt;
 
 use agentty_backend::AppState;
@@ -293,7 +293,7 @@ async fn public_notify_surfaces_apns_rejection_details() {
 #[tokio::test]
 async fn dictation_transcription_accepts_valid_relay_token() {
     let speech = FakeSpeechUpstream::default();
-    let (app, _, _) = make_app_with_speech(speech.clone(), test_limits()).await;
+    let (app, _, _path) = make_app_with_speech(speech.clone(), test_limits()).await;
 
     ensure_default_device(&app).await;
     let relay_token = issue_default_session(&app).await;
@@ -328,7 +328,7 @@ async fn dictation_transcription_accepts_valid_relay_token() {
 #[tokio::test]
 async fn dictation_transcription_accepts_large_request_body() {
     let speech = FakeSpeechUpstream::default();
-    let (app, _, _) = make_app_with_speech(speech.clone(), test_limits()).await;
+    let (app, _, _path) = make_app_with_speech(speech.clone(), test_limits()).await;
 
     ensure_default_device(&app).await;
     let relay_token = issue_default_session(&app).await;
@@ -357,7 +357,7 @@ async fn dictation_transcription_accepts_large_request_body() {
 
 #[tokio::test]
 async fn identity_less_legacy_token_keeps_the_weekly_device_allowance() {
-    let (app, _, _) = make_app_with_speech(FakeSpeechUpstream::default(), test_limits()).await;
+    let (app, _, _path) = make_app_with_speech(FakeSpeechUpstream::default(), test_limits()).await;
 
     ensure_production_device(&app, "legacy-device", "legacy-secret").await;
     let relay_token = issue_relay_token(&app, "legacy-device", "legacy-secret").await;
@@ -785,7 +785,7 @@ async fn empty_bearer_token_is_rejected() {
 
 #[tokio::test]
 async fn pairing_session_create_claim_complete_and_fetch_status() {
-    let (app, _, _) = make_app_with_db_path(vec![]).await;
+    let (app, _) = make_app(vec![]).await;
 
     register_default_device(&app).await;
 
@@ -1002,7 +1002,7 @@ async fn pairing_session_create_claim_complete_and_fetch_status() {
 
 #[tokio::test]
 async fn pairing_session_status_returns_full_completion_payload_for_hardened_clients() {
-    let (app, _, _) = make_app_with_db_path(vec![]).await;
+    let (app, _) = make_app(vec![]).await;
 
     let create_response = app
         .clone()
@@ -1089,7 +1089,7 @@ async fn pairing_session_status_returns_full_completion_payload_for_hardened_cli
 
 #[tokio::test]
 async fn register_device_rejects_secret_mismatch_without_overwriting_existing_device() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     register_default_device(&app).await;
 
@@ -1150,7 +1150,7 @@ async fn register_device_rejects_secret_mismatch_without_overwriting_existing_de
 
 #[tokio::test]
 async fn pairing_session_claim_rejects_invalid_device_credentials() {
-    let (app, _, _) = make_app_with_db_path(vec![]).await;
+    let (app, _) = make_app(vec![]).await;
 
     let create_response = app
         .clone()
@@ -1185,7 +1185,7 @@ async fn pairing_session_claim_rejects_invalid_device_credentials() {
 
 #[tokio::test]
 async fn pairing_session_status_rejects_invalid_device_credentials() {
-    let (app, _, _) = make_app_with_db_path(vec![]).await;
+    let (app, _) = make_app(vec![]).await;
 
     register_default_device(&app).await;
     let create_body = response_json(
@@ -1217,7 +1217,7 @@ async fn pairing_session_status_rejects_invalid_device_credentials() {
 
 #[tokio::test]
 async fn pairing_session_complete_with_error_marks_failed() {
-    let (app, _, _) = make_app_with_db_path(vec![]).await;
+    let (app, _) = make_app(vec![]).await;
 
     register_default_device(&app).await;
     let create_body = response_json(
@@ -1273,7 +1273,7 @@ async fn pairing_session_complete_with_error_marks_failed() {
 
 #[tokio::test]
 async fn pairing_session_expired_session_cannot_be_claimed_and_reports_expired() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     register_default_device(&app).await;
     let create_body = response_json(
@@ -1349,7 +1349,7 @@ async fn pairing_session_expired_session_cannot_be_claimed_and_reports_expired()
 
 #[tokio::test]
 async fn analytics_ingest_persists_hashed_users_and_updates_views() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -1443,7 +1443,7 @@ async fn analytics_ingest_persists_hashed_users_and_updates_views() {
 
 #[tokio::test]
 async fn analytics_ingest_accepts_nested_app_session_payload_with_legacy_default_version() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -1503,7 +1503,7 @@ async fn analytics_ingest_accepts_nested_app_session_payload_with_legacy_default
 
 #[tokio::test]
 async fn analytics_ingest_accepts_flat_app_session_payload_when_marked_v2() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -1559,7 +1559,7 @@ async fn analytics_ingest_accepts_flat_app_session_payload_when_marked_v2() {
 
 #[tokio::test]
 async fn analytics_ingest_persists_device_context_and_richer_summary_views() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -1751,7 +1751,7 @@ async fn analytics_ingest_persists_device_context_and_richer_summary_views() {
 
 #[tokio::test]
 async fn analytics_ingest_moves_sensitive_fields_out_of_payload_json() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -1911,7 +1911,7 @@ async fn analytics_ingest_moves_sensitive_fields_out_of_payload_json() {
 
 #[tokio::test]
 async fn analytics_ingest_accepts_v2_payloads_and_persists_canonical_nested_json() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -2071,7 +2071,7 @@ async fn analytics_ingest_accepts_v2_payloads_and_persists_canonical_nested_json
 
 #[tokio::test]
 async fn analytics_ingest_accepts_mixed_v1_and_v2_batches() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -2162,7 +2162,7 @@ async fn analytics_ingest_accepts_mixed_v1_and_v2_batches() {
 
 #[tokio::test]
 async fn analytics_blocked_user_views_surface_automatic_setup_blockers() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -2207,7 +2207,7 @@ async fn analytics_blocked_user_views_surface_automatic_setup_blockers() {
 
 #[tokio::test]
 async fn analytics_blocked_user_views_surface_verification_failed_automatic_setup_blockers() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -2357,7 +2357,7 @@ async fn analytics_alerts_send_once_for_external_blocked_issues_and_respect_cool
 
 #[tokio::test]
 async fn analytics_alerts_report_a_short_rsa_key_and_the_users_other_blockers() {
-    let (app, sender, _) = make_app_with_analytics_alerts(AnalyticsAlertSettings {
+    let (app, sender, _path) = make_app_with_analytics_alerts(AnalyticsAlertSettings {
         destination_device_id: Some("alert-device-1".to_owned()),
         cooldown_seconds: 86_400,
         internal_device_ids: Vec::new(),
@@ -2454,7 +2454,7 @@ async fn analytics_alerts_skip_internal_source_devices() {
 
 #[tokio::test]
 async fn analytics_ingest_records_invalid_payload_failures_in_sqlite() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -2654,7 +2654,7 @@ async fn analytics_ingest_rejects_unknown_payload_version() {
 
 #[tokio::test]
 async fn relay_session_issue_accepts_mixed_case_uuid_device_ids() {
-    let (app, _, _) = make_app_with_db_path(vec![]).await;
+    let (app, _) = make_app(vec![]).await;
 
     ensure_production_device(&app, MIXED_CASE_DEVICE_ID_UPPER, "secret-uuid").await;
 
@@ -2676,7 +2676,7 @@ async fn relay_session_issue_accepts_mixed_case_uuid_device_ids() {
 
 #[tokio::test]
 async fn analytics_ingest_accepts_mixed_case_uuid_device_ids() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_production_device(&app, MIXED_CASE_DEVICE_ID_UPPER, "secret-uuid").await;
 
@@ -2733,7 +2733,7 @@ async fn analytics_ingest_accepts_mixed_case_uuid_device_ids() {
 
 #[tokio::test]
 async fn real_http_analytics_ingest_accepts_mixed_case_uuid_device_ids() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -2807,9 +2807,8 @@ async fn real_http_analytics_ingest_accepts_mixed_case_uuid_device_ids() {
 
 #[tokio::test]
 async fn reopening_database_prunes_expired_pairing_with_unconsumed_bootstrap() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("backend.sqlite3");
-    let database = Database::open(path.clone()).await.unwrap();
+    let path = temporary_database_path();
+    let database = Database::open(path.to_path_buf()).await.unwrap();
     database
         .ensure_device_identity(
             "device".to_owned(),
@@ -2849,7 +2848,7 @@ async fn reopening_database_prunes_expired_pairing_with_unconsumed_bootstrap() {
         "UPDATE pairing_sessions SET status = 'failed', expires_at_epoch_seconds = unixepoch() - 86401 WHERE session_id = ?",
         [&sessions[0]],
     ).unwrap();
-    let database = Database::open(path).await.unwrap();
+    let database = Database::open(path.to_path_buf()).await.unwrap();
     for table in ["pairing_sessions", "connector_bootstrap_tokens"] {
         let retained: Vec<String> = connection
             .prepare(&format!("SELECT session_id FROM {table}"))
@@ -2876,7 +2875,7 @@ async fn reopening_database_prunes_expired_pairing_with_unconsumed_bootstrap() {
 #[tokio::test]
 async fn reopening_database_normalizes_legacy_device_ids_across_tables() {
     let database_path = temporary_database_path();
-    let database = Database::open(database_path.clone()).await.unwrap();
+    let database = Database::open(database_path.to_path_buf()).await.unwrap();
 
     assert!(
         database
@@ -3003,7 +3002,7 @@ async fn reopening_database_normalizes_legacy_device_ids_across_tables() {
         .unwrap();
     drop(connection);
 
-    let migrated_database = Database::open(database_path.clone()).await.unwrap();
+    let migrated_database = Database::open(database_path.to_path_buf()).await.unwrap();
     assert!(
         migrated_database
             .issue_relay_session(
@@ -3085,7 +3084,7 @@ async fn reopening_database_normalizes_legacy_device_ids_across_tables() {
 #[tokio::test]
 async fn reopening_database_rejects_orphaned_device_references() {
     let database_path = temporary_database_path();
-    let database = Database::open(database_path.clone()).await.unwrap();
+    let database = Database::open(database_path.to_path_buf()).await.unwrap();
     drop(database);
 
     let connection = rusqlite::Connection::open(&database_path).unwrap();
@@ -3113,7 +3112,7 @@ async fn reopening_database_rejects_orphaned_device_references() {
         .unwrap();
     drop(connection);
 
-    let error = match Database::open(database_path).await {
+    let error = match Database::open(database_path.to_path_buf()).await {
         Ok(_) => panic!("expected orphaned relay session to fail integrity checks"),
         Err(error) => error,
     };
@@ -3124,7 +3123,7 @@ async fn reopening_database_rejects_orphaned_device_references() {
 #[tokio::test]
 async fn reopening_database_rejects_case_colliding_dictation_rows() {
     let database_path = temporary_database_path();
-    let database = Database::open(database_path.clone()).await.unwrap();
+    let database = Database::open(database_path.to_path_buf()).await.unwrap();
 
     assert!(
         database
@@ -3177,7 +3176,7 @@ async fn reopening_database_rejects_case_colliding_dictation_rows() {
         .unwrap();
     drop(connection);
 
-    let error = match Database::open(database_path).await {
+    let error = match Database::open(database_path.to_path_buf()).await {
         Ok(_) => panic!("expected case-colliding dictation rows to fail normalization"),
         Err(error) => error,
     };
@@ -3187,7 +3186,7 @@ async fn reopening_database_rejects_case_colliding_dictation_rows() {
 
 #[tokio::test]
 async fn analytics_ingest_is_idempotent_and_links_multiple_devices_to_one_user() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -3364,16 +3363,16 @@ async fn analytics_ingest_rejects_non_production_devices_and_invalid_credentials
 }
 
 async fn make_app(internal_clients: Vec<InternalClientSettings>) -> (axum::Router, FakePushSender) {
-    let (app, sender, _) = make_app_with_db_path(internal_clients).await;
-    (app, sender)
+    let database = Database::open(":memory:".into()).await.unwrap();
+    app_with_database(database, internal_clients)
 }
 
 async fn make_app_with_speech(
     speech: FakeSpeechUpstream,
     limits: DictationLimits,
-) -> (axum::Router, Database, PathBuf) {
+) -> (axum::Router, Database, TempPath) {
     let database_path = temporary_database_path();
-    let database = Database::open(database_path.clone()).await.unwrap();
+    let database = Database::open(database_path.to_path_buf()).await.unwrap();
     let app = create_test_app(
         database.clone(),
         Arc::new(FakePushSender::default()),
@@ -3384,11 +3383,17 @@ async fn make_app_with_speech(
     (app, database, database_path)
 }
 
-async fn make_app_with_db_path(
-    internal_clients: Vec<InternalClientSettings>,
-) -> (axum::Router, FakePushSender, PathBuf) {
+async fn make_app_with_db_path() -> (axum::Router, FakePushSender, TempPath) {
     let database_path = temporary_database_path();
-    let database = Database::open(database_path.clone()).await.unwrap();
+    let database = Database::open(database_path.to_path_buf()).await.unwrap();
+    let (app, sender) = app_with_database(database, vec![]);
+    (app, sender, database_path)
+}
+
+fn app_with_database(
+    database: Database,
+    internal_clients: Vec<InternalClientSettings>,
+) -> (axum::Router, FakePushSender) {
     let sender = FakePushSender::default();
     (
         create_test_app(
@@ -3399,15 +3404,14 @@ async fn make_app_with_db_path(
             test_limits(),
         ),
         sender,
-        database_path,
     )
 }
 
 async fn make_app_with_analytics_alerts(
     analytics_alerts: AnalyticsAlertSettings,
-) -> (axum::Router, FakePushSender, PathBuf) {
+) -> (axum::Router, FakePushSender, TempPath) {
     let database_path = temporary_database_path();
-    let database = Database::open(database_path.clone()).await.unwrap();
+    let database = Database::open(database_path.to_path_buf()).await.unwrap();
     let sender = FakePushSender::default();
 
     let app = build_router(AppState {
@@ -3503,12 +3507,8 @@ fn json_request(path: &str, body: Value, authorization: Option<String>) -> Reque
     builder.body(Body::from(body.to_string())).unwrap()
 }
 
-fn temporary_database_path() -> std::path::PathBuf {
-    NamedTempFile::new()
-        .unwrap()
-        .into_temp_path()
-        .keep()
-        .unwrap()
+fn temporary_database_path() -> TempPath {
+    NamedTempFile::new().unwrap().into_temp_path()
 }
 
 async fn response_json(response: axum::response::Response) -> Value {
@@ -3648,7 +3648,7 @@ fn default_internal_clients() -> Vec<InternalClientSettings> {
 #[tokio::test]
 async fn notification_scope_cannot_spend_dictation() {
     let speech = FakeSpeechUpstream::default();
-    let (app, _, _) = make_app_with_speech(speech.clone(), test_limits()).await;
+    let (app, _, _path) = make_app_with_speech(speech.clone(), test_limits()).await;
     ensure_default_device(&app).await;
     let response = app.clone().oneshot(json_request("/v1/relay-sessions", serde_json::json!({"device_id":"device-1", "device_secret":"secret-1", "scope":"notify"}), None)).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -3663,7 +3663,7 @@ async fn notification_scope_cannot_spend_dictation() {
 
 #[tokio::test]
 async fn unauthenticated_invalid_analytics_never_creates_durable_diagnostics() {
-    let (app, _, path) = make_app_with_db_path(vec![]).await;
+    let (app, _, path) = make_app_with_db_path().await;
     let response = app
         .oneshot(json_request(
             "/v1/analytics/events",
@@ -3697,7 +3697,7 @@ async fn unauthenticated_invalid_analytics_never_creates_durable_diagnostics() {
 #[tokio::test]
 async fn ledger_and_operator_budgets_survive_new_devices_and_restarts() {
     let path = temporary_database_path();
-    let database = Database::open(path.clone()).await.unwrap();
+    let database = Database::open(path.to_path_buf()).await.unwrap();
     for device in ["device-a", "device-b"] {
         assert!(
             database
@@ -3736,7 +3736,7 @@ async fn ledger_and_operator_budgets_survive_new_devices_and_restarts() {
             .is_ok()
     );
     drop(database);
-    let database = Database::open(path).await.unwrap();
+    let database = Database::open(path.to_path_buf()).await.unwrap();
     let quota = database
         .reserve_dictation(
             account("verified-identity"),
@@ -3808,8 +3808,7 @@ async fn ledger_and_operator_budgets_survive_new_devices_and_restarts() {
 #[tokio::test]
 async fn host_identity_alone_cannot_replace_a_connector_but_host_possession_can() {
     use agentty_backend::models::PairingPlatform;
-    let path = temporary_database_path();
-    let database = Database::open(path).await.unwrap();
+    let database = Database::open(":memory:".into()).await.unwrap();
     for device in ["owner", "new-phone"] {
         database
             .ensure_device_identity(
@@ -4008,8 +4007,7 @@ fn test_limits() -> DictationLimits {
 
 #[tokio::test]
 async fn legacy_onboarding_remains_available_until_operator_enables_verified_admission() {
-    let path = temporary_database_path();
-    let database = Database::open(path).await.unwrap();
+    let database = Database::open(":memory:".into()).await.unwrap();
     let legacy = create_test_app(
         database.clone(),
         Arc::new(FakePushSender::default()),
@@ -4043,8 +4041,8 @@ async fn legacy_onboarding_remains_available_until_operator_enables_verified_adm
 #[tokio::test]
 async fn concurrent_connections_cannot_double_spend_a_dictation_allowance() {
     let path = temporary_database_path();
-    let first = Database::open(path.clone()).await.unwrap();
-    let second = Database::open(path).await.unwrap();
+    let first = Database::open(path.to_path_buf()).await.unwrap();
+    let second = Database::open(path.to_path_buf()).await.unwrap();
     let windows = DictationWindows::at(1_790_000_000);
     let subject = DictationSubject::Ledger {
         hash: "same-verified-account".to_owned(),
@@ -4066,7 +4064,7 @@ async fn concurrent_connections_cannot_double_spend_a_dictation_allowance() {
 #[tokio::test]
 async fn daily_operator_spend_is_shared_and_not_refunded_with_the_personal_quota() {
     let path = temporary_database_path();
-    let first = Database::open(path.clone()).await.unwrap();
+    let first = Database::open(path.to_path_buf()).await.unwrap();
     let limits = DictationLimits {
         daily_seconds: 100,
         ..Default::default()
@@ -4087,7 +4085,7 @@ async fn daily_operator_spend_is_shared_and_not_refunded_with_the_personal_quota
         .release_dictation(account("first"), windows, 80, 0)
         .await
         .unwrap();
-    let second = Database::open(path).await.unwrap();
+    let second = Database::open(path.to_path_buf()).await.unwrap();
     assert!(
         second
             .reserve_dictation(account("second"), limits.clone(), windows, 21, 21)
@@ -4107,8 +4105,7 @@ async fn daily_operator_spend_is_shared_and_not_refunded_with_the_personal_quota
 
 #[tokio::test]
 async fn strict_admission_allows_an_existing_legacy_device_to_present_its_store_proof() {
-    let path = temporary_database_path();
-    let database = Database::open(path).await.unwrap();
+    let database = Database::open(":memory:".into()).await.unwrap();
     database
         .ensure_device_identity(
             "old-device".to_owned(),
@@ -4139,8 +4136,7 @@ async fn strict_admission_allows_an_existing_legacy_device_to_present_its_store_
 
 #[tokio::test]
 async fn a_trusted_device_id_without_the_matching_credential_stays_in_the_legacy_pool() {
-    let path = temporary_database_path();
-    let database = Database::open(path).await.unwrap();
+    let database = Database::open(":memory:".into()).await.unwrap();
     let speech = FakeSpeechUpstream::default();
     let app = create_test_app(
         database,
@@ -4259,7 +4255,7 @@ async fn dictation_token(
         .relay_token
 }
 
-fn monthly_usage(path: &PathBuf, identity: &str) -> i64 {
+fn monthly_usage(path: &Path, identity: &str) -> i64 {
     rusqlite::Connection::open(path)
         .unwrap()
         .query_row(
@@ -4270,7 +4266,7 @@ fn monthly_usage(path: &PathBuf, identity: &str) -> i64 {
         .unwrap()
 }
 
-fn operator_daily_usage(path: &PathBuf) -> i64 {
+fn operator_daily_usage(path: &Path) -> i64 {
     rusqlite::Connection::open(path)
         .unwrap()
         .query_row(
@@ -4487,7 +4483,7 @@ async fn progressive_relay_refunds_the_user_only_when_the_upstream_fails() {
 #[tokio::test]
 async fn progressive_relay_allows_one_active_stream_per_allowance() {
     let speech = FakeSpeechUpstream::default();
-    let (app, database, _) = make_app_with_speech(speech.clone(), test_limits()).await;
+    let (app, database, _path) = make_app_with_speech(speech.clone(), test_limits()).await;
     let token = dictation_token(
         &app,
         &database,
@@ -4551,7 +4547,7 @@ async fn progressive_relay_allows_one_active_stream_per_allowance() {
 #[tokio::test]
 async fn progressive_relay_admits_only_dictation_tokens_and_trusted_legacy_devices() {
     let speech = FakeSpeechUpstream::default();
-    let (app, _, _) = make_app_with_speech(speech.clone(), test_limits()).await;
+    let (app, _, _path) = make_app_with_speech(speech.clone(), test_limits()).await;
     let audio = stream_wav(None, 32_000);
     ensure_default_device(&app).await;
     ensure_production_device(&app, "legacy-device", "legacy-secret").await;

@@ -7,7 +7,6 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::response::IntoResponse;
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tower::ServiceExt;
 
 use agentty_backend::apns::{ApnsPushRequest, PushSendSuccess, PushSender};
@@ -68,8 +67,7 @@ fn shape(value: &Value) -> Value {
 }
 
 async fn open_database() -> Database {
-    let path = NamedTempFile::new().unwrap().into_temp_path().keep().unwrap();
-    Database::open(path).await.unwrap()
+    Database::open(":memory:".into()).await.unwrap()
 }
 
 fn app(database: Database, limits: DictationLimits) -> Router {
