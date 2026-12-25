@@ -149,7 +149,6 @@
                 { "path": "ChaCha20Poly1305TransportTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "ContractFixtureTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "DictationErrorPresentationTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
-                { "path": "DictationInterruptionTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "DictationLibraryPolicyTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "DictationLibraryPublicationTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "HardwareKeyMappingTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },

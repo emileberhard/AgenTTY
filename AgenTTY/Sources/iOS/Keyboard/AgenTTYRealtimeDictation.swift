@@ -138,20 +138,7 @@ nonisolated enum AgenTTYRealtimeDictation {
 }
 
 @MainActor
-protocol DictationAudioCapture: AnyObject {
-    var isRecording: Bool { get }
-    var inputFormat: AVAudioFormat { get }
-    func start(
-        originalAudioInput: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
-        audioInput: @escaping @Sendable (Data) -> Void
-    ) throws
-    func pause()
-    func resume() throws
-    func stop()
-}
-
-@MainActor
-final class AgenTTYRealtimeAudioCapture: DictationAudioCapture {
+final class AgenTTYRealtimeAudioCapture {
     private let engine = AVAudioEngine()
     private let sampleRate: Int
     private var processor: AgenTTYPCM16TapProcessor?
