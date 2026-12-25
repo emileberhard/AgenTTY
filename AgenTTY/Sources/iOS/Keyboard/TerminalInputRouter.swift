@@ -82,7 +82,7 @@ final class TerminalInputRouter {
     @ObservationIgnored
     private weak var sink: (any TerminalInputSink)?
     @ObservationIgnored
-    private var realtimeAudioCapture: AgenTTYRealtimeAudioCapture?
+    private var realtimeAudioCapture: (any DictationAudioCapture)?
     @ObservationIgnored
     private var realtimeDictation: RealtimeDictation?
     @ObservationIgnored
@@ -108,15 +108,19 @@ final class TerminalInputRouter {
     @ObservationIgnored
     private let audioSessionBoundary: any DictationAudioSessionBoundary
     @ObservationIgnored
+    private let makeAudioCapture: @MainActor (_ sampleRate: Int) -> any DictationAudioCapture
+    @ObservationIgnored
     private var isDirectionalPadCursorStyleActive = false
     @ObservationIgnored
     private let clipboardPayloadProvider: @MainActor () async -> TerminalClipboardPastePayload?
 
     init(
         audioSessionBoundary: any DictationAudioSessionBoundary = SystemDictationAudioSessionBoundary(),
+        makeAudioCapture: @escaping @MainActor (_ sampleRate: Int) -> any DictationAudioCapture = AgenTTYRealtimeAudioCapture.init(sampleRate:),
         clipboardPayloadProvider: @escaping @MainActor () async -> TerminalClipboardPastePayload? = TerminalClipboard.generalPastePayload
     ) {
         self.audioSessionBoundary = audioSessionBoundary
+        self.makeAudioCapture = makeAudioCapture
         self.clipboardPayloadProvider = clipboardPayloadProvider
     }
 
@@ -479,7 +483,7 @@ final class TerminalInputRouter {
             }
             let providerWriter = try await store.startRecording(owner: preparedCapture.backend.libraryIdentifier, sampleRate: dictation?.sampleRate ?? 16_000)
             writer = providerWriter
-            let audioCapture = AgenTTYRealtimeAudioCapture(sampleRate: dictation?.sampleRate ?? 16_000)
+            let audioCapture = makeAudioCapture(dictation?.sampleRate ?? 16_000)
             let providerSession = dictation
             let originalWriter = preparedCapture.writer
             try originalWriter?.configure(format: audioCapture.inputFormat)
@@ -604,10 +608,8 @@ final class TerminalInputRouter {
         case .ended:
             guard shouldMaintainDictationRecording else { return }
             guard payload.options.contains(.shouldResume) else {
-                shouldMaintainDictationRecording = false
-                pausedForDictationRouteLoss = false
-                isDictationRecording = false
-                EsmaLog.terminal.notice("dictation interruption ended without shouldResume; staying stopped")
+                EsmaLog.terminal.notice("dictation interruption ended without shouldResume; transcribing what was recorded")
+                beginStoppingDictation(.completed)
                 return
             }
 
