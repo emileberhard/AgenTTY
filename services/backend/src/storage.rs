@@ -137,7 +137,7 @@ pub enum AnalyticsIssueKind {
     AutomaticUsernameResolutionUnreliable,
     SavedHostWithoutReadySsh,
     RepeatedPreReadySshFailure,
-    RsaPrivateKeyUnsupported,
+    RsaKeyBelowMinimumSize,
     RepeatedKeyMaterialFailure,
 }
 
@@ -153,7 +153,7 @@ impl AnalyticsIssueKind {
             }
             Self::SavedHostWithoutReadySsh => "saved_host_without_ready_ssh",
             Self::RepeatedPreReadySshFailure => "repeated_pre_ready_ssh_failure",
-            Self::RsaPrivateKeyUnsupported => "rsa_private_key_unsupported",
+            Self::RsaKeyBelowMinimumSize => "rsa_key_below_minimum_size",
             Self::RepeatedKeyMaterialFailure => "repeated_key_material_failure",
         }
     }
@@ -175,7 +175,7 @@ impl FromStr for AnalyticsIssueKind {
             }
             "saved_host_without_ready_ssh" => Ok(Self::SavedHostWithoutReadySsh),
             "repeated_pre_ready_ssh_failure" => Ok(Self::RepeatedPreReadySshFailure),
-            "rsa_private_key_unsupported" => Ok(Self::RsaPrivateKeyUnsupported),
+            "rsa_key_below_minimum_size" => Ok(Self::RsaKeyBelowMinimumSize),
             "repeated_key_material_failure" => Ok(Self::RepeatedKeyMaterialFailure),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,

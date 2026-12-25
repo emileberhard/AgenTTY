@@ -2299,22 +2299,7 @@ async fn analytics_alerts_send_once_for_external_blocked_issues_and_respect_cool
     })
     .await;
 
-    let destination_response = app
-        .clone()
-        .oneshot(json_request(
-            "/v1/devices/register",
-            serde_json::json!({
-                "device_id": "alert-device-1",
-                "device_secret": "alert-secret-1",
-                "apns_token": "alert-token-1",
-                "bundle_id": "dev.tuist.agentty.iOS.dev",
-                "push_environment": "development",
-            }),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(destination_response.status(), StatusCode::NO_CONTENT);
+    register_alert_destination(&app).await;
 
     ensure_default_device(&app).await;
 
@@ -2371,6 +2356,59 @@ async fn analytics_alerts_send_once_for_external_blocked_issues_and_respect_cool
 }
 
 #[tokio::test]
+async fn analytics_alerts_report_a_short_rsa_key_and_the_users_other_blockers() {
+    let (app, sender, _) = make_app_with_analytics_alerts(AnalyticsAlertSettings {
+        destination_device_id: Some("alert-device-1".to_owned()),
+        cooldown_seconds: 86_400,
+        internal_device_ids: Vec::new(),
+        internal_user_key_hashes: Vec::new(),
+    })
+    .await;
+    register_alert_destination(&app).await;
+    ensure_default_device(&app).await;
+
+    let mut events = automatic_pairing_blocker_events("flow-rsa-1", "rsa-run-1", 1_715_300_000_i64);
+    events.push(serde_json::json!({
+        "event_id": "short-rsa-key",
+        "event_type": "key_material_event",
+        "occurred_at_epoch_seconds": 1_715_300_050_i64,
+        "payload": {
+            "operation": "import",
+            "stage": "failed",
+            "failure_reason": "rsa_unsupported"
+        }
+    }));
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            "/v1/analytics/events",
+            analytics_ingest_body("device-1", "secret-1", "app-transaction-rsa-user", events),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let calls = sender.calls.lock().unwrap();
+    let mut issue_kinds: Vec<_> = calls
+        .iter()
+        .map(|call| {
+            call.payload["agentty.analytics"]["issue_kind"]
+                .as_str()
+                .unwrap()
+        })
+        .collect();
+    issue_kinds.sort_unstable();
+    assert_eq!(
+        issue_kinds,
+        [
+            "automatic_reachability_failure_after_pairing",
+            "rsa_key_below_minimum_size"
+        ]
+    );
+}
+
+#[tokio::test]
 async fn analytics_alerts_skip_internal_source_devices() {
     let (app, sender, database_path) = make_app_with_analytics_alerts(AnalyticsAlertSettings {
         destination_device_id: Some("alert-device-1".to_owned()),
@@ -2380,22 +2418,7 @@ async fn analytics_alerts_skip_internal_source_devices() {
     })
     .await;
 
-    let destination_response = app
-        .clone()
-        .oneshot(json_request(
-            "/v1/devices/register",
-            serde_json::json!({
-                "device_id": "alert-device-1",
-                "device_secret": "alert-secret-1",
-                "apns_token": "alert-token-1",
-                "bundle_id": "dev.tuist.agentty.iOS.dev",
-                "push_environment": "development",
-            }),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(destination_response.status(), StatusCode::NO_CONTENT);
+    register_alert_destination(&app).await;
 
     ensure_default_device(&app).await;
 
@@ -3493,6 +3516,25 @@ async fn response_json(response: axum::response::Response) -> Value {
         .await
         .unwrap();
     serde_json::from_slice(&bytes).unwrap()
+}
+
+async fn register_alert_destination(app: &axum::Router) {
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            "/v1/devices/register",
+            serde_json::json!({
+                "device_id": "alert-device-1",
+                "device_secret": "alert-secret-1",
+                "apns_token": "alert-token-1",
+                "bundle_id": "dev.tuist.agentty.iOS.dev",
+                "push_environment": "development",
+            }),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
 }
 
 fn analytics_ingest_body(
