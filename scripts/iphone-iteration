@@ -66,7 +66,7 @@ if [[ -z $app_path ]]; then
         DEBUG_INFORMATION_FORMAT=dwarf-with-dsym "${settings[@]}")"
     app_path="$(python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["status"] == "built"; print(v["appPath"])' <<< "$build_json")"
     python3 - "$app_path" "$bundle" "$version" "${build_number-}" "$build_json" <<'PY'
-import json, pathlib, plistlib, subprocess, sys
+import json, pathlib, plistlib, shutil, subprocess, sys
 app, bundle, version, build, built = pathlib.Path(sys.argv[1]), *sys.argv[2:]
 for info in [app / 'Info.plist', *app.glob('PlugIns/*.appex/Info.plist')]:
     value = plistlib.loads(info.read_bytes())
@@ -76,6 +76,8 @@ for info in [app / 'Info.plist', *app.glob('PlugIns/*.appex/Info.plist')]:
 receipt = json.loads(built) | {'schemaVersion': 1, 'sourceCommit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
                                'sourceDirty': bool(subprocess.check_output(['git', 'status', '--porcelain']))}
 (app.parent / 'build.json').write_text(json.dumps(receipt, indent=2) + '\n')
+for older in sorted(app.parent.parent.iterdir(), key=lambda path: path.stat().st_mtime)[:-3]:
+    shutil.rmtree(older)
 print(json.dumps(receipt))
 PY
 fi
