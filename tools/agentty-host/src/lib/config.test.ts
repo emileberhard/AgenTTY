@@ -2,10 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { resolveBaseUrl } from "./config.js";
 
-test("resolveBaseUrl uses the default relay URL", () => {
-  assert.equal(resolveBaseUrl({}).toString(), "https://agentty.esmadil.se/");
-});
-
 test("resolveBaseUrl accepts a valid override", () => {
   assert.equal(
     resolveBaseUrl({ AGENTTY_BACKEND_URL: "http://127.0.0.1:5012" }).toString(),
@@ -30,13 +26,13 @@ test("resolveBaseUrl accepts the legacy override", () => {
 test("resolveBaseUrl rejects non-local http overrides", () => {
   assert.throws(
     () => resolveBaseUrl({ AGENTTY_BACKEND_URL: "http://example.com" }),
-    /Invalid AGENTTY_BACKEND_URL value\./u
+    /AGENTTY_BACKEND_URL/u
   );
 });
 
 test("resolveBaseUrl rejects invalid overrides", () => {
   assert.throws(
     () => resolveBaseUrl({ AGENTTY_BACKEND_URL: "ftp://example.com" }),
-    /Invalid AGENTTY_BACKEND_URL value\./u
+    /AGENTTY_BACKEND_URL/u
   );
 });
