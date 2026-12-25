@@ -97,7 +97,7 @@ When step 5 finds no session (fresh server — first use or a server death), the
 
 There is no system package-manager tmux install path, no runtime `git clone`, and no `tmux-resurrect` restore/save flow in the current design.
 
-**Reconnect fast path:** `prepareBaseRuntime` first runs one combined gather script (single exec round trip) that returns installed static/binary versions, host platform, presence checks for every managed runtime file and terminfo entry, and command realpaths, and performs the idempotent housekeeping inline (tmux session-name contract write, legacy file cleanup). When the gathered facts confirm everything is current, no further pre-shell round trips run. Incomplete or drifted facts fall back to the original step-by-step sync/upload path, which remains the source of truth for first connects and drift repair. Main-flavor builds verify the binary payload against `expectedHostRuntimeVersionHint`; dev/exp (hint-less `latest` channel) still resolve artifacts and run one extra presence probe.
+**Preparation path:** `prepareBaseRuntime` has one path for first connects, reconnects and repair. One inspection script (a single exec round trip) reports the installed static and binary versions, host platform, presence of every managed runtime file, terminfo entry and agent wrapper, and the command realpaths, and performs the idempotent housekeeping inline (tmux session-name contract write, legacy file cleanup). Only what that report shows as missing or stale is uploaded, so a current host needs no further pre-shell round trips. If the inspection fails, preparation fails. Main-flavor builds verify the binary payload against `expectedHostRuntimeVersionHint`; dev/exp (hint-less `latest` channel) still resolve artifacts and run one extra presence probe.
 
 ## Terminal Bridge (`TerminalBridge`)
 
@@ -175,6 +175,7 @@ On SSH reconnect, a title is reused only when the full v2 identity matches. The 
 | `AgenTTYHost.swift` | Host model + runtime `AgenTTYConnectionTarget` mapping |
 | `AgenTTYHostStore.swift` | Persisted host list + active host selection + bootstrap migration/pruning |
 | `AgenTTYSSHKeyStore.swift` | Persisted key metadata + generate/import + bootstrap key reseed/pruning |
+| `AgenTTYKeychainItem.swift` | The one Keychain read/write/delete, this device only after first unlock; used by the key, password, trial and device-identity stores |
 | `AgenTTYSSHKeyMaterialStore.swift` | Keychain private key storage + import parsing (Ed25519/ECDSA/RSA, PKCS#1/PKCS#8/SEC1/openssh-key-v1) + bootstrap key decode |
 | `AgenTTYOpenSSHKeyDecryption.swift` | Decrypts passphrase-protected `openssh-key-v1` private sections (`aes256-ctr` + `bcrypt` only) |
 | `BcryptPBKDF.swift` | `bcrypt_pbkdf` key derivation used by OpenSSH private-key decryption |
@@ -187,6 +188,7 @@ On SSH reconnect, a title is reused only when the full v2 identity matches. The 
 | `AgenTTYNetworkPathObserver.swift` | NWPathMonitor wrapper feeding path-change-driven reconnect/liveness into the bridge |
 | `SSHClientSession.swift` | NIO SSH transport, PTY, channel lifecycle, and shell channel ownership |
 | `SSHClientSessionSupport.swift` | SSH command builders and reconnect/error classification helpers, including negotiation-failure and connect-timeout classification |
+| `AgenTTYSSHOneShotSession.swift` | Runs one SSH session to a single result for host verification and Shortcuts commands: resumes once, closes, honours cancellation |
 | `SSHChannelHandlers.swift` | NIO channel handlers for shell I/O and exec output capture |
 | `SSHAuthenticationDelegates.swift` | Mode-aware SSH auth (RFC 8332 signature-algorithm ladder) + TOFU host-key validation delegates |
 | `AgenTTYSSHSessionOutcome.swift` | Disconnect categories, failure stages, and the negotiation-failure detail carried to recovery UI + analytics |
