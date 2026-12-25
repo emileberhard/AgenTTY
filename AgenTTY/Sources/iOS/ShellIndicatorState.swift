@@ -18,7 +18,6 @@ final class ShellIndicatorState {
         let position: Int
         let title: String
         let isActive: Bool
-        let isProvisional: Bool
         let isCreatePlaceholder: Bool
 
         var id: Int { windowID }
@@ -45,9 +44,7 @@ final class ShellIndicatorState {
     @ObservationIgnored
     private var canonicalWindowIds: [Int] = []
     @ObservationIgnored
-    private var displayedWindowIds: [Int] = []
-    @ObservationIgnored
-    private var provisionalWindowIds: Set<Int> = []
+    private(set) var displayedWindowIDs: [Int] = []
     @ObservationIgnored
     private var unreadWindowIds: Set<Int> = []
     @ObservationIgnored
@@ -73,93 +70,34 @@ final class ShellIndicatorState {
         self.shellTitleAIEnabled = shellTitleAIEnabled
     }
 
-    var displayedWindowIDs: [Int] {
-        displayedWindowIds
-    }
-
     var navigateToWindow: ((Int) -> Void)?
     var createAndNavigateToNewWindow: (() -> Void)?
     var spacebarTitleCharacterLimitDidChange: ((Int) -> Void)?
 
     func update(windowCount _: Int, activePosition: Int, windowIds: [Int]) {
-        let previousWindowIds = displayedWindowIds
-        let previousActivePosition = self.activePosition
-        if canonicalWindowIds != windowIds {
-            canonicalWindowIds = windowIds
-        }
-        if displayedWindowIds != windowIds {
-            displayedWindowIds = windowIds
-        }
-        if !provisionalWindowIds.isEmpty {
-            provisionalWindowIds.removeAll(keepingCapacity: false)
-        }
-        let normalizedPosition = normalizedActivePosition(
-            activePosition,
-            windowCount: displayedWindowIds.count
-        )
-        if windowCount != displayedWindowIds.count {
-            windowCount = displayedWindowIds.count
-        }
-        if self.activePosition != normalizedPosition {
-            self.activePosition = normalizedPosition
-        }
-
-        recomputeDisplayedStateSnapshots()
-
-        let liveWindowIDSet = Set(windowIds)
-        let filteredTitles = shellTitlesByWindowID.filter { liveWindowIDSet.contains($0.key) }
-        if filteredTitles != shellTitlesByWindowID {
-            shellTitlesByWindowID = filteredTitles
-        }
-        let filteredContexts = shellContextsByWindowID.filter { liveWindowIDSet.contains($0.key) }
-        if filteredContexts != shellContextsByWindowID {
-            shellContextsByWindowID = filteredContexts
-        }
-
-        if self.activePosition < displayedWindowIds.count {
-            unreadWindowIds.remove(displayedWindowIds[self.activePosition])
-        }
-        recomputeActiveShellTitleSlideDirection(
-            previousWindowIds: previousWindowIds,
-            previousActivePosition: previousActivePosition
-        )
-        recomputeUnreadPositions()
-        recomputeActiveShellTitle()
-        recomputeActiveShellContextLabels()
+        canonicalWindowIds = windowIds
+        shellTitlesByWindowID = shellTitlesByWindowID.filter { windowIds.contains($0.key) }
+        shellContextsByWindowID = shellContextsByWindowID.filter { windowIds.contains($0.key) }
+        applyOptimistic(windowIds: windowIds, activePosition: activePosition)
     }
 
     func applyOptimistic(windowIds: [Int], activePosition: Int) {
-        let previousWindowIds = displayedWindowIds
+        let previousWindowIDs = displayedWindowIDs
         let previousActivePosition = self.activePosition
-        if displayedWindowIds != windowIds {
-            displayedWindowIds = windowIds
-        }
-        let canonicalWindowIDSet = Set(canonicalWindowIds)
-        let nextProvisionalWindowIds = Set(windowIds.filter { !canonicalWindowIDSet.contains($0) })
-        if provisionalWindowIds != nextProvisionalWindowIds {
-            provisionalWindowIds = nextProvisionalWindowIds
-        }
-        if windowCount != displayedWindowIds.count {
-            windowCount = displayedWindowIds.count
-        }
-        let normalizedPosition = normalizedActivePosition(
-            activePosition,
-            windowCount: displayedWindowIds.count
-        )
-        if self.activePosition != normalizedPosition {
-            self.activePosition = normalizedPosition
+        displayedWindowIDs = windowIds
+        windowCount = windowIds.count
+        self.activePosition = windowIds.isEmpty ? 0 : min(max(activePosition, 0), windowIds.count - 1)
+        activeWindowId = windowIds.isEmpty ? nil : windowIds[self.activePosition]
+        if let activeWindowId {
+            unreadWindowIds.remove(activeWindowId)
         }
 
-        recomputeDisplayedStateSnapshots()
-
-        if self.activePosition < displayedWindowIds.count {
-            unreadWindowIds.remove(displayedWindowIds[self.activePosition])
-        }
-        recomputeActiveShellTitleSlideDirection(
-            previousWindowIds: previousWindowIds,
+        activeShellTitleSlideDirection = slideDirection(
+            previousWindowIDs: previousWindowIDs,
             previousActivePosition: previousActivePosition
         )
         recomputeUnreadPositions()
+        recomputeSpacebarShellCards()
         recomputeActiveShellTitle()
         recomputeActiveShellContextLabels()
     }
@@ -184,77 +122,44 @@ final class ShellIndicatorState {
     }
 
     func windowId(at position: Int) -> Int? {
-        guard position >= 0, position < displayedWindowIds.count else { return nil }
-        return displayedWindowIds[position]
+        guard position >= 0, position < displayedWindowIDs.count else { return nil }
+        return displayedWindowIDs[position]
     }
 
     func updateWindowTitle(windowID: Int, title: String) {
         guard shellTitleAIEnabled else { return }
         guard canonicalWindowIds.contains(windowID) else { return }
-        let isActiveWindow = windowID == activeWindowId
 
         let normalizedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if normalizedTitle.isEmpty {
-            if shellTitlesByWindowID.removeValue(forKey: windowID) != nil {
-                if isActiveWindow {
-                    setActiveShellTitleSlideDirection(.none)
-                }
-                recomputeDisplayedStateSnapshots()
-                recomputeActiveShellTitle()
-            }
-            return
+        let nextTitle = normalizedTitle.isEmpty ? nil : normalizedTitle
+        guard shellTitlesByWindowID[windowID] != nextTitle else { return }
+        shellTitlesByWindowID[windowID] = nextTitle
+        if windowID == activeWindowId {
+            activeShellTitleSlideDirection = .none
         }
-
-        if shellTitlesByWindowID[windowID] == normalizedTitle {
-            return
-        }
-
-        shellTitlesByWindowID[windowID] = normalizedTitle
-        if isActiveWindow {
-            setActiveShellTitleSlideDirection(.none)
-        }
-        recomputeDisplayedStateSnapshots()
+        recomputeSpacebarShellCards()
         recomputeActiveShellTitle()
     }
 
     func updateWindowWorkingDirectory(windowID: Int, workingDirectoryPath: String) {
         let normalizedPath = Self.normalizeWorkingDirectoryPath(workingDirectoryPath)
-        let existingContext = shellContextsByWindowID[windowID]
-        let existingBranchName: String?
-        if existingContext?.workingDirectoryPath == normalizedPath {
-            existingBranchName = existingContext?.branchName
-        } else {
-            existingBranchName = nil
-        }
+        let context = shellContextsByWindowID[windowID]
         updateWindowContext(
             windowID: windowID,
             workingDirectoryPath: normalizedPath,
-            branchName: existingBranchName
+            branchName: context?.workingDirectoryPath == normalizedPath ? context?.branchName : nil
         )
     }
 
     func updateWindowContext(windowID: Int, workingDirectoryPath: String, branchName: String?) {
         guard canonicalWindowIds.contains(windowID) else { return }
 
-        let normalizedPath = Self.normalizeWorkingDirectoryPath(workingDirectoryPath)
-        let normalizedBranchName = Self.normalizeBranchName(branchName)
-        let previousContext = shellContextsByWindowID[windowID]
-        let nextContext = ShellContext(
-            workingDirectoryPath: normalizedPath,
-            branchName: normalizedBranchName
+        shellContextsByWindowID[windowID] = ShellContext(
+            workingDirectoryPath: Self.normalizeWorkingDirectoryPath(workingDirectoryPath),
+            branchName: Self.normalizeBranchName(branchName)
         )
-
-        if previousContext == nextContext {
-            return
-        }
-
-        shellContextsByWindowID[windowID] = nextContext
-        if previousContext?.workingDirectoryPath != normalizedPath {
-            recomputeDisplayedStateSnapshots()
-        }
-        if windowID == activeWindowId {
-            recomputeActiveShellContextLabels()
-        }
+        recomputeSpacebarShellCards()
+        recomputeActiveShellContextLabels()
     }
 
     func reportSpacebarTitleCharacterLimit(_ maxCharacters: Int) {
@@ -267,9 +172,7 @@ final class ShellIndicatorState {
     func beginSwipeIndicatorEmphasis() {
         swipeEmphasisResetWorkItem?.cancel()
         swipeEmphasisResetWorkItem = nil
-        if !isSwipeEmphasized {
-            isSwipeEmphasized = true
-        }
+        isSwipeEmphasized = true
     }
 
     func updateActiveShellSwipePreview(translationX: CGFloat, viewWidth: CGFloat) {
@@ -319,183 +222,78 @@ final class ShellIndicatorState {
     }
 
     private func recomputeUnreadPositions() {
-        var positions: Set<Int> = []
-        for (i, id) in displayedWindowIds.enumerated() {
-            if unreadWindowIds.contains(id) {
-                positions.insert(i)
-            }
-        }
-        if unreadPositions != positions {
-            unreadPositions = positions
-        }
+        unreadPositions = Set(displayedWindowIDs.indices.filter { unreadWindowIds.contains(displayedWindowIDs[$0]) })
     }
 
-    private func recomputeDisplayedStateSnapshots() {
-        let nextActiveWindowID: Int?
-        if activePosition >= 0, activePosition < displayedWindowIds.count {
-            nextActiveWindowID = displayedWindowIds[activePosition]
-        } else {
-            nextActiveWindowID = nil
+    private func recomputeSpacebarShellCards() {
+        guard !displayedWindowIDs.isEmpty else {
+            spacebarShellCards = []
+            return
         }
-        if activeWindowId != nextActiveWindowID {
-            activeWindowId = nextActiveWindowID
-        }
-
-        let existingShellCards = displayedWindowIds.enumerated().map { position, windowID in
-            return SpacebarShellCard(
+        spacebarShellCards = displayedWindowIDs.enumerated().map { position, windowID in
+            SpacebarShellCard(
                 windowID: windowID,
                 position: position,
                 title: quickSwitcherCardTitle(windowID: windowID, position: position),
                 isActive: position == activePosition,
-                isProvisional: provisionalWindowIds.contains(windowID),
                 isCreatePlaceholder: false
             )
-        }
-
-        let nextSpacebarShellCards: [SpacebarShellCard]
-        if existingShellCards.isEmpty {
-            nextSpacebarShellCards = []
-        } else {
-            let createPlaceholderCard = SpacebarShellCard(
+        } + [
+            SpacebarShellCard(
                 windowID: Self.createShellPlaceholderWindowID,
-                position: existingShellCards.count,
+                position: displayedWindowIDs.count,
                 title: "",
                 isActive: false,
-                isProvisional: false,
                 isCreatePlaceholder: true
             )
-            nextSpacebarShellCards = existingShellCards + [createPlaceholderCard]
-        }
+        ]
+    }
 
-        if spacebarShellCards != nextSpacebarShellCards {
-            spacebarShellCards = nextSpacebarShellCards
-        }
+    private var confirmedActiveWindowID: Int? {
+        activeWindowId.flatMap { canonicalWindowIds.contains($0) ? $0 : nil }
     }
 
     private func recomputeActiveShellTitle() {
-        let nextTitle: String
-        let nextDirection: ShellTitleSlideDirection
-
-        guard shellTitleAIEnabled else {
-            nextTitle = ""
-            nextDirection = .none
-            applyActiveShellTitleState(nextTitle: nextTitle, nextDirection: nextDirection)
+        guard shellTitleAIEnabled, let confirmedActiveWindowID else {
+            activeShellTitle = ""
+            activeShellTitleSlideDirection = .none
             return
         }
-
-        guard activePosition >= 0, activePosition < displayedWindowIds.count else {
-            nextTitle = ""
-            nextDirection = .none
-            applyActiveShellTitleState(nextTitle: nextTitle, nextDirection: nextDirection)
-            return
-        }
-        let activeWindowID = displayedWindowIds[activePosition]
-        guard canonicalWindowIds.contains(activeWindowID) else {
-            nextTitle = ""
-            nextDirection = .none
-            applyActiveShellTitleState(nextTitle: nextTitle, nextDirection: nextDirection)
-            return
-        }
-        nextTitle = shellTitlesByWindowID[activeWindowID] ?? ""
-        nextDirection = activeShellTitleSlideDirection
-        applyActiveShellTitleState(nextTitle: nextTitle, nextDirection: nextDirection)
+        activeShellTitle = shellTitlesByWindowID[confirmedActiveWindowID] ?? ""
     }
 
     private func recomputeActiveShellContextLabels() {
-        guard activePosition >= 0, activePosition < displayedWindowIds.count else {
-            applyActiveShellContextLabels(workingDirectory: "", branch: "")
-            return
-        }
-        let activeWindowID = displayedWindowIds[activePosition]
-        guard canonicalWindowIds.contains(activeWindowID),
-              let context = shellContextsByWindowID[activeWindowID]
-        else {
-            applyActiveShellContextLabels(workingDirectory: "", branch: "")
-            return
-        }
-
-        let nextWorkingDirectory = Self.workingDirectoryLabel(from: context.workingDirectoryPath)
-        let nextBranch = context.branchName ?? ""
-        applyActiveShellContextLabels(
-            workingDirectory: nextWorkingDirectory,
-            branch: nextBranch
-        )
+        let context = confirmedActiveWindowID.flatMap { shellContextsByWindowID[$0] }
+        activeWorkingDirectoryLabel = context.map { Self.workingDirectoryLabel(from: $0.workingDirectoryPath) } ?? ""
+        activeGitBranchLabel = context?.branchName ?? ""
     }
 
-    private func recomputeActiveShellTitleSlideDirection(
-        previousWindowIds: [Int],
+    private func slideDirection(
+        previousWindowIDs: [Int],
         previousActivePosition: Int
-    ) {
-        guard previousActivePosition >= 0, previousActivePosition < previousWindowIds.count else {
-            setActiveShellTitleSlideDirection(.none)
-            return
-        }
-        guard activePosition >= 0, activePosition < displayedWindowIds.count else {
-            setActiveShellTitleSlideDirection(.none)
-            return
+    ) -> ShellTitleSlideDirection {
+        guard previousWindowIDs.indices.contains(previousActivePosition),
+              let activeWindowId,
+              previousWindowIDs[previousActivePosition] != activeWindowId else {
+            return .none
         }
 
-        let previousWindowID = previousWindowIds[previousActivePosition]
-        let newWindowID = displayedWindowIds[activePosition]
-        guard previousWindowID != newWindowID else {
-            setActiveShellTitleSlideDirection(.none)
-            return
-        }
-
-        if let newIndexInPrevious = previousWindowIds.firstIndex(of: newWindowID) {
-            let delta = newIndexInPrevious - previousActivePosition
-            if delta == 1 {
-                setActiveShellTitleSlideDirection(.forward)
-                return
+        if let indexInPrevious = previousWindowIDs.firstIndex(of: activeWindowId) {
+            switch indexInPrevious - previousActivePosition {
+            case 1:
+                return .forward
+            case -1:
+                return .backward
+            default:
+                return .none
             }
-            if delta == -1 {
-                setActiveShellTitleSlideDirection(.backward)
-                return
-            }
-            setActiveShellTitleSlideDirection(.none)
-            return
         }
 
-        let didAppendOneWindow =
-            displayedWindowIds.count == previousWindowIds.count + 1 &&
-            displayedWindowIds.starts(with: previousWindowIds)
-        let movedOneStepForward = activePosition == previousActivePosition + 1
-        if didAppendOneWindow && movedOneStepForward && activePosition == displayedWindowIds.count - 1 {
-            setActiveShellTitleSlideDirection(.forward)
-            return
-        }
-
-        setActiveShellTitleSlideDirection(.none)
-    }
-
-    private func applyActiveShellTitleState(
-        nextTitle: String,
-        nextDirection: ShellTitleSlideDirection
-    ) {
-        if activeShellTitle != nextTitle {
-            activeShellTitle = nextTitle
-        }
-        setActiveShellTitleSlideDirection(nextDirection)
-    }
-
-    private func setActiveShellTitleSlideDirection(_ direction: ShellTitleSlideDirection) {
-        if activeShellTitleSlideDirection != direction {
-            activeShellTitleSlideDirection = direction
-        }
-    }
-
-    private func applyActiveShellContextLabels(workingDirectory: String, branch: String) {
-        if activeWorkingDirectoryLabel != workingDirectory {
-            activeWorkingDirectoryLabel = workingDirectory
-        }
-        if activeGitBranchLabel != branch {
-            activeGitBranchLabel = branch
-        }
-    }
-
-    private func normalizedActivePosition(_ proposed: Int, windowCount: Int) -> Int {
-        guard windowCount > 0 else { return 0 }
-        return min(max(proposed, 0), windowCount - 1)
+        let appendedOneWindow = displayedWindowIDs.count == previousWindowIDs.count + 1
+            && displayedWindowIDs.starts(with: previousWindowIDs)
+        return appendedOneWindow
+            && activePosition == previousActivePosition + 1
+            && activePosition == displayedWindowIDs.count - 1 ? .forward : .none
     }
 
     private func quickSwitcherCardTitle(windowID: Int, position: Int) -> String {
