@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+products="${1:?Name the build products directory to fill from this workflow run}"
+staging="$(mktemp -d)"
+trap 'rm -rf "$staging"' EXIT
+until gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name simulator-build --dir "$staging" 2>/dev/null; do
+  build=$(gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --json jobs --jq '.jobs[] | select(.name == "ios-build") | .conclusion' || true)
+  [[ $build != failure ]] || { echo "ios-build failed, so there is nothing to run." >&2; exit 1; }
+  sleep 10
+done
+mkdir -p "$products"
+tar -xf "$staging/simulator-build.tar.zst" -C "$products"

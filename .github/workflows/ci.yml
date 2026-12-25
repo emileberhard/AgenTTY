@@ -71,17 +71,46 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest discover -s scripts/tests -v
 
-  ios-tests:
+  ios-build:
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: scripts/select-xcode
-      - run: scripts/ios-public test
+      - run: scripts/ios-public build-tests
+      - run: tar --zstd --exclude '*.swiftmodule' -cf "$RUNNER_TEMP/simulator-build.tar.zst" -C .local/DerivedData/Build/Products .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: simulator-build
+          path: ${{ runner.temp }}/simulator-build.tar.zst
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
       - name: Compile the live LLM integration tests without running them
         run: scripts/ios-public build-llm-tests
+
+  ios-tests:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/select-xcode
+      - name: Boot the simulator while ios-build compiles
+        run: |
+          simulator=$(AGENTTY_RELEASE_IOS_SIMULATOR_RUNTIME=latest scripts/resolve-release-simulator)
+          echo "SIMULATOR=$simulator" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$simulator" -b
+      - run: scripts/await-simulator-build .local/simulator-build/Build/Products
+      - run: xcodebuild test-without-building -xctestrun .local/simulator-build/Build/Products/*.xctestrun -destination "platform=iOS Simulator,id=$SIMULATOR"
 
   ios-archive:
     runs-on: xcode-27
@@ -111,11 +140,19 @@ jobs:
   capture:
     needs: changes
     if: needs.changes.outputs.capture == 'true'
+    strategy:
+      matrix:
+        display: [IPHONE_DYNAMIC_ISLAND_LARGE_PROFILE, IPAD_13_PROFILE]
     runs-on: xcode-27
-    timeout-minutes: 40
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: scripts/select-xcode
-      - run: AppStore/capture app-store
+      - run: AppStore/capture app-store --display ${{ matrix.display }} --built-by-run
