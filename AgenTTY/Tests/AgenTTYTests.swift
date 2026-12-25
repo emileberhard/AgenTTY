@@ -1023,75 +1023,27 @@ struct AgenTTYTests {
 
     @MainActor
     @Test
-    func backspaceRepeatAccelerationIsMonotonicAndCappedAfterRamp() {
-        guard case .accelerated(let behavior) = KeyAction.backspace.repeatBehavior else {
-            Issue.record("backspace should use accelerated repeat behavior")
-            return
-        }
-
+    func backspaceRepeatAcceleratesAndCapsAtTenSeconds() throws {
+        let backspace = try #require(KeyAction.backspace.repeatBehavior)
+        #expect(backspace.initialDelay == 0.25)
+        #expect(backspace.hapticMinimumInterval == 0.045)
         let checkpoints: [TimeInterval] = [0, 0.5, 1, 2, 4, 6, 8, 10, 12]
-        let intervals = checkpoints.map { behavior.interval(forHoldDuration: $0) }
-
-        for index in 1..<intervals.count {
-            #expect(intervals[index] <= intervals[index - 1] + 0.000_001)
+        let intervals = checkpoints.map { backspace.interval(forHoldDuration: $0) }
+        #expect(intervals[0] == 1.0 / 14)
+        for index in 1..<8 {
+            #expect(intervals[index] < intervals[index - 1])
         }
-
-        #expect(abs(intervals[7] - intervals[8]) <= 0.000_000_1)
+        #expect(abs(intervals[7] - 1.0 / 140) < 0.000_000_1)
+        #expect(intervals[8] == intervals[7])
     }
 
     @MainActor
     @Test
-    func backspaceRepeatHitsConfiguredPeakAtTenSeconds() {
-        guard case .accelerated(let behavior) = KeyAction.backspace.repeatBehavior else {
-            Issue.record("backspace should use accelerated repeat behavior")
-            return
-        }
-
-        let peakInterval = 1 / behavior.maximumRatePerSecond
-        #expect(abs(behavior.maximumRatePerSecond - 140) <= 0.000_000_1)
-        #expect(abs(behavior.interval(forHoldDuration: 10) - peakInterval) <= 0.000_000_1)
-        #expect(abs(behavior.interval(forHoldDuration: 16) - peakInterval) <= 0.000_000_1)
-    }
-
-    @MainActor
-    @Test
-    func standardRepeatProfileIsUnchangedForCharacterKeys() {
-        guard case .fixed(let behavior) = KeyAction.character("x").repeatBehavior else {
-            Issue.record("character keys should use fixed repeat behavior")
-            return
-        }
-
-        #expect(abs(behavior.initialDelay - 0.45) <= 0.000_000_1)
-        #expect(abs(behavior.interval - 0.065) <= 0.000_000_1)
-    }
-
-    @MainActor
-    @Test
-    func repeatAccelerationCurveReachesConfiguredMultiplierAtTenSeconds() {
-        let curve = RepeatAccelerationCurve(
-            rampDuration: 10,
-            curveFactor: 2.4,
-            maximumMultiplier: 10
-        )
-
-        #expect(abs(curve.multiplier(forHoldDuration: 0) - 1) <= 0.000_000_1)
-        #expect(abs(curve.multiplier(forHoldDuration: 10) - 10) <= 0.000_000_1)
-        #expect(abs(curve.multiplier(forHoldDuration: 14) - 10) <= 0.000_000_1)
-    }
-
-    @MainActor
-    @Test
-    func directionPadDistanceScaledRateMapsTriggerToQuarterAndCapToTen() {
-        let distanceRate = DistanceScaledRepeatBaseRate(
-            triggerDistance: 25,
-            maxDistanceForRateGain: 300,
-            minimumRatePerSecond: 0.25,
-            maximumRatePerSecond: 10
-        )
-
-        #expect(abs(distanceRate.rate(forDistanceFromCenter: 25) - 0.25) <= 0.000_000_1)
-        #expect(abs(distanceRate.rate(forDistanceFromCenter: 325) - 10) <= 0.000_000_1)
-        #expect(abs(distanceRate.rate(forDistanceFromCenter: 420) - 10) <= 0.000_000_1)
+    func characterRepeatStaysFixed() throws {
+        let character = try #require(KeyAction.character("x").repeatBehavior)
+        #expect(character.initialDelay == 0.45)
+        #expect(character.interval(forHoldDuration: 0) == 0.065)
+        #expect(character.interval(forHoldDuration: 12) == 0.065)
     }
 
     @MainActor

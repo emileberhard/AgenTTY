@@ -40,35 +40,22 @@ private enum DirectionPadSpeedTier: Int, Comparable {
     case second = 2
     case third = 3
 
-    private static let minimumBaseRatePerSecond: Double = 1.0
-    private static let maximumBaseRatePerSecond: Double = 11.0
-    private static let midpointBaseRatePerSecond: Double =
-        (minimumBaseRatePerSecond + maximumBaseRatePerSecond) / 2
-
     static func < (lhs: DirectionPadSpeedTier, rhs: DirectionPadSpeedTier) -> Bool {
         lhs.rawValue < rhs.rawValue
     }
 
     var baseRatePerSecond: Double {
         switch self {
-        case .first:
-            return Self.minimumBaseRatePerSecond
-        case .second:
-            return Self.midpointBaseRatePerSecond
-        case .third:
-            return Self.maximumBaseRatePerSecond
+        case .first: 1
+        case .second: 6
+        case .third: 11
         }
     }
 }
 
-private struct DirectionPadDirectionResolution {
+private struct DirectionPadMovement: Equatable {
     let direction: DirectionPadDirection
-    let distanceFromCenter: CGFloat
-}
-
-private enum DirectionPadRepeatMode {
-    case waitingInitialDelay
-    case active
+    let speed: DirectionPadSpeedTier
 }
 
 struct DirectionalPadKeyButton: View {
@@ -80,9 +67,8 @@ struct DirectionalPadKeyButton: View {
     let visualInvalidationGeneration: UInt64
 
     @State private var isPressed = false
-    @State private var activeDirection: DirectionPadDirection?
-    @State private var activeSpeedTier: DirectionPadSpeedTier?
-    @State private var repeatMode: DirectionPadRepeatMode?
+    @State private var movement: DirectionPadMovement?
+    @State private var waitingForInitialRepeat = false
     @State private var repeatEngine = KeyboardRepeatEngine()
     private let cornerRadius: CGFloat = 5
     private let expandedScale: CGFloat = 0.85
@@ -93,11 +79,6 @@ struct DirectionalPadKeyButton: View {
     private let chevronTrailSpacingBase: CGFloat = 16
     private let secondChevronThreshold: CGFloat = 1.0 / 3.0
     private let thirdChevronThreshold: CGFloat = 2.0 / 3.0
-    private let repeatAccelerationCurve = RepeatAccelerationCurve(
-        rampDuration: 10,
-        curveFactor: 2.4,
-        maximumMultiplier: 10
-    )
 
     private let armSpreadBase: CGFloat = 62
     private let expandedDiameterBase: CGFloat = 185
@@ -164,7 +145,7 @@ struct DirectionalPadKeyButton: View {
                 .onChanged(handleDragChanged)
                 .onEnded { _ in endPress() }
         )
-        .animation(.interpolatingSpring(stiffness: 400, damping: 22), value: activeDirection)
+        .animation(.interpolatingSpring(stiffness: 400, damping: 22), value: movement?.direction)
         .onChange(of: keyboardState.pressCancellationGeneration) { _, _ in
             endPress()
         }
@@ -196,8 +177,8 @@ struct DirectionalPadKeyButton: View {
     }
 
     private func directionArrow(_ direction: DirectionPadDirection) -> some View {
-        let isActive = direction == activeDirection
-        let chevronCount = isActive ? (activeSpeedTier?.rawValue ?? 1) : 1
+        let isActive = direction == movement?.direction
+        let chevronCount = isActive ? (movement?.speed.rawValue ?? 1) : 1
         return ZStack {
             ForEach(Array((0..<chevronCount).reversed()), id: \.self) { index in
                 Image(systemName: direction.chevronName)
@@ -230,62 +211,34 @@ struct DirectionalPadKeyButton: View {
         guard keyboardState.isInputEnabled else { return }
 
         if !isPressed {
-            beginPress()
+            isPressed = true
+            inputRouter.setDirectionalPadInteractionActive(true)
+            AppHaptics.shared.playKeyTap(style: definition.style)
         }
-        updateActiveDirection(for: value.location)
-    }
 
-    private func beginPress() {
-        isPressed = true
-        activeDirection = nil
-        activeSpeedTier = nil
-        inputRouter.setDirectionalPadInteractionActive(true)
-        AppHaptics.shared.playKeyTap(style: definition.style)
-    }
-
-    private func updateActiveDirection(for location: CGPoint) {
-        let resolution = directionResolution(for: location)
-        guard let resolution else {
-            activeDirection = nil
-            activeSpeedTier = nil
-            stopRepeatTimer()
+        guard let next = movement(at: value.location) else {
+            stopMoving()
             return
         }
 
-        let nextSpeedTier = speedTier(forDistanceFromCenter: resolution.distanceFromCenter)
-
-        if resolution.direction == activeDirection {
-            updateSpeedTier(nextSpeedTier, emitsInitialHaptic: false)
-            maybePromoteToImmediateRepeat(for: resolution.direction, speedTier: nextSpeedTier)
-            return
+        guard next != movement else { return }
+        let previous = movement
+        movement = next
+        if let previous, previous.direction == next.direction {
+            if next.speed > previous.speed {
+                emitSpeedTierHaptic(next.speed)
+            }
+            guard waitingForInitialRepeat, next.speed >= .second else { return }
+        } else {
+            emitSpeedTierHaptic(next.speed)
+            emitDirectionPress(next.direction)
         }
-
-        activeDirection = resolution.direction
-        activeSpeedTier = nil
-        repeatMode = nil
-        updateSpeedTier(nextSpeedTier, emitsInitialHaptic: true)
-        emitDirectionPress(resolution.direction)
-        startRepeatTimer(for: resolution.direction, speedTier: nextSpeedTier)
+        startRepeatTimer(for: next)
     }
 
     private func emitDirectionPress(_ direction: DirectionPadDirection) {
         AppHaptics.shared.play(.directionStepTick)
         inputRouter.handleKeyAction(direction.action, keyboardState: keyboardState)
-    }
-
-    private func updateSpeedTier(_ nextSpeedTier: DirectionPadSpeedTier, emitsInitialHaptic: Bool) {
-        let previousSpeedTier = activeSpeedTier
-        activeSpeedTier = nextSpeedTier
-
-        if let previousSpeedTier {
-            guard nextSpeedTier > previousSpeedTier else { return }
-            emitSpeedTierHaptic(nextSpeedTier)
-            return
-        }
-
-        if emitsInitialHaptic {
-            emitSpeedTierHaptic(nextSpeedTier)
-        }
     }
 
     private func emitSpeedTierHaptic(_ speedTier: DirectionPadSpeedTier) {
@@ -301,14 +254,17 @@ struct DirectionalPadKeyButton: View {
 
     private func endPress() {
         isPressed = false
-        activeDirection = nil
-        activeSpeedTier = nil
-        repeatMode = nil
         inputRouter.setDirectionalPadInteractionActive(false)
-        stopRepeatTimer()
+        stopMoving()
     }
 
-    private func directionResolution(for location: CGPoint) -> DirectionPadDirectionResolution? {
+    private func stopMoving() {
+        movement = nil
+        waitingForInitialRepeat = false
+        repeatEngine.stop()
+    }
+
+    private func movement(at location: CGPoint) -> DirectionPadMovement? {
         let center = CGPoint(x: width / 2, y: keyHeight / 2)
         let deltaX = location.x - center.x
         let deltaY = location.y - center.y
@@ -321,52 +277,25 @@ struct DirectionalPadKeyButton: View {
         } else {
             direction = deltaY >= 0 ? .down : .up
         }
-        return DirectionPadDirectionResolution(
-            direction: direction,
-            distanceFromCenter: magnitude
-        )
+        return DirectionPadMovement(direction: direction, speed: speedTier(forDistanceFromCenter: magnitude))
     }
 
-    private func currentDirectionalRate(forHoldDuration holdDuration: TimeInterval) -> Double {
-        let baseRate = (activeSpeedTier ?? .first).baseRatePerSecond
-        let multiplier = repeatAccelerationCurve.multiplier(forHoldDuration: holdDuration)
-        return baseRate * multiplier
-    }
-
-    private func startRepeatTimer(for direction: DirectionPadDirection, speedTier: DirectionPadSpeedTier) {
-        let initialDelay = speedTier >= .second ? 0 : repeatInitialDelay
-        startRepeatTimer(for: direction, initialDelay: initialDelay)
-    }
-
-    private func startRepeatTimer(for direction: DirectionPadDirection, initialDelay: TimeInterval) {
-        stopRepeatTimer()
-        repeatMode = initialDelay > 0 ? .waitingInitialDelay : .active
+    private func startRepeatTimer(for initial: DirectionPadMovement) {
+        waitingForInitialRepeat = initial.speed == .first
         repeatEngine.start(
-            initialDelay: initialDelay,
+            initialDelay: waitingForInitialRepeat ? repeatInitialDelay : 0,
             hapticMinimumInterval: nil
         ) { holdDuration in
-            guard self.activeDirection == direction else { return nil }
-            guard self.isPressed else { return nil }
-            guard self.keyboardState.isInputEnabled else { return nil }
-            self.repeatMode = .active
-            let repeatRate = self.currentDirectionalRate(forHoldDuration: holdDuration)
-            self.emitDirectionPress(direction)
-            return RepeatTickStep(nextDelay: 1 / repeatRate, emitsHaptic: false)
+            guard let movement = self.movement, movement.direction == initial.direction,
+                  self.isPressed, self.keyboardState.isInputEnabled else { return nil }
+            self.waitingForInitialRepeat = false
+            let interval = KeyRepeatBehavior.acceleratedInterval(
+                baseRatePerSecond: movement.speed.baseRatePerSecond,
+                holdDuration: holdDuration
+            )
+            self.emitDirectionPress(movement.direction)
+            return RepeatTickStep(nextDelay: interval, emitsHaptic: false)
         }
-    }
-
-    private func maybePromoteToImmediateRepeat(
-        for direction: DirectionPadDirection,
-        speedTier: DirectionPadSpeedTier
-    ) {
-        guard speedTier >= .second else { return }
-        guard repeatMode == .waitingInitialDelay else { return }
-        startRepeatTimer(for: direction, initialDelay: 0)
-    }
-
-    private func stopRepeatTimer() {
-        repeatMode = nil
-        repeatEngine.stop()
     }
 
     private func distanceProgress(for distanceFromCenter: CGFloat) -> CGFloat {
