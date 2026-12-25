@@ -11,7 +11,6 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     private let hostStore: AgenTTYHostStore
     private let trustedHostKeyStore: AgenTTYTrustedHostKeyStore
     private let analyticsClient: AgenTTYAnalyticsClient
-    private let maxTmuxShellCount = 10
     private let swipeDirectionThreshold: CGFloat = 10
     private let swipeCommitProgressThreshold: CGFloat = 0.3
     private let swipeCommitVelocityThreshold: CGFloat = 500
@@ -26,8 +25,7 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     private var geometryVerifyResyncGeneration: UInt = 0
     private var lastAppliedSurfaceGeometry: SurfaceGeometry?
     private var lastSyncedTerminalWindowSignature: TerminalWindowSyncSignature?
-    private var appliedTerminalFontSize = TerminalFontSizeSetting.persistedValue()
-    private var hasAppliedTerminalFontSizeAtLeastOnce = false
+    private var appliedTerminalFontSize: Double?
     private var isDirectionalPadCursorStyleActive = false
     private weak var shellState: ShellIndicatorState?
     private weak var hardwareInputRouter: TerminalInputRouter?
@@ -41,8 +39,6 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     /// generic hardware-key path so we can disambiguate tap vs hold.
     private static let capsLockHoldThreshold: TimeInterval = 0.2
     private var capsLockHoldTimer: Timer?
-    private var capsLockIsPressed = false
-    private var capsLockEnteredPushToTalk = false
 
     /// True only while `KeyboardSurfaceMode` is `.systemKeyboard`, i.e. the user
     /// picked the system keyboard *and* nothing else is suppressing it. Drives
@@ -367,13 +363,13 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
         }
     }
 
-    func applyTerminalFontSize(_ fontSize: Double, force: Bool = false) {
+    func applyTerminalFontSize(_ fontSize: Double) {
         guard let surface = unsafe ghosttySurface else { return }
 
         let quantizedFontSize = TerminalFontSizeSetting.quantized(fontSize)
-        let shouldForce = force || !hasAppliedTerminalFontSizeAtLeastOnce
-        if !shouldForce {
-            guard !TerminalFontSizeSetting.approximatelyEqual(quantizedFontSize, appliedTerminalFontSize) else { return }
+        if let appliedTerminalFontSize,
+           TerminalFontSizeSetting.approximatelyEqual(quantizedFontSize, appliedTerminalFontSize) {
+            return
         }
 
         let action = "set_font_size:\(TerminalFontSizeSetting.formattedValue(quantizedFontSize))"
@@ -404,7 +400,6 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
         }
 
         appliedTerminalFontSize = quantizedFontSize
-        hasAppliedTerminalFontSizeAtLeastOnce = true
         EsmaLog.ghostty.info(
             "applied live terminal font size points=\(TerminalFontSizeSetting.formattedValue(quantizedFontSize), privacy: .public)"
         )
@@ -513,27 +508,14 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     }
 
     func attachShellState(_ state: ShellIndicatorState) {
-        self.shellState = state
-        pendingOptimisticShellStates.removeAll(keepingCapacity: false)
-        didConsumePendingOptimisticStateOnLastCanonicalUpdate = false
-        syncPredictedShellState(windowIds: state.displayedWindowIDs, activePosition: state.activePosition)
-        lastAppliedCanonicalShellStateSignature = canonicalShellStateSignature(
-            windowIds: state.displayedWindowIDs,
-            activePosition: state.activePosition
-        )
-        bridge?.shellStateDidChange = { [weak self, weak state] windowCount, activePosition, windowIds in
-            guard let self else { return }
-            if self.shouldSuppressCanonicalShellState(windowIds: windowIds, activePosition: activePosition) {
-                return
-            }
-            guard self.shouldApplyCanonicalShellState(windowIds: windowIds, activePosition: activePosition) else {
-                return
-            }
-            self.syncPredictedShellState(windowIds: windowIds, activePosition: activePosition)
-            state?.update(windowCount: windowCount, activePosition: activePosition, windowIds: windowIds)
+        guard shellState !== state else { return }
+        shellState = state
+        state.finishSwipes()
+        bridge?.shellStateDidChange = { [weak state] _, activePosition, windowIds in
+            state?.update(ShellSelection(windowIds: windowIds, activePosition: activePosition))
         }
-        bridge?.tmuxShellSwipeDidComplete = { [weak self] didApplyCanonicalState in
-            self?.handleCompletedSwipeCommand(didApplyCanonicalState: didApplyCanonicalState)
+        bridge?.tmuxShellSwipesDidEnd = { [weak state] in
+            state?.finishSwipes()
         }
         bridge?.shellTitleDidChange = { [weak state] windowID, title in
             state?.updateWindowTitle(windowID: windowID, title: title)
@@ -599,29 +581,17 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
 
     func insertClipboardText(_ text: String, fallbackBytes: [UInt8]) {
         guard !text.isEmpty else { return }
-        guard let bridge else {
-            sendTerminalBytes(fallbackBytes)
-            return
-        }
-        bridge.insertClipboardText(text, fallbackBytes: fallbackBytes)
+        bridge?.insertClipboardText(text, fallbackBytes: fallbackBytes)
     }
 
     func insertClipboardImages(_ imagePayloads: [TerminalClipboardImagePayload], fallbackBytes: [UInt8]) {
         guard !imagePayloads.isEmpty else { return }
-        guard let bridge else {
-            sendTerminalBytes(fallbackBytes)
-            return
-        }
-        bridge.insertClipboardImages(imagePayloads, fallbackBytes: fallbackBytes)
+        bridge?.insertClipboardImages(imagePayloads, fallbackBytes: fallbackBytes)
     }
 
     func insertClipboardFiles(_ fileProviders: [any TerminalClipboardItemProvider], fallbackBytes: [UInt8]) {
         guard !fileProviders.isEmpty else { return }
-        guard let bridge else {
-            sendTerminalBytes(fallbackBytes)
-            return
-        }
-        bridge.insertClipboardFiles(fileProviders, fallbackBytes: fallbackBytes)
+        bridge?.insertClipboardFiles(fileProviders, fallbackBytes: fallbackBytes)
     }
 
     func setDirectionalPadCursorStyle(active: Bool) {
@@ -726,14 +696,11 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
 
     private func beginCapsLockDictationGesture() {
         cancelCapsLockHoldTimer()
-        capsLockIsPressed = true
-        capsLockEnteredPushToTalk = false
         let timer = Timer(timeInterval: Self.capsLockHoldThreshold, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self,
-                      self.capsLockIsPressed,
+                      self.capsLockHoldTimer != nil,
                       let router = self.hardwareInputRouter else { return }
-                self.capsLockEnteredPushToTalk = true
                 router.handleHardwareKey(action: .dictation, modifiers: [])
             }
         }
@@ -742,15 +709,11 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     }
 
     private func endCapsLockDictationGesture() {
-        let wasPushToTalk = capsLockEnteredPushToTalk
         cancelCapsLockHoldTimer()
-        capsLockIsPressed = false
-        capsLockEnteredPushToTalk = false
         guard let router = hardwareInputRouter else { return }
         // Tap (timer canceled before fire): single toggle = start (or stop the
         // previous tap-toggled session). Push-to-talk: timer already started
         // dictation on hold; release toggles to stop+transcribe.
-        _ = wasPushToTalk
         router.handleHardwareKey(action: .dictation, modifiers: [])
     }
 
@@ -820,32 +783,18 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
 
     private var swipeSnapshotView: UIView?
     private var swipeMaskingView: UIView?
-    private var isWaitingForSwipeData = false
     private var swipeDataTimeoutWorkItem: DispatchWorkItem?
-    private var predictedShellWindowIds: [Int]?
-    private var predictedShellActivePosition: Int?
-    private var pendingOptimisticShellStates: [(windowIds: [Int], activePosition: Int)] = []
-    private var didConsumePendingOptimisticStateOnLastCanonicalUpdate = false
-    private var nextProvisionalWindowID = -1
-    private var lastAppliedCanonicalShellStateSignature: CanonicalShellStateSignature?
 
     func canSwipeShell(in direction: TerminalShellSwipeDirection) -> Bool {
         // Swiping drives tmux over the live transport. While the host is gone
         // the gesture must not start at all, so the terminal never looks like a
         // connected session.
         guard bridge?.hostConnectionPhase.allowsHostInteraction == true else { return false }
-        guard let predictedState = predictedShellState else { return true }
-        if direction == .backward {
-            return predictedState.activePosition > 0
-        }
-        let lastPosition = max(predictedState.windowIds.count - 1, 0)
-        return predictedState.activePosition < lastPosition || predictedState.windowIds.count < maxTmuxShellCount
+        return shellState?.canSwipe(direction) ?? true
     }
 
     func beginShellSwipePan() {
-        shellState?.beginSwipeIndicatorEmphasis()
         shellState?.updateActiveShellSwipeReleaseVelocity(velocityX: 0)
-        shellState?.updateActiveShellSwipePreview(translationX: 0, viewWidth: bounds.width)
         cancelSwipeDataWait()
         clearSwipeOverlay()
 
@@ -870,7 +819,6 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     }
 
     func endShellSwipePan(translationX: CGFloat, velocityX: CGFloat) {
-        shellState?.endSwipeIndicatorEmphasis()
         let width = bounds.width
         guard width > 0 else {
             cancelSwipeCommitAnimation()
@@ -911,7 +859,7 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     }
 
     private func handleTerminalDataDidUpdate() {
-        guard isWaitingForSwipeData else { return }
+        guard swipeDataTimeoutWorkItem != nil else { return }
         cancelSwipeDataWait()
 
         guard let mask = swipeMaskingView else { return }
@@ -934,17 +882,16 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     private func startCommittedShellSwipe(_ direction: TerminalShellSwipeDirection) {
         // Dispatch tmux navigation only after commit; canceled drags stay non-mutating.
         guard let bridge, bridge.navigateTmuxShell(direction) else {
-            shellState?.cancelActiveShellSwipePreview()
+            shellState?.updateActiveShellSwipeReleaseVelocity(velocityX: 0)
             clearSwipeMask()
             return
         }
 
-        applyPredictedSwipe(direction)
+        shellState?.predictSwipe(direction)
 
         guard swipeMaskingView != nil else { return }
 
         cancelSwipeDataWait()
-        isWaitingForSwipeData = true
         let work = DispatchWorkItem { [weak self] in
             self?.handleTerminalDataDidUpdate()
         }
@@ -968,7 +915,7 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
 
     private func cancelSwipeCommitAnimation() {
         cancelSwipeDataWait()
-        shellState?.cancelActiveShellSwipePreview()
+        shellState?.updateActiveShellSwipeReleaseVelocity(velocityX: 0)
 
         guard let snapshot = swipeSnapshotView else {
             clearSwipeOverlay()
@@ -983,7 +930,6 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     }
 
     private func cancelSwipeDataWait() {
-        isWaitingForSwipeData = false
         swipeDataTimeoutWorkItem?.cancel()
         swipeDataTimeoutWorkItem = nil
     }
@@ -1001,179 +947,6 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     private func clearSwipeMask() {
         swipeMaskingView?.removeFromSuperview()
         swipeMaskingView = nil
-    }
-
-    private var predictedShellState: (windowIds: [Int], activePosition: Int)? {
-        guard let shellState else { return nil }
-
-        let sourceWindowIds = predictedShellWindowIds ?? shellState.displayedWindowIDs
-        let normalizedWindowIds = boundedWindowIds(sourceWindowIds)
-        let proposedActivePosition = predictedShellActivePosition ?? shellState.activePosition
-        return (
-            windowIds: normalizedWindowIds,
-            activePosition: normalizedActivePosition(proposedActivePosition, windowCount: normalizedWindowIds.count)
-        )
-    }
-
-    private func syncPredictedShellState(windowIds: [Int], activePosition: Int) {
-        let normalizedWindowIds = boundedWindowIds(windowIds)
-        predictedShellWindowIds = normalizedWindowIds
-        predictedShellActivePosition = normalizedActivePosition(
-            activePosition,
-            windowCount: normalizedWindowIds.count
-        )
-    }
-
-    private func applyPredictedSwipe(_ direction: TerminalShellSwipeDirection) {
-        guard var predictedShellState else { return }
-
-        switch direction {
-        case .forward:
-            let lastPosition = max(predictedShellState.windowIds.count - 1, 0)
-            if predictedShellState.activePosition < lastPosition {
-                predictedShellState.activePosition += 1
-            } else if predictedShellState.windowIds.count < maxTmuxShellCount {
-                let provisionalWindowID = allocateProvisionalWindowID(avoiding: predictedShellState.windowIds)
-                predictedShellState.windowIds.append(provisionalWindowID)
-                predictedShellState.activePosition = max(predictedShellState.windowIds.count - 1, 0)
-            }
-        case .backward:
-            if predictedShellState.activePosition > 0 {
-                predictedShellState.activePosition -= 1
-            }
-        }
-
-        syncPredictedShellState(
-            windowIds: predictedShellState.windowIds,
-            activePosition: predictedShellState.activePosition
-        )
-        markPendingOptimisticShellState(
-            windowIds: predictedShellState.windowIds,
-            activePosition: predictedShellState.activePosition
-        )
-        shellState?.applyOptimistic(
-            windowIds: predictedShellState.windowIds,
-            activePosition: predictedShellState.activePosition
-        )
-    }
-
-    private func markPendingOptimisticShellState(windowIds: [Int], activePosition: Int) {
-        let normalizedWindowIds = boundedWindowIds(windowIds)
-        let normalizedPosition = normalizedActivePosition(
-            activePosition,
-            windowCount: normalizedWindowIds.count
-        )
-        pendingOptimisticShellStates.append(
-            (windowIds: normalizedWindowIds, activePosition: normalizedPosition)
-        )
-        if pendingOptimisticShellStates.count > maxTmuxShellCount {
-            let overflow = pendingOptimisticShellStates.count - maxTmuxShellCount
-            pendingOptimisticShellStates.removeFirst(overflow)
-        }
-    }
-
-    private func shouldSuppressCanonicalShellState(windowIds: [Int], activePosition: Int) -> Bool {
-        guard !pendingOptimisticShellStates.isEmpty else {
-            didConsumePendingOptimisticStateOnLastCanonicalUpdate = false
-            return false
-        }
-
-        let normalizedWindowIds = boundedWindowIds(windowIds)
-        let normalizedPosition = normalizedActivePosition(
-            activePosition,
-            windowCount: normalizedWindowIds.count
-        )
-        if let matchedIndex = pendingOptimisticShellStates.firstIndex(where: {
-            $0.windowIds == normalizedWindowIds && $0.activePosition == normalizedPosition
-        }) {
-            pendingOptimisticShellStates.removeFirst(matchedIndex + 1)
-            didConsumePendingOptimisticStateOnLastCanonicalUpdate = true
-            return !pendingOptimisticShellStates.isEmpty
-        }
-
-        guard let latestPendingState = pendingOptimisticShellStates.last else {
-            didConsumePendingOptimisticStateOnLastCanonicalUpdate = false
-            return false
-        }
-
-        let canonicalShapeMatchesLatestPending =
-            latestPendingState.windowIds.count == normalizedWindowIds.count &&
-            latestPendingState.activePosition == normalizedPosition
-        if canonicalShapeMatchesLatestPending {
-            pendingOptimisticShellStates.removeAll(keepingCapacity: false)
-            didConsumePendingOptimisticStateOnLastCanonicalUpdate = true
-            return false
-        }
-
-        didConsumePendingOptimisticStateOnLastCanonicalUpdate = false
-        return true
-    }
-
-    private func handleCompletedSwipeCommand(didApplyCanonicalState: Bool) {
-        shellState?.cancelActiveShellSwipePreview()
-        if didApplyCanonicalState {
-            if didConsumePendingOptimisticStateOnLastCanonicalUpdate {
-                didConsumePendingOptimisticStateOnLastCanonicalUpdate = false
-                return
-            }
-            dropFirstPendingOptimisticShellState()
-            return
-        }
-
-        didConsumePendingOptimisticStateOnLastCanonicalUpdate = false
-        dropFirstPendingOptimisticShellState()
-    }
-
-    private func dropFirstPendingOptimisticShellState() {
-        guard !pendingOptimisticShellStates.isEmpty else {
-            didConsumePendingOptimisticStateOnLastCanonicalUpdate = false
-            return
-        }
-        pendingOptimisticShellStates.removeFirst()
-        didConsumePendingOptimisticStateOnLastCanonicalUpdate = false
-    }
-
-    private func boundedWindowIds(_ windowIds: [Int]) -> [Int] {
-        Array(windowIds.prefix(maxTmuxShellCount))
-    }
-
-    private func canonicalShellStateSignature(
-        windowIds: [Int],
-        activePosition: Int
-    ) -> CanonicalShellStateSignature {
-        let normalizedWindowIds = boundedWindowIds(windowIds)
-        let normalizedPosition = normalizedActivePosition(
-            activePosition,
-            windowCount: normalizedWindowIds.count
-        )
-        return CanonicalShellStateSignature(
-            windowIds: normalizedWindowIds,
-            activePosition: normalizedPosition
-        )
-    }
-
-    private func shouldApplyCanonicalShellState(windowIds: [Int], activePosition: Int) -> Bool {
-        let signature = canonicalShellStateSignature(windowIds: windowIds, activePosition: activePosition)
-        if signature == lastAppliedCanonicalShellStateSignature {
-            return false
-        }
-        lastAppliedCanonicalShellStateSignature = signature
-        return true
-    }
-
-    private func normalizedActivePosition(_ proposed: Int, windowCount: Int) -> Int {
-        guard windowCount > 0 else { return 0 }
-        return min(max(proposed, 0), windowCount - 1)
-    }
-
-    private func allocateProvisionalWindowID(avoiding windowIds: [Int]) -> Int {
-        let occupiedWindowIds = Set(windowIds)
-        var candidate = nextProvisionalWindowID
-        while occupiedWindowIds.contains(candidate) {
-            candidate -= 1
-        }
-        nextProvisionalWindowID = candidate - 1
-        return candidate
     }
 
     private func logQuantizationDetails(

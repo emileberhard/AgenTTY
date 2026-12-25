@@ -237,11 +237,12 @@ final class TerminalBridge {
     private var syntheticFocusRefreshRenderGeneration: UInt = 0
     private var didLogFirstKeyboardWrite = false
     private var isDirectionalPadCursorStyleActive = false
-    private var tmuxShellSwipeInFlight = false
+    static let maxTmuxShellCount = 10
+    private var shellSwipeRevision = 0
+    private var tmuxShellSwipeInFlight: Bool { !queuedTmuxShellSwipes.isEmpty }
     private var queuedTmuxShellSwipes: [TerminalShellSwipeDirection] = []
     private var pendingShortcutShellCommands: [AgenTTYPendingShortcutShellCommand] = []
     private var shortcutShellCommandExecution: AgenTTYPendingShortcutShellCommand?
-    private let maxTmuxShellCount = 10
     private var shellPollWorkItem: DispatchWorkItem?
     private var shellImmediatePollWorkItems: [DispatchWorkItem] = []
     private let initialShellPollDelay: TimeInterval = 0.5
@@ -296,7 +297,7 @@ final class TerminalBridge {
     var activeShellContextDidChange: ((_ windowID: Int, _ workingDirectoryPath: String, _ branchName: String?) -> Void)?
     var shellTitleGenerationDidFail: ((_ error: String) -> Void)?
     var terminalDataDidUpdate: (() -> Void)?
-    var tmuxShellSwipeDidComplete: ((_ didApplyCanonicalState: Bool) -> Void)?
+    var tmuxShellSwipesDidEnd: (() -> Void)?
     var hostConnectionPhaseDidChange: ((_ phase: AgenTTYHostConnectionPhase) -> Void)?
     var hostConnectionMethodDidChange: ((_ method: AgenTTYHostConnectionMethod?) -> Void)?
     var connectionRecoveryRequestDidChange: ((_ request: AgenTTYConnectionRecoveryRequest?) -> Void)?
@@ -832,33 +833,17 @@ final class TerminalBridge {
         }
 
         queuedTmuxShellSwipes.append(direction)
-        processQueuedTmuxShellSwipeIfNeeded(using: ssh)
+        if queuedTmuxShellSwipes.count == 1 {
+            terminalInboundDataRouter.setSwipeNotifyActive(true)
+            sendTmuxShellSwipe(direction, using: ssh)
+        }
         return true
     }
 
-    private func processQueuedTmuxShellSwipeIfNeeded(using ssh: SSHClientSession? = nil) {
-        guard !tmuxShellSwipeInFlight else { return }
-
-        guard let ssh = ssh ?? self.ssh else {
-            if !queuedTmuxShellSwipes.isEmpty {
-                EsmaLog.terminal.error("dropping queued tmux shell swipes: ssh unavailable")
-                let droppedSwipeCount = queuedTmuxShellSwipes.count
-                queuedTmuxShellSwipes.removeAll(keepingCapacity: false)
-                for _ in 0..<droppedSwipeCount {
-                    tmuxShellSwipeDidComplete?(false)
-                }
-            }
-            return
-        }
-
-        guard !queuedTmuxShellSwipes.isEmpty else { return }
-
-        let direction = queuedTmuxShellSwipes.removeFirst()
-        tmuxShellSwipeInFlight = true
-        terminalInboundDataRouter.setSwipeNotifyActive(true)
+    private func sendTmuxShellSwipe(_ direction: TerminalShellSwipeDirection, using ssh: SSHClientSession) {
         let command = Self.tmuxShellSwipeCommand(
             direction: direction,
-            maxShellCount: maxTmuxShellCount,
+            maxShellCount: Self.maxTmuxShellCount,
             reuseRightmostWorkingDirectory: NewShellWorkingDirectorySetting.persistedValue()
         )
 
@@ -871,13 +856,15 @@ final class TerminalBridge {
     }
 
     private func finishTmuxShellSwipe(shouldPollShellState: Bool) {
-        tmuxShellSwipeInFlight = false
+        queuedTmuxShellSwipes.removeFirst()
+        if let next = queuedTmuxShellSwipes.first, let ssh {
+            sendTmuxShellSwipe(next, using: ssh)
+            return
+        }
+        shellSwipeRevision &+= 1
         terminalInboundDataRouter.setSwipeNotifyActive(false)
-        let hasPendingSwipe = !queuedTmuxShellSwipes.isEmpty
-
-        processQueuedTmuxShellSwipeIfNeeded()
-
-        if shouldPollShellState, !hasPendingSwipe {
+        tmuxShellSwipesDidEnd?()
+        if shouldPollShellState {
             pollShellState(includeLineCounts: false)
         }
     }
@@ -1697,16 +1684,9 @@ final class TerminalBridge {
         relayConnectorMaintenanceTask = nil
         endConnectionDiagnostics(outcome: "transport_cleared")
         if tmuxShellSwipeInFlight {
-            tmuxShellSwipeDidComplete?(false)
+            queuedTmuxShellSwipes.removeAll()
+            tmuxShellSwipesDidEnd?()
         }
-        if !queuedTmuxShellSwipes.isEmpty {
-            let droppedSwipeCount = queuedTmuxShellSwipes.count
-            for _ in 0..<droppedSwipeCount {
-                tmuxShellSwipeDidComplete?(false)
-            }
-        }
-        tmuxShellSwipeInFlight = false
-        queuedTmuxShellSwipes.removeAll(keepingCapacity: false)
         if let shortcutShellCommandExecution {
             shortcutShellCommandExecution.completion(false)
             self.shortcutShellCommandExecution = nil
@@ -1788,13 +1768,13 @@ final class TerminalBridge {
         direction: TerminalShellSwipeDirection,
         result: SSHCommandResult
     ) {
+        guard tmuxShellSwipeInFlight else { return }
         let directionDescription = direction == .forward ? "forward" : "backward"
 
         guard case .success(let output) = result else {
             EsmaLog.terminal.error(
                 "tmux shell swipe failed direction=\(directionDescription, privacy: .public) error=\(String(describing: result), privacy: .public)"
             )
-            tmuxShellSwipeDidComplete?(false)
             terminalDataDidUpdate?()
             // Same escalation as a failed poll: a failed interactive command on
             // a "connected" transport probes, and probe failure reconnects.
@@ -1808,7 +1788,6 @@ final class TerminalBridge {
             EsmaLog.terminal.error(
                 "tmux shell swipe failed direction=\(directionDescription, privacy: .public): command returned no windows"
             )
-            tmuxShellSwipeDidComplete?(false)
             terminalDataDidUpdate?()
             finishTmuxShellSwipe(shouldPollShellState: true)
             return
@@ -1820,8 +1799,6 @@ final class TerminalBridge {
         EsmaLog.terminal.info(
             "tmux shell swipe succeeded direction=\(directionDescription, privacy: .public) windows=\(windows.count) active_position=\(activePosition)"
         )
-
-        tmuxShellSwipeDidComplete?(true)
 
         // Ensures curtain fade can proceed even if inbound bytes landed
         // while tmuxShellSwipeInFlight was still true.
@@ -1914,7 +1891,7 @@ final class TerminalBridge {
         shortcutShellCommandExecution = request
         let command = Self.tmuxCreateWindowAndRunCommand(
             request.command,
-            maxShellCount: maxTmuxShellCount,
+            maxShellCount: Self.maxTmuxShellCount,
             reuseRightmostWorkingDirectory: NewShellWorkingDirectorySetting.persistedValue()
         )
         Task { [weak self] in
@@ -2324,6 +2301,7 @@ final class TerminalBridge {
             shellPollTicksSinceLineCountRefresh = 0
         }
 
+        let swipeRevision = shellSwipeRevision
         let command = includeLineCounts ? Self.tmuxListWindowsWithLineCountsCommand : Self.tmuxListWindowsCommand
         let timeout = interactiveTmuxCommandTimeout
         Task { [weak self] in
@@ -2332,6 +2310,7 @@ final class TerminalBridge {
 
             switch result {
             case .success(let output):
+                guard !self.tmuxShellSwipeInFlight, self.shellSwipeRevision == swipeRevision else { break }
                 if includeLineCounts {
                     let windows = Self.parseTmuxWindowStatesWithLineCounts(from: output)
                     self.publishShellState(from: windows)

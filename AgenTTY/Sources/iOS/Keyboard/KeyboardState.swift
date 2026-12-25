@@ -5,28 +5,24 @@ import SwiftUI
 @MainActor
 @Observable
 final class KeyboardState {
-    var layer: KeyboardLayer = .letters
-    var shiftState: ShiftState = .lowercase
-    private(set) var heldModifiers: Set<ModifierKey> = []
-    private(set) var oneShotModifiers: Set<ModifierKey> = []
-    private(set) var lockedModifiers: Set<ModifierKey> = []
+    private(set) var layer: KeyboardLayer = .letters
+    private(set) var shiftState: ShiftState = .lowercase
+    private var heldModifiers: Set<ModifierKey> = []
+    private var lockedModifiers: Set<ModifierKey> = []
     private(set) var isInputEnabled = true
     private(set) var isKeyboardHidden = false
     private(set) var pressCancellationGeneration: UInt64 = 0
     private(set) var visualInvalidationGeneration: UInt64 = 0
     private(set) var modifierSlidePreviewBaseText: String?
-    private(set) var modifierSlidePreviewTargetText: String = ""
+    private(set) var modifierSlidePreviewTargetText: String?
     private(set) var modifierSlidePreviewAnchorX: CGFloat?
-    private(set) var modifierSlidePreviewIsLatchedVisible = false
-    private(set) var modifierHintElevatedRows: Set<Int> = []
-    private(set) var activeKeyCallouts: [ActiveKeyCallout] = []
+    private var modifierHintElevatedRows: Set<Int> = []
+    private var calloutRows: [String: Int] = [:]
 
     @ObservationIgnored
-    private var heldModifierUsage: Set<ModifierKey> = []
+    private var pendingModifierTaps: [ModifierKey: TimeInterval] = [:]
     @ObservationIgnored
-    private var lifecycleUndoCandidateTime: TimeInterval?
-    @ObservationIgnored
-    private var suppressesNextLifecycleUndo = false
+    private var lifecycleUndo: LifecycleUndo = .none
     @ObservationIgnored
     private var slideChordTargetsByKeyID: [String: SlideChordTarget] = [:]
     @ObservationIgnored
@@ -34,30 +30,16 @@ final class KeyboardState {
     private static let frameComparisonTolerance: CGFloat = 0.5
     private static let anchorComparisonTolerance: CGFloat = 0.25
 
-    var isShiftActive: Bool {
-        isModifierHeld(ModifierKey.shift) || shiftState == .shifted || shiftState == .capsLock
-    }
-
-    var isShiftModifierActive: Bool {
-        isModifierHeld(ModifierKey.shift) || shiftState == .shifted
-    }
-
     var isUppercase: Bool {
-        shiftState == .capsLock || isShiftModifierActive
-    }
-
-    var activeModifierKeys: Set<ModifierKey> {
-        var active = heldModifiers
-        if shiftState == .shifted {
-            active.insert(.shift)
-        }
-        active.formUnion(lockedModifiers)
-        active.formUnion(oneShotModifiers)
-        return active
+        shiftState != .lowercase || isModifierHeld(.shift)
     }
 
     var activeChordModifiers: Set<ModifierKey> {
-        activeModifierKeys
+        var active = heldModifiers.union(lockedModifiers)
+        if shiftState == .shifted {
+            active.insert(.shift)
+        }
+        return active
     }
 
     var isModifierSlideChordSessionActive: Bool {
@@ -69,12 +51,7 @@ final class KeyboardState {
     }
 
     func isModifierActive(_ modifier: ModifierKey) -> Bool {
-        if modifier == .shift {
-            return isShiftActive
-        }
-        return heldModifiers.contains(modifier)
-            || oneShotModifiers.contains(modifier)
-            || lockedModifiers.contains(modifier)
+        modifier == .shift ? isUppercase : isModifierHeld(modifier) || lockedModifiers.contains(modifier)
     }
 
     func isModifierLocked(_ modifier: ModifierKey) -> Bool {
@@ -84,22 +61,6 @@ final class KeyboardState {
         return lockedModifiers.contains(modifier)
     }
 
-    func shouldHandleModifierAction(_ action: KeyAction) -> Bool {
-        action.isChordModifier
-    }
-
-    func toggleShift() {
-        switch shiftState {
-        case .lowercase: shiftState = .shifted
-        case .shifted: shiftState = .lowercase
-        case .capsLock: shiftState = .lowercase
-        }
-    }
-
-    func activateCapsLock() {
-        shiftState = .capsLock
-    }
-
     func consumeShift() {
         if shiftState == .shifted {
             shiftState = .lowercase
@@ -107,68 +68,58 @@ final class KeyboardState {
     }
 
     func handleModifierTap(_ modifier: ModifierKey) {
-        switch modifier.policy.tapBehavior {
-        case .oneShot:
-            toggleOneShotModifier(modifier)
-        case .shiftTap:
-            handleShiftTap()
-        case .oneShotWithSlideLock:
-            handleLockableModifierTap(modifier)
+        switch modifier {
+        case .shift:
+            shiftState = shiftState == .lowercase ? .shifted : .lowercase
+        case .ctrl, .alt:
+            if lockedModifiers.contains(modifier) {
+                lockedModifiers.remove(modifier)
+            }
         }
     }
 
-    func handleModifierTap(_ action: KeyAction) {
-        guard let modifier = action.modifierKey else { return }
-        handleModifierTap(modifier)
-    }
-
     func lockModifierFromSlideGesture(_ modifier: ModifierKey) {
-        lockModifier(modifier)
-    }
-
-    func consumeOneShotModifier(_ action: KeyAction) {
-        guard let modifier = action.modifierKey else { return }
-        consumeOneShotModifier(modifier)
-    }
-
-    func consumeOneShotModifiers(_ modifiers: Set<ModifierKey>) {
-        for modifier in modifiers {
-            consumeOneShotModifier(modifier)
+        switch modifier {
+        case .shift:
+            shiftState = .capsLock
+        case .ctrl, .alt:
+            if !lockedModifiers.contains(modifier) {
+                lockedModifiers.insert(modifier)
+            }
         }
     }
 
     func beginModifierHold(_ modifier: ModifierKey) {
-        guard !heldModifiers.contains(modifier) else { return }
-        heldModifierUsage.remove(modifier)
+        guard !isModifierHeld(modifier) else { return }
+        pendingModifierTaps[modifier] = ProcessInfo.processInfo.systemUptime
         heldModifiers.insert(modifier)
         setModifierSlidePreview(modifier: modifier, target: nil)
     }
 
-    func markHeldModifierUsage() {
-        guard !heldModifiers.isEmpty else { return }
-        guard !heldModifiers.isSubset(of: heldModifierUsage) else { return }
-        heldModifierUsage.formUnion(heldModifiers)
+    func cancelPendingModifierTaps() {
+        guard !pendingModifierTaps.isEmpty else { return }
+        pendingModifierTaps.removeAll(keepingCapacity: true)
     }
 
-    func endModifierHold(_ modifier: ModifierKey) -> Bool {
-        guard heldModifiers.contains(modifier) || heldModifierUsage.contains(modifier) else { return false }
-        let wasUsed = heldModifierUsage.contains(modifier)
+    func releaseModifierForTap(_ modifier: ModifierKey) {
+        let start = pendingModifierTaps[modifier]
+        endModifierHold(modifier)
+        if let start, ProcessInfo.processInfo.systemUptime - start < 0.3 {
+            handleModifierTap(modifier)
+        }
+    }
+
+    func endModifierHold(_ modifier: ModifierKey) {
+        guard isModifierHeld(modifier) else { return }
         heldModifiers.remove(modifier)
-        heldModifierUsage.remove(modifier)
+        pendingModifierTaps[modifier] = nil
         if heldModifiers.isEmpty {
             clearModifierSlidePreview()
         }
-        return wasUsed
     }
 
     func toggleSymbols() {
-        let nextLayer: KeyboardLayer = switch layer {
-        case .letters: .symbols
-        case .symbols: .letters
-        }
-        guard nextLayer != layer else { return }
-
-        layer = nextLayer
+        layer = layer == .letters ? .symbols : .letters
         if !modifierHintElevatedRows.isEmpty {
             modifierHintElevatedRows.removeAll()
         }
@@ -216,17 +167,26 @@ final class KeyboardState {
         modifierHintElevatedRows.contains(rowIndex)
     }
 
+    private enum LifecycleUndo {
+        case none
+        case candidate(TimeInterval)
+        case suppressed
+    }
+
     func recordLifecycleUndoCandidate(for action: KeyAction) {
+        if case .suppressed = lifecycleUndo { return }
         switch action {
         case .character, .space:
-            lifecycleUndoCandidateTime = ProcessInfo.processInfo.systemUptime
+            lifecycleUndo = .candidate(ProcessInfo.processInfo.systemUptime)
         default:
-            lifecycleUndoCandidateTime = nil
+            lifecycleUndo = .none
         }
     }
 
     func clearLifecycleUndoCandidate() {
-        lifecycleUndoCandidateTime = nil
+        if case .candidate = lifecycleUndo {
+            lifecycleUndo = .none
+        }
     }
 
     /// Unmounting `InAppKeyboardView` runs the same deactivation path that
@@ -235,20 +195,13 @@ final class KeyboardState {
     /// deliberately, so they must arm this suppression instead of relying on
     /// the incidental ordering of `executeAction` and `onDisappear`.
     func suppressLifecycleUndo() {
-        clearLifecycleUndoCandidate()
-        suppressesNextLifecycleUndo = true
+        lifecycleUndo = .suppressed
     }
 
     func consumeLifecycleUndoCandidate(within window: TimeInterval) -> Bool {
-        if suppressesNextLifecycleUndo {
-            suppressesNextLifecycleUndo = false
-            lifecycleUndoCandidateTime = nil
-            return false
-        }
-        guard let candidateTime = lifecycleUndoCandidateTime else { return false }
-        lifecycleUndoCandidateTime = nil
-        let elapsed = ProcessInfo.processInfo.systemUptime - candidateTime
-        return elapsed <= window
+        defer { lifecycleUndo = .none }
+        guard case .candidate(let time) = lifecycleUndo else { return false }
+        return ProcessInfo.processInfo.systemUptime - time <= window
     }
 
     func beginPendingSpacePress() {
@@ -267,28 +220,18 @@ final class KeyboardState {
         hasPendingSpacePress = false
     }
 
-    struct ActiveKeyCallout: Identifiable, Equatable {
-        let id: String
-        let rowIndex: Int
-    }
-
     func beginKeyCallout(id: String, rowIndex: Int) {
-        if let index = activeKeyCallouts.firstIndex(where: { $0.id == id }) {
-            let callout = ActiveKeyCallout(id: id, rowIndex: rowIndex)
-            guard activeKeyCallouts[index] != callout else { return }
-            activeKeyCallouts[index] = callout
-            return
-        }
-        activeKeyCallouts.append(ActiveKeyCallout(id: id, rowIndex: rowIndex))
+        guard calloutRows[id] != rowIndex else { return }
+        calloutRows[id] = rowIndex
     }
 
     func endKeyCallout(id: String) {
-        guard activeKeyCallouts.contains(where: { $0.id == id }) else { return }
-        activeKeyCallouts.removeAll { $0.id == id }
+        guard calloutRows[id] != nil else { return }
+        calloutRows[id] = nil
     }
 
     func hasActiveKeyCallout(in rowIndex: Int) -> Bool {
-        activeKeyCallouts.contains { $0.rowIndex == rowIndex }
+        calloutRows.values.contains(rowIndex)
     }
 
     func updateSlideChordTarget(
@@ -317,22 +260,9 @@ final class KeyboardState {
     }
 
     func setModifierSlidePreview(modifier: ModifierKey, target: SlideChordTarget?) {
-        let baseText = "\(Self.modifierPreviewLabel(modifier)) +"
-        if modifierSlidePreviewBaseText != baseText {
-            modifierSlidePreviewBaseText = baseText
-        }
+        modifierSlidePreviewBaseText = "\(Self.modifierPreviewLabel(modifier)) +"
         if let target {
-            let nextTargetText = Self.targetPreviewLabel(target)
-            if modifierSlidePreviewTargetText != nextTargetText {
-                modifierSlidePreviewTargetText = nextTargetText
-            }
-            if !modifierSlidePreviewIsLatchedVisible {
-                modifierSlidePreviewIsLatchedVisible = true
-            }
-            return
-        }
-        if !modifierSlidePreviewIsLatchedVisible, !modifierSlidePreviewTargetText.isEmpty {
-            modifierSlidePreviewTargetText = ""
+            modifierSlidePreviewTargetText = Self.targetPreviewLabel(target)
         }
     }
 
@@ -350,17 +280,10 @@ final class KeyboardState {
         modifierSlidePreviewAnchorX = x
     }
 
-    func clearModifierSlidePreview() {
-        guard modifierSlidePreviewBaseText != nil
-            || !modifierSlidePreviewTargetText.isEmpty
-            || modifierSlidePreviewAnchorX != nil
-            || modifierSlidePreviewIsLatchedVisible else {
-            return
-        }
+    private func clearModifierSlidePreview() {
         modifierSlidePreviewBaseText = nil
-        modifierSlidePreviewTargetText = ""
+        modifierSlidePreviewTargetText = nil
         modifierSlidePreviewAnchorX = nil
-        modifierSlidePreviewIsLatchedVisible = false
     }
 
     func modifierSlideChordTarget(
@@ -385,71 +308,12 @@ final class KeyboardState {
         return bestTarget
     }
 
-    private func toggleOneShotModifier(_ modifier: ModifierKey) {
-        if oneShotModifiers.contains(modifier) {
-            oneShotModifiers.remove(modifier)
-        } else {
-            oneShotModifiers.insert(modifier)
-        }
-    }
-
-    private func consumeOneShotModifier(_ modifier: ModifierKey) {
-        guard modifier.policy.consumesAfterChordOutput else { return }
-        if modifier == .shift {
-            consumeShift()
-            return
-        }
-        oneShotModifiers.remove(modifier)
-    }
-
-    private func handleShiftTap() {
-        toggleShift()
-    }
-
-    private func handleLockableModifierTap(_ modifier: ModifierKey) {
-        if isModifierLocked(modifier) {
-            unlockModifier(modifier)
-            return
-        }
-
-        if oneShotModifiers.contains(modifier) {
-            oneShotModifiers.remove(modifier)
-        }
-    }
-
-    private func lockModifier(_ modifier: ModifierKey) {
-        guard modifier != .shift else {
-            activateCapsLock()
-            return
-        }
-        if oneShotModifiers.contains(modifier) {
-            oneShotModifiers.remove(modifier)
-        }
-        guard !lockedModifiers.contains(modifier) else { return }
-        lockedModifiers.insert(modifier)
-    }
-
-    private func unlockModifier(_ modifier: ModifierKey) {
-        guard modifier != .shift else {
-            if shiftState == .capsLock {
-                shiftState = .lowercase
-            }
-            return
-        }
-        if lockedModifiers.contains(modifier) {
-            lockedModifiers.remove(modifier)
-        }
-        if oneShotModifiers.contains(modifier) {
-            oneShotModifiers.remove(modifier)
-        }
-    }
-
     private func cancelActiveInteractions() {
         pressCancellationGeneration &+= 1
         clearPendingSpacePress()
         clearModifierSlidePreview()
-        if !activeKeyCallouts.isEmpty {
-            activeKeyCallouts.removeAll()
+        if !calloutRows.isEmpty {
+            calloutRows.removeAll()
         }
         if !modifierHintElevatedRows.isEmpty {
             modifierHintElevatedRows.removeAll()
@@ -457,15 +321,7 @@ final class KeyboardState {
         if !heldModifiers.isEmpty {
             heldModifiers.removeAll()
         }
-        if !oneShotModifiers.isEmpty {
-            oneShotModifiers.removeAll()
-        }
-        if !heldModifierUsage.isEmpty {
-            heldModifierUsage.removeAll()
-        }
-        if shiftState == .shifted {
-            shiftState = .lowercase
-        }
+        pendingModifierTaps.removeAll()
+        consumeShift()
     }
-
 }

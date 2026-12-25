@@ -148,56 +148,46 @@ final class TerminalInputRouter {
     }
 
     func handleKeyAction(_ action: KeyAction, keyboardState: KeyboardState) {
-        if keyboardState.shouldHandleModifierAction(action) {
-            guard let modifier = action.modifierKey else {
-                preconditionFailure("modifier action expected a concrete modifier key")
-            }
+        if let modifier = action.modifierKey {
             keyboardState.handleModifierTap(modifier)
             return
         }
 
-        keyboardState.markHeldModifierUsage()
-        let activeModifiers = keyboardState.activeChordModifiers
-
+        keyboardState.cancelPendingModifierTaps()
+        let modifiers = keyboardState.activeChordModifiers
         switch action {
         case .character(let char):
-            let payload = characterBytes(for: char, keyboardState: keyboardState, modifiers: activeModifiers)
-            if shouldHandleClipboardPaste(for: char, modifiers: activeModifiers) {
-                let fallbackBytes = payload
-                resolveAndHandleClipboardPaste(fallbackBytes: fallbackBytes)
-                keyboardState.consumeOneShotModifiers(activeModifiers)
-                return
-            }
-            sendBytes(payload)
-            keyboardState.consumeOneShotModifiers(activeModifiers)
-
-        case .backspace, .enter, .space, .tab, .escape, .arrowUp, .arrowDown, .arrowRight, .arrowLeft:
-            if let payload = nonCharacterBytes(for: action, modifiers: activeModifiers) {
+            let payload = TerminalParityKeyEncoder.encodeCharacter(
+                char, isUppercase: keyboardState.isUppercase, modifiers: modifiers
+            )
+            if shouldHandleClipboardPaste(for: char, modifiers: modifiers) {
+                resolveAndHandleClipboardPaste(fallbackBytes: payload)
+            } else {
                 sendBytes(payload)
             }
-            keyboardState.consumeOneShotModifiers(activeModifiers)
-
-        case .shift, .ctrl, .alt:
-            // Handled by modifier state logic before the switch; kept for exhaustiveness.
-            break
-
-        case .directionPad:
-            // Directional pad emits concrete arrow actions and should not route directly.
-            break
-
         case .symbolLayer:
             keyboardState.toggleSymbols()
-            keyboardState.consumeOneShotModifiers(activeModifiers)
-
         case .dictation:
-            keyboardState.consumeOneShotModifiers(activeModifiers)
+            keyboardState.consumeShift()
             handleDictationTap()
+            return
+        case .directionPad:
+            // Directional pad emits concrete arrow actions and should not route directly.
+            return
+        case .backspace, .enter, .space, .tab, .escape, .arrowUp, .arrowDown, .arrowRight, .arrowLeft:
+            if let payload = nonCharacterBytes(for: action, modifiers: modifiers) {
+                sendBytes(payload)
+            }
+        case .shift, .ctrl, .alt:
+            // Handled by modifier state logic before the switch; kept for exhaustiveness.
+            return
         }
+        keyboardState.consumeShift()
     }
 
     /// Routes a single hardware-keyboard event (iPad Magic Keyboard etc.) into the
     /// existing terminal byte encoder. Bypasses `KeyboardState` entirely: the
-    /// slide-chord, one-shot and shift-state machinery is virtual-keyboard-specific,
+    /// slide-chord and shift-state machinery is virtual-keyboard-specific,
     /// and hardware keystrokes already arrive with explicit modifier flags.
     ///
     /// Cmd+V is handled separately via `UIKeyCommand` → `paste(_:)` on
@@ -234,10 +224,6 @@ final class TerminalInputRouter {
 
     // MARK: - Private
 
-    private func characterBytes(for char: String, keyboardState: KeyboardState, modifiers: Set<ModifierKey>) -> [UInt8] {
-        TerminalParityKeyEncoder.encodeCharacter(char, isUppercase: keyboardState.isUppercase, modifiers: modifiers)
-    }
-
     private func nonCharacterBytes(for action: KeyAction, modifiers: Set<ModifierKey>) -> [UInt8]? {
         if keyboardEncodingMode == .defaultShortcuts,
            let shortcutBytes = customShortcutBytes(for: action, modifiers: modifiers) {
@@ -247,12 +233,8 @@ final class TerminalInputRouter {
     }
 
     private func customShortcutBytes(for action: KeyAction, modifiers: Set<ModifierKey>) -> [UInt8]? {
-        let hasShift = modifiers.contains(.shift)
-        let hasAlt = modifiers.contains(.alt)
-        let hasCtrl = modifiers.contains(.ctrl)
-
         // Option+Left/Right mirrors Mac terminal word navigation.
-        if hasAlt, !hasCtrl, !hasShift {
+        if modifiers == [.alt] {
             switch action {
             case .arrowLeft:
                 return [0x1B, 0x62] // ESC b
@@ -264,7 +246,7 @@ final class TerminalInputRouter {
         }
 
         // Ctrl/Command+Left/Right jumps to line start/end in readline-style shells.
-        if hasCtrl, !hasAlt, !hasShift {
+        if modifiers == [.ctrl] {
             switch action {
             case .backspace:
                 return [0x15] // Ctrl+U delete-to-start-of-line
@@ -311,19 +293,8 @@ final class TerminalInputRouter {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let payload = await clipboardPayloadProvider()
-            handleClipboardPastePayload(payload, fallbackBytes: fallbackBytes)
+            sink?.applyClipboardPastePayload(payload, fallbackBytes: fallbackBytes)
         }
-    }
-
-    private func handleClipboardPastePayload(
-        _ payload: TerminalClipboardPastePayload?,
-        fallbackBytes: [UInt8]
-    ) {
-        guard let sink else {
-            sendBytes(fallbackBytes)
-            return
-        }
-        sink.applyClipboardPastePayload(payload, fallbackBytes: fallbackBytes)
     }
 
     private func handleDictationTap() {

@@ -38,9 +38,18 @@ struct QuantizationSignature: Equatable {
     let requestedRemainderHeightPx: Int
 }
 
-struct CanonicalShellStateSignature: Equatable {
+struct ShellSelection: Equatable {
     let windowIds: [Int]
     let activePosition: Int
+
+    init(windowIds: [Int], activePosition: Int) {
+        self.windowIds = windowIds
+        self.activePosition = max(0, min(activePosition, windowIds.count - 1))
+    }
+
+    var activeWindowID: Int? {
+        windowIds.isEmpty ? nil : windowIds[activePosition]
+    }
 }
 
 struct SurfaceGeometry: Equatable {

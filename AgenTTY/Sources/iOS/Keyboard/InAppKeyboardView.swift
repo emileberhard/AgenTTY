@@ -33,13 +33,12 @@ struct InAppKeyboardView: View {
             .overlay(alignment: .top) {
                 GeometryReader { proxy in
                     if let previewBaseText = keyboardState.modifierSlidePreviewBaseText,
-                       (keyboardState.modifierSlidePreviewIsLatchedVisible
-                           || !keyboardState.modifierSlidePreviewTargetText.isEmpty),
+                       let targetText = keyboardState.modifierSlidePreviewTargetText,
                        keyboardState.isInputEnabled {
                         let containerFrame = proxy.frame(in: .global)
                         let estimatedPreviewWidth = ModifierSlideChordPreviewCard.estimatedWidth(
                             prefixText: previewBaseText,
-                            targetText: keyboardState.modifierSlidePreviewTargetText
+                            targetText: targetText
                         )
                         let previewWidthForClamping = max(
                             modifierSlidePreviewMeasuredWidth,
@@ -47,7 +46,7 @@ struct InAppKeyboardView: View {
                         )
                         ModifierSlideChordPreviewCard(
                             prefixText: previewBaseText,
-                            targetText: keyboardState.modifierSlidePreviewTargetText
+                            targetText: targetText
                         )
                             // GeometryReader lays children out from top-leading; this offset
                             // is therefore expressed in that local leading coordinate space.

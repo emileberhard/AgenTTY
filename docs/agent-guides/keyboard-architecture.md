@@ -44,7 +44,7 @@ Input routes implemented by `TerminalSurfaceViewIOS`:
 
 - `KeyAction` — enum: `.character(String)`, `.backspace`, `.enter`, `.space`, `.shift`, `.ctrl`, `.alt`, `.dictation`, `.directionPad`, `.arrowUp/Down/Left/Right`, `.escape`, `.tab`, `.symbolLayer`
 - `KeyDefinition` — `(id, action, label, widthWeight, style)` where style is `character | modifier | action | space`
-- `ModifierKey` — `.shift`, `.ctrl`, `.alt` with associated `ModifierPolicy`
+- `ModifierKey` — `.shift`, `.ctrl`, `.alt`
 - `KeyboardLayer` — `.letters`, `.symbols`
 - `ShiftState` — `.lowercase`, `.shifted`, `.capsLock`
 
@@ -66,7 +66,7 @@ Centralized in `KeyboardState` (`@Observable`):
 
 - **Shift**: tap toggles shifted/lowercase. Slide up while holding arms caps lock; caps lock commits on release. Sliding back down before release cancels.
 - **Ctrl/Alt**: tap unlocks when currently locked; otherwise tap does not arm one-shot. Slide up while holding arms locked state; lock commits on release. Sliding back down before release cancels.
-- **Hold**: any modifier stays active for the full touch duration and consumes if a chord key was pressed.
+- **Hold**: a modifier stays active until release. Only an unused hold shorter than 300 ms counts as a tap. Caps Lock uppercases letters without adding Shift to terminal chords.
 - **Modifier slide-chord**: while holding Shift/Ctrl/Alt, drag across another key and lift on the modifier key to emit the held-modifier chord for that target (for example Ctrl→C).
 - Slide-chord target set is intentionally strict: characters, backspace, enter, tab, and escape. Spacebar and modifier keys are not slide-chord targets.
 - A floating glass chord-preview capsule activates after a slide-chord target is first hovered and then stays visible until modifier release (fixed prefix like `⌃ +`, dynamic target suffix). Its X-position is centered over the held modifier key and clamped so the capsule always stays fully on-screen with at least 5pt left/right margin.
@@ -76,7 +76,7 @@ Centralized in `KeyboardState` (`@Observable`):
 - Modifier-hint rows are temporarily elevated in z-order while a modifier is held so hints render above adjacent rows (for example Shift hints over the A-row). The elevation read is isolated in the per-row `KeyRowDepthWrapper`, so modifier hold/release does not force the grid to rebuild every key.
 - Keyboard row/key depth roles are centralized in `VisualLayering` and consumed by `KeyboardKeyGridView`, `KeyboardKeyButton`, and `KeyboardDirectionalPadButton` instead of ad-hoc z-index literals.
 - When multiple modifier-hint rows are elevated at once, lower rows get the higher z-order within that elevated band so their upward hints never render underneath the rows above during multi-touch interaction.
-- Character key callouts render directly in the pressed key's local overlay. `KeyboardState.activeKeyCallouts` only coordinates row elevation for upward overflow and simultaneous touches; it does not transport geometry or render the callout. This removes the broad `anchorPreference`/`overlayPreferenceValue` dependency chain and repeated preference collection from the press path. Callout lifetime is deliberately trivial: visible while the finger is down, gone instantly on lift (`.transition(.identity)` plus a nil-animation transaction). Emil explicitly rejected both a post-release linger and a scale/fade exit animation — keep it instant.
+- Character key callouts render directly in the pressed key's local overlay. `KeyboardState.calloutRows` only coordinates row elevation for upward overflow and simultaneous touches; it does not transport geometry or render the callout. This removes the broad `anchorPreference`/`overlayPreferenceValue` dependency chain and repeated preference collection from the press path. Callout lifetime is deliberately trivial: visible while the finger is down, gone instantly on lift (`.transition(.identity)` plus a nil-animation transaction). Emil explicitly rejected both a post-release linger and a scale/fade exit animation — keep it instant.
 - Keys use an iOS 18+ `UIGestureRecognizerRepresentable` backed by a tiny continuous UIKit recognizer rather than SwiftUI's `DragGesture`. Physical-device capture showed the window receiving touches promptly while `DragGesture.onChanged` waited roughly 90ms on upper keys and more than 350ms on a lower key; a second finger released both immediately. The custom recognizer forwards its raw `touchesBegan` before recognizer arbitration, reducing the measured gap between the window observer and `beginPress` to roughly 0.1–0.5ms while preserving move/end/cancel handling for modifiers and the spacebar. Raw touches are carried in global coordinates because the recognizer's UIKit view is not guaranteed to share the SwiftUI key's geometry; `UIGestureRecognizerRepresentable`'s `CoordinateSpaceConverter` derives key-local locations and translations, while modifier slide-chord hit-testing uses the global point directly against global key frames. Its `cancelsTouchesInView`, `delaysTouchesBegan`, and `delaysTouchesEnded` flags are all disabled.
 - The keyboard no longer applies a screen-aligned overflow mask. Upward-extending affordances such as modifier hints, key callouts, the expanded d-pad, and the spacebar quick overlay can render past the keyboard bounds without side clipping, while the floating modifier chord-preview capsule still clamps itself to stay on-screen horizontally.
 - Locked modifiers show a distinctive accent stroke and tiny white lock icon at the top-right corner inside the key.
@@ -145,7 +145,7 @@ maps that specific `.keyboard4`/Shift/`€` event to `$` so terminal typing matc
 the expected shell shortcut layout.
 
 `TerminalInputRouter.handleHardwareKey(action:modifiers:)` deliberately
-bypasses `KeyboardState`. Slide-chord arming, one-shot consumption, and
+bypasses `KeyboardState`. Slide-chord arming and
 shift-state are virtual-keyboard concepts; hardware events arrive with
 explicit `UIKey.modifierFlags`. The router uses `isUppercase: false` when
 calling `TerminalParityKeyEncoder.encodeCharacter(_:isUppercase:modifiers:)`
@@ -270,7 +270,7 @@ The keyboard content must stay inside the bottom safe area; only its background 
 
 `KeyboardState.pressCancellationGeneration` increments on app deactivation, canceling all active key presses/timers. If a character or space was typed within 0.5s before deactivation (home-indicator swipe accident), auto-sends a backspace.
 
-Unmounting `InAppKeyboardView` runs that same deactivation path, so any deliberate unmount must arm `KeyboardState.suppressLifecycleUndo()` first or the user gets a stray backspace. Two callers do: `hideKeyboard()` and the `keyboardInputMode` `onChange` in `AgenTTYiOSApp`. The suppression is a one-shot flag consumed by the next `consumeLifecycleUndoCandidate(within:)`, deliberately not a reliance on the incidental ordering of `executeAction` and `onDisappear`.
+Unmounting `InAppKeyboardView` runs that same deactivation path, so any deliberate unmount must arm `KeyboardState.suppressLifecycleUndo()` first or the user gets a stray backspace. Two callers do: `hideKeyboard()` and the `keyboardInputMode` `onChange` in `AgenTTYiOSApp`. The suppression is a one-shot state consumed by the next `consumeLifecycleUndoCandidate(within:)`, deliberately not a reliance on the incidental ordering of `executeAction` and `onDisappear`.
 
 ## Key Files
 
@@ -287,15 +287,14 @@ Unmounting `InAppKeyboardView` runs that same deactivation path, so any delibera
 | `KeyboardInputMode.swift` | Persisted keyboard style (`custom` grid vs `system` keyboard) + Settings row copy |
 | `KeyboardPresentationPolicy.swift` | Resolves `KeyboardSurfaceMode` from idiom, scene shape, input mode, and user-hidden state |
 | `KeyboardHiddenShelfView.swift` | Slim bottom shelf (shell dots + dir/branch chips) mounted for `.systemKeyboard` and `.hidden` |
-| `KeyboardModels.swift` | `KeyAction`, `KeyDefinition`, `ModifierKey`, `ModifierPolicy` |
+| `KeyboardModels.swift` | `KeyAction`, `KeyDefinition`, `ModifierKey` |
 | `KeyboardLayouts.swift` | Static layout tables for letters and symbols layers |
-| `KeyboardState.swift` | Modifier state machine (held/one-shot/locked), layer, shift, pending-space ordering state, user-hidden flag + lifecycle-undo suppression, transient keyboard interaction lifecycle, and keyboard-local visual invalidation generation for live theme refresh |
+| `KeyboardState.swift` | Modifier state machine (holds, taps and locks), layer, shift, pending-space ordering state, user-hidden flag + lifecycle-undo suppression, transient keyboard interaction lifecycle, and keyboard-local visual invalidation generation for live theme refresh |
 | `KeyboardSlideChordSupport.swift` | Slide-chord target model and shared geometry/preview-label helpers |
 | `KeyboardKeyRenderInput.swift` | Immutable per-key render snapshot used to keep `KeyButton` body reads narrow while still carrying explicit lifecycle/theme invalidation generations and `isHostInteractionAvailable` when a full key refresh is required |
 | `KeyboardRepeatEngine.swift` | Timer-based repeat with generation-safe cancellation |
 | `KeyboardRepeatBehavior.swift` | Fixed and accelerated repeat behaviors |
 | `KeyboardHaptics.swift` | `AppHaptics` singleton, typed haptic event API |
-| `KeyboardModifierPressLogic.swift` | Modifier hold/tap gesture handling |
 | `InAppKeyboardView.swift` | Top-level keyboard SwiftUI view, lifecycle, auto-undo, floating chord-preview capsule |
 | `KeyboardKeyGridView.swift` | Grid layout, per-row z-index isolation, and keyboard-wide key-callout overlay composition |
 | `KeyboardKeyButton.swift` | Individual key interaction, repeat handling, spacebar title transition state, and stable key-callout anchor publishing |

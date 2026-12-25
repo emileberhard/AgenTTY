@@ -144,7 +144,7 @@ button refreshes. Only an actual connection attempt requests a relay session.
 
 ## Tmux Shell Navigation
 
-`navigateTmuxShell(_ direction:)` queues swipe commands and drains them sequentially (one tmux command in flight). Each swipe runs an atomic tmux command via one-off SSH exec and returns canonical state.
+`navigateTmuxShell(_ direction:)` queues swipe commands and drains them sequentially (one tmux command in flight). Each swipe runs an atomic tmux command via one-off SSH exec and returns canonical state. The first queued swipe is the in-flight command. Polls that overlap a swipe cannot overwrite its result.
 
 Window ordering uses `@<window_id>` targeting (not `window_index`) so ordering stays stable across creates/deletes.
 Both explicit shell creation and the forward-swipe-at-end auto-create path use the same tmux create-window helper. By default that helper reuses the rightmost shell's `pane_current_path` in UI order (highest tmux `window_id` / newest shell). Settings can disable the reuse behavior and fall back to HOME, and invalid/missing reused paths also fall back to HOME.

@@ -211,7 +211,7 @@ Horizontal pan gesture for tmux window navigation.
 **Visual**: On commit, snapshot view slides off-screen, mask overlay hides until new terminal data arrives (0.6s timeout). Swipe curtain/snapshot overlays are non-interactive so follow-up swipes can start immediately. UIKit overlay depth is explicit via `VisualLayering.TerminalSurfaceUIKit` (`swipeSnapshot` above `swipeMask`).
 The swipe snapshot tracks finger movement in UIKit, while shell-title preview state avoids per-tick Observation writes to reduce SwiftUI invalidation pressure.
 
-**Optimistic state**: `TerminalSurfaceViewIOS` maintains pending optimistic shell states keyed by full window ID lists plus active position (not count/position only). On forward swipe at the shell-list end, it appends a provisional negative window ID so quick switcher cards can show the new shell immediately. Canonical tmux updates are reconciled by shape (count + active position) and ID-list matching, with stale mismatched updates suppressed while optimistic state is pending. `canSwipeShell` uses optimistic prediction so rapid successive swipes are not blocked by stale poll data.
+**Optimistic state**: `ShellIndicatorState` displays the latest swipe prediction while `TerminalBridge` drains its command queue. Swiping past the last window adds a provisional negative ID. The switcher can show that card immediately but can only select confirmed IDs. The last confirmed window list and position take over when the queue drains or the transport closes, even if a failed swipe produced no new host state.
 
 ## Shell Indicators (`ShellIndicatorState`, `ShellIndicatorView`)
 
@@ -284,7 +284,7 @@ Single taps dispatch Ghostty link-opening click attempts using modifier-aware fa
 | `TerminalTipsSheet.swift` | Tips and tricks quick-reference sheet |
 | `TerminalHostsSheet.swift` | Host management UI (list/select/add/delete) |
 | `TerminalSurfaceViewIOS.swift` | UIKit surface, IOSurface management, sizing, input sink, swipe visuals |
-| `TerminalSurfaceCallbacks.swift` | Ghostty PTY callback boundary + cross-file signature structs (`QuantizationSignature`, `CanonicalShellStateSignature`, `SurfaceGeometry`) |
+| `TerminalSurfaceCallbacks.swift` | Ghostty PTY callback boundary + cross-file signature structs (`QuantizationSignature`, `ShellSelection`, `SurfaceGeometry`) |
 | `TerminalSurfaceLifecycleController.swift` | Focus/occlusion lifecycle |
 | `TerminalTouchGeometry.swift` | Shared interior-bounds clamping for touch controllers |
 | `TerminalTouchScrollController.swift` | Vertical scroll, momentum, tap-to-click |

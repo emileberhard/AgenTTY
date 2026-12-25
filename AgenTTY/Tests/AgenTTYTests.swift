@@ -120,6 +120,73 @@ struct AgenTTYTests {
 
     @MainActor
     @Test
+    func failedSwipeRestoresTheLastConfirmedShell() {
+        let state = ShellIndicatorState(shellTitleAIEnabled: true)
+        state.update(ShellSelection(windowIds: [123], activePosition: 0))
+        state.updateWindowTitle(windowID: 123, title: "build")
+        state.predictSwipe(.forward)
+        #expect(state.windowCount == 2)
+        #expect(state.activeShellTitle.isEmpty)
+        state.finishSwipes()
+        #expect(state.windowCount == 1)
+        #expect(state.activeWindowId == 123)
+        #expect(state.activeShellTitle == "build")
+    }
+
+    @MainActor
+    @Test
+    func consecutiveSwipesKeepTheirDestinationUntilTheQueueDrains() {
+        let state = ShellIndicatorState(shellTitleAIEnabled: false)
+        state.update(ShellSelection(windowIds: [4, 8], activePosition: 0))
+        state.predictSwipe(.forward)
+        state.predictSwipe(.forward)
+        let provisional = state.activeWindowId
+        state.update(ShellSelection(windowIds: [4, 8], activePosition: 1))
+        #expect(state.activeWindowId == provisional)
+        #expect(state.activePosition == 2)
+        state.update(ShellSelection(windowIds: [4, 8, 15], activePosition: 2))
+        state.finishSwipes()
+        #expect(state.activeWindowId == 15)
+        #expect(state.windowCount == 3)
+        #expect(state.spacebarShellCards.map(\.windowID) == [4, 8, 15, ShellIndicatorState.createShellPlaceholderWindowID])
+    }
+
+    @MainActor
+    @Test
+    func modifierLocksSurviveDeactivationWithoutTurningCapsLockIntoShift() {
+        let keyboard = KeyboardState()
+        keyboard.handleModifierTap(ModifierKey.shift)
+        #expect(keyboard.isUppercase)
+        #expect(keyboard.activeChordModifiers == [.shift])
+
+        keyboard.lockModifierFromSlideGesture(.shift)
+        keyboard.handleModifierTap(ModifierKey.ctrl)
+        #expect(keyboard.isUppercase)
+        #expect(keyboard.activeChordModifiers.isEmpty)
+
+        keyboard.lockModifierFromSlideGesture(.ctrl)
+        keyboard.beginModifierHold(.alt)
+        #expect(keyboard.activeChordModifiers == [.ctrl, .alt])
+        keyboard.handleAppWillDeactivate()
+        #expect(keyboard.activeChordModifiers == [.ctrl])
+        keyboard.handleModifierTap(ModifierKey.ctrl)
+        #expect(keyboard.activeChordModifiers.isEmpty)
+    }
+
+    @MainActor
+    @Test
+    func terminalControlKeysPreserveSpecialChords() {
+        #expect(TerminalParityKeyEncoder.encodeNonCharacter(action: .tab, modifiers: [.shift]) == [27, 91, 90])
+        #expect(TerminalParityKeyEncoder.encodeNonCharacter(action: .escape, modifiers: [.alt]) == [27, 27])
+        #expect(TerminalParityKeyEncoder.encodeNonCharacter(action: .backspace, modifiers: [.ctrl, .alt]) == [27, 8])
+        #expect(TerminalParityKeyEncoder.encodeNonCharacter(action: .enter, modifiers: [.ctrl, .shift])
+            == Array("\u{1B}[27;6;13~".utf8))
+        #expect(TerminalParityKeyEncoder.encodeNonCharacter(action: .arrowLeft, modifiers: [.ctrl, .alt, .shift])
+            == Array("\u{1B}[1;8D".utf8))
+    }
+
+    @MainActor
+    @Test
     func keyCalloutRowsTrackSimultaneousPressesAndDeactivateCleanly() {
         let keyboardState = KeyboardState()
 
@@ -989,75 +1056,27 @@ struct AgenTTYTests {
 
     @MainActor
     @Test
-    func backspaceRepeatAccelerationIsMonotonicAndCappedAfterRamp() {
-        guard case .accelerated(let behavior) = KeyAction.backspace.repeatBehavior else {
-            Issue.record("backspace should use accelerated repeat behavior")
-            return
-        }
-
+    func backspaceRepeatAcceleratesAndCapsAtTenSeconds() throws {
+        let backspace = try #require(KeyAction.backspace.repeatBehavior)
+        #expect(backspace.initialDelay == 0.25)
+        #expect(backspace.hapticMinimumInterval == 0.045)
         let checkpoints: [TimeInterval] = [0, 0.5, 1, 2, 4, 6, 8, 10, 12]
-        let intervals = checkpoints.map { behavior.interval(forHoldDuration: $0) }
-
-        for index in 1..<intervals.count {
-            #expect(intervals[index] <= intervals[index - 1] + 0.000_001)
+        let intervals = checkpoints.map { backspace.interval(forHoldDuration: $0) }
+        #expect(intervals[0] == 1.0 / 14)
+        for index in 1..<8 {
+            #expect(intervals[index] < intervals[index - 1])
         }
-
-        #expect(abs(intervals[7] - intervals[8]) <= 0.000_000_1)
+        #expect(abs(intervals[7] - 1.0 / 140) < 0.000_000_1)
+        #expect(intervals[8] == intervals[7])
     }
 
     @MainActor
     @Test
-    func backspaceRepeatHitsConfiguredPeakAtTenSeconds() {
-        guard case .accelerated(let behavior) = KeyAction.backspace.repeatBehavior else {
-            Issue.record("backspace should use accelerated repeat behavior")
-            return
-        }
-
-        let peakInterval = 1 / behavior.maximumRatePerSecond
-        #expect(abs(behavior.maximumRatePerSecond - 140) <= 0.000_000_1)
-        #expect(abs(behavior.interval(forHoldDuration: 10) - peakInterval) <= 0.000_000_1)
-        #expect(abs(behavior.interval(forHoldDuration: 16) - peakInterval) <= 0.000_000_1)
-    }
-
-    @MainActor
-    @Test
-    func standardRepeatProfileIsUnchangedForCharacterKeys() {
-        guard case .fixed(let behavior) = KeyAction.character("x").repeatBehavior else {
-            Issue.record("character keys should use fixed repeat behavior")
-            return
-        }
-
-        #expect(abs(behavior.initialDelay - 0.45) <= 0.000_000_1)
-        #expect(abs(behavior.interval - 0.065) <= 0.000_000_1)
-    }
-
-    @MainActor
-    @Test
-    func repeatAccelerationCurveReachesConfiguredMultiplierAtTenSeconds() {
-        let curve = RepeatAccelerationCurve(
-            rampDuration: 10,
-            curveFactor: 2.4,
-            maximumMultiplier: 10
-        )
-
-        #expect(abs(curve.multiplier(forHoldDuration: 0) - 1) <= 0.000_000_1)
-        #expect(abs(curve.multiplier(forHoldDuration: 10) - 10) <= 0.000_000_1)
-        #expect(abs(curve.multiplier(forHoldDuration: 14) - 10) <= 0.000_000_1)
-    }
-
-    @MainActor
-    @Test
-    func directionPadDistanceScaledRateMapsTriggerToQuarterAndCapToTen() {
-        let distanceRate = DistanceScaledRepeatBaseRate(
-            triggerDistance: 25,
-            maxDistanceForRateGain: 300,
-            minimumRatePerSecond: 0.25,
-            maximumRatePerSecond: 10
-        )
-
-        #expect(abs(distanceRate.rate(forDistanceFromCenter: 25) - 0.25) <= 0.000_000_1)
-        #expect(abs(distanceRate.rate(forDistanceFromCenter: 325) - 10) <= 0.000_000_1)
-        #expect(abs(distanceRate.rate(forDistanceFromCenter: 420) - 10) <= 0.000_000_1)
+    func characterRepeatStaysFixed() throws {
+        let character = try #require(KeyAction.character("x").repeatBehavior)
+        #expect(character.initialDelay == 0.45)
+        #expect(character.interval(forHoldDuration: 0) == 0.065)
+        #expect(character.interval(forHoldDuration: 12) == 0.065)
     }
 
     @MainActor
@@ -1340,6 +1359,7 @@ struct AgenTTYTests {
     func lifecycleUndoSuppressionOnlyAppliesToTheNextConsumption() {
         let keyboardState = KeyboardState()
         keyboardState.suppressLifecycleUndo()
+        keyboardState.recordLifecycleUndoCandidate(for: .space)
         #expect(!keyboardState.consumeLifecycleUndoCandidate(within: 0.5))
 
         keyboardState.recordLifecycleUndoCandidate(for: .space)
