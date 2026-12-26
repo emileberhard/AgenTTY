@@ -130,7 +130,7 @@ nonisolated enum AgenTTYAutomaticSetupPendingStateStore {
         return nil
     }
 
-    static func save(
+    private static func save(
         _ state: AgenTTYAutomaticSetupPendingState,
         userDefaults: UserDefaults = AgenTTYSharedDefaults.store
     ) {
