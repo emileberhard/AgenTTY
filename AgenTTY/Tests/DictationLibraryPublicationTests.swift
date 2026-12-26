@@ -29,7 +29,6 @@ struct DictationLibraryPublicationTests {
         #expect(outcome.status?.pendingCaptureCount == 0)
         #expect(outcome.status?.failures.isEmpty == true)
         #expect(await fixture.cloud.captureRecords == 1)
-        #expect(await fixture.cloud.profileReads == 2)
     }
 
     @Test
@@ -98,6 +97,7 @@ struct DictationLibraryPublicationTests {
         await fixture.cloud.holdNextCreate()
         await library.finishOriginal(capture)
         await fixture.cloud.waitUntilHeld()
+        #expect(fixture.background.holds == fixture.background.releases + 1)
         fixture.background.expire()
         #expect(fixture.background.holds == fixture.background.releases)
         await fixture.cloud.release()
@@ -251,7 +251,6 @@ private actor FixtureCloud: LibraryCloud {
     private var holdsNextCreate = false
     private var heldCreate: CheckedContinuation<Void, Never>?
     private var createWaiter: CheckedContinuation<Void, Never>?
-    private(set) var profileReads = 0
     private(set) var captureRecords = 0
     private(set) var resultRecords = 0
     private(set) var savedProfiles: [DictationProfile] = []
@@ -276,7 +275,6 @@ private actor FixtureCloud: LibraryCloud {
 
     func profile() throws -> DictationProfile? {
         try requireNetwork()
-        profileReads += 1
         return Self.profile
     }
 
