@@ -12,7 +12,6 @@ use tower::ServiceExt;
 use agentty_backend::AppState;
 use agentty_backend::api::build_router;
 use agentty_backend::apns::{ApnsPushRequest, PushSendSuccess, PushSender};
-use agentty_backend::build_info;
 use agentty_backend::config::DictationLimits;
 use agentty_backend::config::{AnalyticsAlertSettings, InternalCaller, InternalClientSettings};
 use agentty_backend::create_test_app;
@@ -157,13 +156,14 @@ async fn healthz_reports_build_metadata() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_json(response).await;
-    let expected = build_info::current_build_info();
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], expected.version);
-    assert_eq!(body["git_sha"], expected.git_sha);
-    match expected.git_tag {
-        Some(tag) => assert_eq!(body["git_tag"], tag),
-        None => assert!(body["git_tag"].is_null()),
+    assert_eq!(body["version"], env!("AGENTTY_BUILD_VERSION"));
+    assert_eq!(body["git_sha"], env!("AGENTTY_GIT_SHA"));
+    let tag = env!("AGENTTY_GIT_TAG");
+    if tag.is_empty() {
+        assert!(body["git_tag"].is_null());
+    } else {
+        assert_eq!(body["git_tag"], tag);
     }
 }
 
@@ -577,8 +577,37 @@ async fn internal_location_derives_topic_and_preserves_command() {
 }
 
 #[tokio::test]
-async fn internal_voip_sends_only_call_identity_without_store_and_forward() {
+async fn exhausted_public_budget_rejects_speech_but_delivers_authorized_voip() {
     let (app, sender) = make_app(default_internal_clients()).await;
+    let request = |path: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .body(Body::empty())
+            .unwrap()
+    };
+    for _ in 0..600 {
+        let response = app
+            .clone()
+            .oneshot(request("/v1/ssh-relay-sessions"))
+            .await
+            .unwrap();
+        assert_ne!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+    let busy = app
+        .clone()
+        .oneshot(request(agentty_backend::api::DICTATION_STREAM_PATH))
+        .await
+        .unwrap();
+    assert_eq!(busy.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(busy.headers()["x-speech-relay-rejection"], "busy");
+    let anonymous = app
+        .clone()
+        .oneshot(request("/v1/internal/voip"))
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), StatusCode::TOO_MANY_REQUESTS);
+
     let response = app
         .oneshot(json_request(
             "/v1/internal/voip",
@@ -722,68 +751,33 @@ async fn invalid_device_credentials_are_rejected() {
 }
 
 #[tokio::test]
-async fn invalid_relay_token_is_rejected() {
+async fn notify_rejects_invalid_empty_and_double_prefixed_tokens() {
     let (app, _) = make_app(vec![]).await;
-
-    let response = app
-        .oneshot(json_request(
-            "/v1/notify",
-            serde_json::json!({
-                "attempt_id": "attempt-2",
-                "source": "Claude Code",
-                "title": "Claude Code",
-                "body": "done",
-            }),
-            Some("Bearer invalid".to_owned()),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn repeated_bearer_prefix_is_rejected() {
-    let (app, _) = make_app(vec![]).await;
-
     register_default_device(&app).await;
     let relay_token = issue_default_session(&app).await;
-
-    let response = app
-        .oneshot(json_request(
-            "/v1/notify",
-            serde_json::json!({
-                "attempt_id": "attempt-2",
-                "source": "Claude Code",
-                "title": "Claude Code",
-                "body": "done",
-            }),
-            Some(format!("Bearer Bearer {relay_token}")),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn empty_bearer_token_is_rejected() {
-    let (app, _) = make_app(vec![]).await;
-
-    register_default_device(&app).await;
-
-    let response = app
-        .oneshot(json_request(
-            "/v1/notify",
-            serde_json::json!({
-                "attempt_id": "attempt-3",
-                "source": "Claude Code",
-                "title": "Claude Code",
-                "body": "done",
-            }),
-            Some("Bearer ".to_owned()),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    for (authorization, cause) in [
+        ("Bearer invalid".to_owned(), "Invalid"),
+        ("Bearer ".to_owned(), "Missing"),
+        (format!("Bearer Bearer {relay_token}"), "Invalid"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                "/v1/notify",
+                serde_json::json!({
+                    "attempt_id": "attempt-2",
+                    "source": "Claude Code",
+                    "title": "Claude Code",
+                    "body": "done",
+                }),
+                Some(authorization),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = response_json(response).await;
+        assert!(body["detail"].as_str().unwrap().contains(cause));
+    }
 }
 
 #[tokio::test]
@@ -3952,39 +3946,16 @@ async fn host_identity_alone_cannot_replace_a_connector_but_host_possession_can(
 }
 
 #[tokio::test]
-async fn public_request_budget_leaves_companion_contracts_available() {
-    let (app, _) = make_app(default_internal_clients()).await;
+async fn pairing_session_creation_is_limited_after_sixty_requests() {
+    let (app, _) = make_app(vec![]).await;
+    let request = || json_request("/v1/pairing-sessions", serde_json::json!({}), None);
     for _ in 0..60 {
-        let response = app
-            .clone()
-            .oneshot(json_request(
-                "/v1/pairing-sessions",
-                serde_json::json!({}),
-                None,
-            ))
-            .await
-            .unwrap();
+        let response = app.clone().oneshot(request()).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
     }
-    let response = app
-        .clone()
-        .oneshot(json_request(
-            "/v1/pairing-sessions",
-            serde_json::json!({}),
-            None,
-        ))
-        .await
-        .unwrap();
+    let response = app.oneshot(request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    let response = app
-        .oneshot(json_request(
-            "/v1/internal/voip",
-            serde_json::json!({}),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_ne!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response_json(response).await["code"], "relay_request_limit");
 }
 
 fn test_limits() -> DictationLimits {
