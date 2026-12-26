@@ -89,22 +89,21 @@ struct ShellTitleSchedulingTests {
             providerSessionID: "thread"
         )
 
-        #expect(TerminalBridge.isShellTitleGenerationResultCurrent(
-            requestIdentity: identity,
-            requestRevision: 4,
-            requestConnectionGeneration: 2,
-            currentIdentity: identity,
-            currentRevision: 4,
-            currentConnectionGeneration: 2
-        ))
-        #expect(!TerminalBridge.isShellTitleGenerationResultCurrent(
-            requestIdentity: identity,
-            requestRevision: 4,
-            requestConnectionGeneration: 2,
-            currentIdentity: identity,
-            currentRevision: 5,
-            currentConnectionGeneration: 2
-        ))
+        func accepts(_ current: TerminalBridge.ShellTitleIdentity?, revision: Int, generation: Int) -> Bool {
+            TerminalBridge.isShellTitleGenerationResultCurrent(
+                requestIdentity: identity,
+                requestRevision: 4,
+                requestConnectionGeneration: 2,
+                currentIdentity: current,
+                currentRevision: revision,
+                currentConnectionGeneration: generation
+            )
+        }
+
+        #expect(accepts(identity, revision: 4, generation: 2))
+        #expect(!accepts(identity, revision: 5, generation: 2))
+        #expect(!accepts(identity, revision: 4, generation: 3))
+        #expect(!accepts(nil, revision: 4, generation: 2))
     }
 
     @Test
