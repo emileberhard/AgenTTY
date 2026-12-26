@@ -171,38 +171,8 @@ async fn healthz_reports_build_metadata() {
 async fn register_issue_and_notify() {
     let (app, sender) = make_app(vec![]).await;
 
-    let response = app
-        .clone()
-        .oneshot(json_request(
-            "/v1/devices/register",
-            serde_json::json!({
-                "device_id": "device-1",
-                "device_secret": "secret-1",
-                "apns_token": "token-1",
-                "bundle_id": "dev.tuist.agentty.iOS.dev",
-                "push_environment": "development",
-            }),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
-
-    let session_response = app
-        .clone()
-        .oneshot(json_request(
-            "/v1/relay-sessions",
-            serde_json::json!({
-                "device_id": "device-1",
-                "device_secret": "secret-1",
-            }),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(session_response.status(), StatusCode::OK);
-    let session_body = response_json(session_response).await;
-    let relay_token = session_body["relay_token"].as_str().unwrap().to_owned();
+    register_default_device(&app).await;
+    let relay_token = issue_default_session(&app).await;
 
     let notify_response = app
         .oneshot(json_request(
@@ -210,7 +180,7 @@ async fn register_issue_and_notify() {
             serde_json::json!({
                 "attempt_id": "attempt-1",
                 "source": "Codex",
-                "title": "Codex",
+                "title": "Build complete",
                 "body": "done",
                 "tmux_window_id": 42,
             }),
@@ -227,6 +197,13 @@ async fn register_issue_and_notify() {
     assert_eq!(calls[0].attempt_id.as_deref(), Some("attempt-1"));
     assert_eq!(calls[0].source.as_deref(), Some("Codex"));
     assert_eq!(calls[0].tmux_window_id, Some(42));
+    let payload = &calls[0].payload;
+    assert_eq!(payload["aps"]["mutable-content"], 1);
+    assert_eq!(payload["aps"]["alert"]["title"], "Build complete");
+    assert_eq!(payload["aps"]["alert"]["body"], "done");
+    assert_eq!(payload["attempt_id"], "attempt-1");
+    assert_eq!(payload["source"], "Codex");
+    assert_eq!(payload["tmux_window_id"], 42);
 }
 
 #[tokio::test]
@@ -252,7 +229,9 @@ async fn missing_attempt_id_is_generated() {
 
     let calls = sender.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].attempt_id.as_ref().unwrap().len(), 16);
+    let id = calls[0].attempt_id.as_ref().unwrap();
+    assert_eq!(id.len(), 16);
+    assert_eq!(calls[0].payload["attempt_id"], *id);
 }
 
 #[tokio::test]
@@ -417,6 +396,7 @@ async fn internal_alert_accepts_authorized_caller() {
                 "collapse_id": "collapse-1",
                 "mutable_content": false,
                 "custom_data": {
+                    "task": {"status": "done"},
                     "remoteCoder.taskCompletionPayload": "{\"status\":\"done\"}"
                 }
             }),
@@ -436,8 +416,15 @@ async fn internal_alert_accepts_authorized_caller() {
     assert_eq!(calls[0].caller, "remotecoder");
     assert_eq!(calls[0].push_type, PushType::Alert);
     assert_eq!(calls[0].topic, "emileberhard.RemoteCoder");
+    let payload = &calls[0].payload;
+    let aps = &payload["aps"];
+    assert_eq!(aps["alert"]["title"], "RemoteCoder");
+    assert_eq!(aps["alert"]["subtitle"], "session");
+    assert_eq!(aps["sound"], "remote-coder-notification.wav");
+    assert!(aps.get("mutable-content").is_none());
+    assert_eq!(payload["task"], serde_json::json!({"status": "done"}));
     assert_eq!(
-        calls[0].payload["remoteCoder.taskCompletionPayload"],
+        payload["remoteCoder.taskCompletionPayload"],
         "{\"status\":\"done\"}"
     );
 }
@@ -494,41 +481,57 @@ async fn internal_live_activity_requires_allowed_push_type() {
 async fn internal_live_activity_derives_topic_and_returns_json() {
     let (app, sender) = make_app(default_internal_clients()).await;
 
-    let response = app
-        .oneshot(json_request(
-            "/v1/internal/live-activity",
-            serde_json::json!({
-                "bundle_id": "emileberhard.RemoteCoder",
-                "push_environment": "production",
-                "device_token": "device-token-1",
-                "event": "end",
-                "timestamp": 10,
-                "content_state": {
-                    "activeTaskCount": 0
-                },
-                "dismissal_date": 10
-            }),
-            Some("Bearer token-remotecoder".to_owned()),
-        ))
-        .await
-        .unwrap();
+    for (event, timestamp, count) in [("update", 10, 1), ("end", 30, 0)] {
+        let mut request = serde_json::json!({
+            "bundle_id": "emileberhard.RemoteCoder",
+            "push_environment": "production",
+            "device_token": "device-token-1",
+            "event": event,
+            "timestamp": timestamp,
+            "content_state": {"activeTaskCount": count},
+        });
+        if event == "update" {
+            request["stale_date"] = 20.into();
+            request["alert"] =
+                serde_json::json!({"title": "Active task", "body": "One task running"});
+        } else {
+            request["dismissal_date"] = 31.into();
+        }
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                "/v1/internal/live-activity",
+                request,
+                Some("Bearer token-remotecoder".to_owned()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["push_type"], "liveactivity");
+        assert_eq!(
+            body["topic"],
+            "emileberhard.RemoteCoder.push-type.liveactivity"
+        );
 
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = response_json(response).await;
-    assert_eq!(body["push_type"], "liveactivity");
-    assert_eq!(
-        body["topic"],
-        "emileberhard.RemoteCoder.push-type.liveactivity"
-    );
-
-    let calls = sender.calls.lock().unwrap();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].caller, "remotecoder");
-    assert_eq!(calls[0].push_type, PushType::LiveActivity);
-    assert_eq!(
-        calls[0].topic,
-        "emileberhard.RemoteCoder.push-type.liveactivity"
-    );
+        let calls = sender.calls.lock().unwrap();
+        let push = calls.last().unwrap();
+        assert_eq!(push.caller, "remotecoder");
+        assert_eq!(push.push_type, PushType::LiveActivity);
+        assert_eq!(body["topic"], push.topic);
+        let aps = &push.payload["aps"];
+        assert_eq!(aps["event"], event);
+        assert_eq!(aps["timestamp"], timestamp);
+        assert_eq!(aps["content-state"]["activeTaskCount"], count);
+        if event == "update" {
+            assert_eq!(aps["stale-date"], 20);
+            assert_eq!(aps["alert"]["title"], "Active task");
+        } else {
+            assert_eq!(aps["dismissal-date"], 31);
+            assert!(aps.get("alert").is_none());
+        }
+    }
+    assert_eq!(sender.calls.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
