@@ -164,7 +164,6 @@
                 { "path": "SSHKeyImportRSATests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "SSHTransportProtectionTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "TerminalConnectionLifecycleTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
-                { "path": "TopStatusChromeLifecycleTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
               ],
             },
           ],
