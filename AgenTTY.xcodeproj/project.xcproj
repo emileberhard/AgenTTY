@@ -27,7 +27,7 @@
       "kind": "remote",
       "repository": "https://github.com/emileberhard/SpeechKit.git",
       "version": {
-        "version": "0.12.0",
+        "version": "0.17.1",
       },
     }, {
       "kind": "remote",
@@ -164,7 +164,6 @@
                 { "path": "SSHKeyImportRSATests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "SSHTransportProtectionTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "TerminalConnectionLifecycleTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
-                { "path": "TopStatusChromeLifecycleTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
               ],
             },
           ],

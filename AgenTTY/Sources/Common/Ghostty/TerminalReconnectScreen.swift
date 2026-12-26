@@ -49,8 +49,8 @@ nonisolated enum AgenTTYReconnectScreenRenderer {
     }
 
     static let spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-    static let animatedTickInterval: TimeInterval = 0.1
-    static let reducedMotionTickInterval: TimeInterval = 1.0
+    private static let animatedTickInterval: TimeInterval = 0.1
+    private static let reducedMotionTickInterval: TimeInterval = 1.0
 
     static func tickInterval(reduceMotion: Bool) -> TimeInterval {
         reduceMotion ? reducedMotionTickInterval : animatedTickInterval
@@ -225,21 +225,14 @@ final class TerminalReconnectScreenPresenter {
     }
 
     private let activationDelay: TimeInterval
-    private let reduceMotionProvider: @MainActor () -> Bool
     private var input: AgenTTYReconnectScreenInput?
     private var drawnShape: DrawnShape?
     private var activationWorkItem: DispatchWorkItem?
     private var timer: Timer?
     private var tick = 0
 
-    init(
-        activationDelay: TimeInterval = 0.5,
-        reduceMotionProvider: @escaping @MainActor () -> Bool = {
-            TerminalReconnectScreenPresenter.systemReduceMotionEnabled
-        }
-    ) {
+    init(activationDelay: TimeInterval = 0.5) {
         self.activationDelay = activationDelay
-        self.reduceMotionProvider = reduceMotionProvider
     }
 
     isolated deinit {
@@ -386,7 +379,7 @@ final class TerminalReconnectScreenPresenter {
         }
         guard timer == nil else { return }
         let interval = AgenTTYReconnectScreenRenderer.tickInterval(
-            reduceMotion: reduceMotionProvider()
+            reduceMotion: Self.systemReduceMotionEnabled
         )
         // .common mode so the spinner keeps stepping while a touch gesture is
         // tracking the run loop.
@@ -409,7 +402,7 @@ final class TerminalReconnectScreenPresenter {
         activationWorkItem = nil
     }
 
-    static var systemReduceMotionEnabled: Bool {
+    private static var systemReduceMotionEnabled: Bool {
         unsafe UIAccessibility.isReduceMotionEnabled
     }
 }

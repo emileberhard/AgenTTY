@@ -294,8 +294,7 @@ mod tests {
         (builder.build(), key)
     }
 
-    #[test]
-    fn admits_only_signed_app_store_identity_for_this_app() {
+    fn test_store() -> (X509, impl Fn(&serde_json::Value) -> String) {
         let (root, root_key) = certificate(None, true, None, 1);
         let (intermediate, intermediate_key) = certificate(
             Some((&root, &root_key)),
@@ -318,30 +317,61 @@ mod tests {
         let key =
             jsonwebtoken::EncodingKey::from_ec_pem(&leaf_key.private_key_to_pem_pkcs8().unwrap())
                 .unwrap();
+        (root, move |payload| {
+            jsonwebtoken::encode(&header, payload, &key).unwrap()
+        })
+    }
+
+    #[test]
+    fn admits_only_signed_app_store_identity_for_this_app() {
+        let (root, sign) = test_store();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as i64;
         let payload = serde_json::json!({"appTransactionId":"account-1", "bundleId":MAIN_BUNDLE_ID, "appAppleId":42, "receiptType":"Production", "receiptCreationDate":now});
-        let sign =
-            |payload: &serde_json::Value| jsonwebtoken::encode(&header, payload, &key).unwrap();
         let valid = sign(&payload);
         let identity = verify_app_transaction(&valid, 42, root.clone()).unwrap();
         assert_eq!(identity.identity, hash_text("Production:account-1"));
-        assert!(verify_app_transaction(&valid, 43, root.clone()).is_err());
+        assert!(
+            verify_app_transaction(&valid, 43, root.clone())
+                .unwrap_err()
+                .to_string()
+                .contains("app ID")
+        );
         let mut other_bundle = payload.clone();
         other_bundle["bundleId"] = serde_json::json!("other.app");
-        assert!(verify_app_transaction(&sign(&other_bundle), 42, root.clone()).is_err());
+        assert!(
+            verify_app_transaction(&sign(&other_bundle), 42, root.clone())
+                .unwrap_err()
+                .to_string()
+                .contains("bundle")
+        );
         let mut sandbox = payload.clone();
         sandbox["receiptType"] = serde_json::json!("Sandbox");
         sandbox.as_object_mut().unwrap().remove("appAppleId");
         assert!(verify_app_transaction(&sign(&sandbox), 42, root.clone()).is_ok());
         let mut unsigned_environment = payload.clone();
         unsigned_environment["receiptType"] = serde_json::json!("Xcode");
-        assert!(verify_app_transaction(&sign(&unsigned_environment), 42, root.clone()).is_err());
+        assert!(
+            verify_app_transaction(&sign(&unsigned_environment), 42, root.clone())
+                .unwrap_err()
+                .to_string()
+                .contains("environment")
+        );
         let mut segments: Vec<String> = valid.split('.').map(str::to_owned).collect();
-        segments[1] = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&other_bundle).unwrap());
-        assert!(verify_app_transaction(&segments.join("."), 42, root.clone()).is_err());
+        let mut other_account = payload.clone();
+        other_account["appTransactionId"] = serde_json::json!("account-2");
+        assert!(verify_app_transaction(&sign(&other_account), 42, root.clone()).is_ok());
+        segments[1] = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&other_account).unwrap());
+        let error = verify_app_transaction(&segments.join("."), 42, root.clone()).unwrap_err();
+        assert!(matches!(
+            error
+                .downcast_ref::<jsonwebtoken::errors::Error>()
+                .unwrap()
+                .kind(),
+            jsonwebtoken::errors::ErrorKind::InvalidSignature
+        ));
         let (untrusted_root, _) = certificate(None, true, None, 10);
         assert!(verify_app_transaction(&valid, 42, untrusted_root).is_err());
         assert!(verify(&valid, 42).is_err());
@@ -349,30 +379,7 @@ mod tests {
 
     #[test]
     fn lifetime_tier_requires_this_apps_unrevoked_purchase() {
-        let (root, root_key) = certificate(None, true, None, 1);
-        let (intermediate, intermediate_key) = certificate(
-            Some((&root, &root_key)),
-            true,
-            Some("1.2.840.113635.100.6.2.1"),
-            2,
-        );
-        let (leaf, leaf_key) = certificate(
-            Some((&intermediate, &intermediate_key)),
-            false,
-            Some("1.2.840.113635.100.6.11.1"),
-            3,
-        );
-        let mut header = jsonwebtoken::Header::new(Algorithm::ES256);
-        header.x5c = Some(vec![
-            STANDARD.encode(leaf.to_der().unwrap()),
-            STANDARD.encode(intermediate.to_der().unwrap()),
-            STANDARD.encode(root.to_der().unwrap()),
-        ]);
-        let key =
-            jsonwebtoken::EncodingKey::from_ec_pem(&leaf_key.private_key_to_pem_pkcs8().unwrap())
-                .unwrap();
-        let sign =
-            |payload: &serde_json::Value| jsonwebtoken::encode(&header, payload, &key).unwrap();
+        let (root, sign) = test_store();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -397,17 +404,30 @@ mod tests {
             .unwrap()
             .remove("appTransactionId");
         assert!(verify(&without_binding).is_ok());
-        for (field, value) in [
-            ("productId", serde_json::json!("other")),
-            ("type", serde_json::json!("Consumable")),
-            ("environment", serde_json::json!("Sandbox")),
-            ("revocationDate", serde_json::json!(now)),
-            ("appTransactionId", serde_json::json!("account-2")),
-            ("bundleId", serde_json::json!("other.app")),
+        for (field, value, reason) in [
+            ("productId", serde_json::json!("other"), "lifetime purchase"),
+            ("type", serde_json::json!("Consumable"), "lifetime purchase"),
+            (
+                "environment",
+                serde_json::json!("Sandbox"),
+                "App Store purchases",
+            ),
+            ("revocationDate", serde_json::json!(now), "revoked"),
+            (
+                "appTransactionId",
+                serde_json::json!("account-2"),
+                "another app transaction",
+            ),
+            (
+                "bundleId",
+                serde_json::json!("other.app"),
+                "lifetime purchase",
+            ),
         ] {
             let mut forged = purchase.clone();
             forged[field] = value;
-            assert!(verify(&forged).is_err(), "{field} must be rejected");
+            let error = verify(&forged).unwrap_err();
+            assert!(error.to_string().contains(reason), "{field}: {error}");
         }
         let sandbox_app = verify_app_transaction(
             &sign(&serde_json::json!({"appTransactionId":"account-1", "bundleId":MAIN_BUNDLE_ID, "receiptType":"Sandbox", "receiptCreationDate":now})),
@@ -415,18 +435,14 @@ mod tests {
             root.clone(),
         )
         .unwrap();
-        let mut sandbox_purchase = purchase.clone();
-        sandbox_purchase["environment"] = serde_json::json!("Sandbox");
-        assert!(
-            verify_lifetime_purchase_with_root(
-                &sign(&sandbox_purchase),
-                &sandbox_app,
-                "lifetime",
-                root.clone()
-            )
-            .is_err(),
-            "free sandbox purchases must not grant the lifetime tier"
-        );
+        let error = verify_lifetime_purchase_with_root(
+            &sign(&purchase),
+            &sandbox_app,
+            "lifetime",
+            root.clone(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("App Store purchases"));
         let (untrusted_root, _) = certificate(None, true, None, 10);
         assert!(
             verify_lifetime_purchase_with_root(&sign(&purchase), &app, "lifetime", untrusted_root)

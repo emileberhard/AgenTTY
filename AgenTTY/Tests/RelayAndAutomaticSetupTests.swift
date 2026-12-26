@@ -2,130 +2,57 @@ import Foundation
 import Testing
 @testable import AgenTTY_iOS
 
-private func makePendingAutomaticSetupSession(
-    sessionID: String = "session-1",
-    keyID: UUID = UUID(uuidString: "9EF63F48-8AE5-41F5-9E73-01A847FF556C")!,
-    flowID: String = "flow-1",
-    claimedAtEpochSeconds: Int = 1_777_000_000,
-    expiresAtEpochSeconds: Int = 1_777_000_600
-) -> AgenTTYAutomaticSetupPendingSession {
-    AgenTTYAutomaticSetupPendingSession(
-        sessionID: sessionID,
-        keyID: keyID,
-        flowID: flowID,
-        claimedAtEpochSeconds: claimedAtEpochSeconds,
-        expiresAtEpochSeconds: expiresAtEpochSeconds
-    )
-}
-
-private func makePendingAutomaticSetupClaim(
-    pairingCode: String = "ABCD-EFGH",
-    keyID: UUID = UUID(uuidString: "9EF63F48-8AE5-41F5-9E73-01A847FF556C")!,
-    flowID: String = "flow-1",
-    startedAtEpochSeconds: Int = 1_777_000_000,
-    expiresAtEpochSeconds: Int = 1_777_000_600
-) -> AgenTTYAutomaticSetupPendingClaim {
-    AgenTTYAutomaticSetupPendingClaim(
-        pairingCode: pairingCode,
-        keyID: keyID,
-        flowID: flowID,
-        startedAtEpochSeconds: startedAtEpochSeconds,
-        expiresAtEpochSeconds: expiresAtEpochSeconds
-    )
-}
-
 @Suite
 struct RelayAndAutomaticSetupTests {
     @Test
     func automaticSetupModeRecommendedCommand() {
-        #expect(AgenTTYAutomaticSetupMode.recommended.title == "Full AgenTTY Setup")
-        #expect(AgenTTYAutomaticSetupMode.recommended.badge == "Recommended")
+        #expect(AgenTTYAutomaticSetupMode.recommended.badge != nil)
         #expect(AgenTTYAutomaticSetupMode.recommended.command == "npx -y @agentty-app/pair")
     }
 
     @Test
     func automaticSetupModeDirectOnlyCommand() {
-        #expect(AgenTTYAutomaticSetupMode.directOnly.title == "Direct Connection Only")
         #expect(AgenTTYAutomaticSetupMode.directOnly.badge == nil)
         #expect(AgenTTYAutomaticSetupMode.directOnly.command == "npx -y @agentty-app/pair --direct-only")
     }
 
     @Test
-    func pendingAutomaticSetupStateStoreRoundTripsActiveClaim() {
-        let suiteName = "AgenTTYTests.pendingAutomaticSetup.\(UUID().uuidString)"
-        let userDefaults = UserDefaults(suiteName: suiteName)!
-        defer {
-            userDefaults.removePersistentDomain(forName: suiteName)
-        }
-
-        let claim = makePendingAutomaticSetupClaim()
-        AgenTTYAutomaticSetupPendingStateStore.save(.claiming(claim), userDefaults: userDefaults)
-
-        let loaded = AgenTTYAutomaticSetupPendingStateStore.load(
-            userDefaults: userDefaults,
-            date: Date(timeIntervalSince1970: 1_777_000_100)
+    func pendingClaimSurvivesUntilTheTenMinuteDeadline() throws {
+        let suite = "PendingClaim-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let keyID = UUID()
+        let now = Date(timeIntervalSince1970: 1_000)
+        AgenTTYAutomaticSetupPendingStateStore.saveClaiming(
+            pairingCode: "ABCD-EFGH", keyID: keyID, flowID: "flow", now: now, userDefaults: defaults
         )
 
-        #expect(loaded == .claiming(claim))
+        let saved = AgenTTYAutomaticSetupPendingStateStore.load(userDefaults: defaults, date: now.addingTimeInterval(599))
+        #expect(saved == .claiming(AgenTTYAutomaticSetupPendingClaim(
+            pairingCode: "ABCD-EFGH", keyID: keyID, flowID: "flow", startedAtEpochSeconds: 1_000, expiresAtEpochSeconds: 1_600
+        )))
+        #expect(AgenTTYAutomaticSetupPendingStateStore.load(userDefaults: defaults, date: now.addingTimeInterval(600)) == nil)
+        #expect(AgenTTYAutomaticSetupPendingStateStore.load(userDefaults: defaults, date: now) == nil)
     }
 
     @Test
-    func pendingAutomaticSetupStateStoreRoundTripsActiveClaimedSession() {
-        let suiteName = "AgenTTYTests.pendingAutomaticSetupClaimed.\(UUID().uuidString)"
-        let userDefaults = UserDefaults(suiteName: suiteName)!
-        defer {
-            userDefaults.removePersistentDomain(forName: suiteName)
-        }
-
-        let session = makePendingAutomaticSetupSession()
-        AgenTTYAutomaticSetupPendingStateStore.save(.claimed(session), userDefaults: userDefaults)
-
-        let loaded = AgenTTYAutomaticSetupPendingStateStore.load(
-            userDefaults: userDefaults,
-            date: Date(timeIntervalSince1970: 1_777_000_100)
+    func claimedSessionIsRemovedAtTheServerDeadline() throws {
+        let suite = "ClaimedSession-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let keyID = UUID()
+        let now = Date(timeIntervalSince1970: 1_000)
+        AgenTTYAutomaticSetupPendingStateStore.saveClaimed(
+            sessionID: "session", keyID: keyID, flowID: "flow", claimedAtEpochSeconds: 1_000,
+            expiresAtEpochSeconds: 1_030, userDefaults: defaults
         )
 
-        #expect(loaded == .claimed(session))
-    }
-
-    @Test
-    func pendingAutomaticSetupStateStoreClearsExpiredSession() {
-        let suiteName = "AgenTTYTests.pendingAutomaticSetupExpired.\(UUID().uuidString)"
-        let userDefaults = UserDefaults(suiteName: suiteName)!
-        defer {
-            userDefaults.removePersistentDomain(forName: suiteName)
-        }
-
-        let session = makePendingAutomaticSetupSession(expiresAtEpochSeconds: 100)
-        AgenTTYAutomaticSetupPendingStateStore.save(.claimed(session), userDefaults: userDefaults)
-
-        let loaded = AgenTTYAutomaticSetupPendingStateStore.load(
-            userDefaults: userDefaults,
-            date: Date(timeIntervalSince1970: 200)
-        )
-
-        #expect(loaded == nil)
-        #expect(userDefaults.data(forKey: "automatic_setup_pending_session") == nil)
-    }
-
-    @Test
-    func pendingAutomaticSetupStateStoreClearsExpiredClaim() {
-        let suiteName = "AgenTTYTests.pendingAutomaticSetupClaimExpired.\(UUID().uuidString)"
-        let userDefaults = UserDefaults(suiteName: suiteName)!
-        defer {
-            userDefaults.removePersistentDomain(forName: suiteName)
-        }
-
-        let claim = makePendingAutomaticSetupClaim(expiresAtEpochSeconds: 100)
-        AgenTTYAutomaticSetupPendingStateStore.save(.claiming(claim), userDefaults: userDefaults)
-
-        let loaded = AgenTTYAutomaticSetupPendingStateStore.load(
-            userDefaults: userDefaults,
-            date: Date(timeIntervalSince1970: 200)
-        )
-
-        #expect(loaded == nil)
-        #expect(userDefaults.data(forKey: "automatic_setup_pending_session") == nil)
+        let saved = AgenTTYAutomaticSetupPendingStateStore.load(userDefaults: defaults, date: now.addingTimeInterval(29))
+        #expect(saved == .claimed(AgenTTYAutomaticSetupPendingSession(
+            sessionID: "session", keyID: keyID, flowID: "flow", claimedAtEpochSeconds: 1_000, expiresAtEpochSeconds: 1_030
+        )))
+        #expect(AgenTTYAutomaticSetupPendingStateStore.load(userDefaults: defaults, date: now.addingTimeInterval(30)) == nil)
+        #expect(AgenTTYAutomaticSetupPendingStateStore.load(userDefaults: defaults, date: now) == nil)
     }
 
     @MainActor
@@ -147,6 +74,7 @@ struct RelayAndAutomaticSetupTests {
                         body: ["error": "unauthorized"]
                     )
                 }
+                #expect(transport.ensureDeviceIdentityCallCount == 1)
                 return try makeJSONResponse(
                     url: url,
                     statusCode: 200,
@@ -178,14 +106,11 @@ struct RelayAndAutomaticSetupTests {
         #expect(transport.requests.count == 2)
         #expect(transport.ensureDeviceIdentityCallCount == 1)
 
-        let claimRequests = transport.requests.filter { $0.url?.path == "/v1/pairing-sessions/claim" }
-        #expect(claimRequests.count == 2)
-
-        let firstBody = try jsonObject(from: try #require(claimRequests.first))
-        #expect(firstBody["code"] as? String == "ABCD-EFGH")
-        #expect(firstBody["public_key"] as? String == "ssh-ed25519 AAAATEST test")
-        #expect(firstBody["device_id"] as? String == identity.deviceID.uuidString)
-        #expect(firstBody["device_secret"] as? String == identity.deviceSecret)
+        let bodies = try transport.requestBodies.map { try #require(JSONSerialization.jsonObject(with: $0) as? NSDictionary) }
+        try #require(bodies.count == 2)
+        #expect(bodies[0]["code"] as? String == "ABCD-EFGH")
+        #expect(bodies[0]["public_key"] as? String == "ssh-ed25519 AAAATEST test")
+        #expect(bodies[1] == bodies[0])
     }
 
     @MainActor

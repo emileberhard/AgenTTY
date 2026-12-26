@@ -22,9 +22,7 @@ import {
   type Environment,
   type ExecFileLike,
   type FetchLike,
-  type FileSystemLike,
   type PairingMetadata,
-  type TailscalePrompt,
   type TailscaleStatus,
 } from "../lib/types.js";
 
@@ -35,10 +33,6 @@ const SETUP_MODES = {
 
 type SetupMode = (typeof SETUP_MODES)[keyof typeof SETUP_MODES];
 
-type SetupModePrompt = (options: {
-  readonly io: CommandIO;
-}) => Promise<SetupMode | null>;
-
 interface PairCommandDependencies {
   readonly connectorProvisioner?:
     | ((
@@ -48,13 +42,10 @@ interface PairCommandDependencies {
   readonly env?: Environment;
   readonly execFileImpl?: ExecFileLike | undefined;
   readonly fetchImpl?: FetchLike | undefined;
-  readonly fsImpl?: FileSystemLike | undefined;
   readonly homeDirectory?: string | undefined;
   readonly hostname?: string | undefined;
   readonly platform?: NodeJS.Platform;
-  readonly promptImpl?: TailscalePrompt | undefined;
   readonly qrRenderer?: typeof renderQrCode | undefined;
-  readonly setupModePromptImpl?: SetupModePrompt | undefined;
   readonly sleepImpl?: typeof sleep | undefined;
 }
 
@@ -73,9 +64,7 @@ export async function runPairCommand(
   const {
     connectorProvisioner = provisionRelayConnector,
     fetchImpl = fetch as FetchLike,
-    promptImpl = promptForTailscalePreference,
     qrRenderer = renderQrCode,
-    setupModePromptImpl = promptForSetupMode,
     sleepImpl = sleep,
   } = dependencies;
 
@@ -134,7 +123,6 @@ export async function runPairCommand(
             const setupMode = await resolveSetupMode({
               explicitSetupMode,
               io,
-              promptImpl: setupModePromptImpl,
             });
             if (!setupMode) {
               throw new Error("Pairing cancelled before changing this host.");
@@ -143,7 +131,6 @@ export async function runPairCommand(
             const pairingMetadataPromise = resolvePairingMetadata({
               io,
               metadata: await hostMetadataPromise,
-              promptImpl,
               tailscale: await tailscalePromise,
             });
             const hostPublicKeysPromise = hostMetadataPromise.then((resolvedMetadata) =>
@@ -159,7 +146,6 @@ export async function runPairCommand(
               sshHostPublicKeys: await hostPublicKeysPromise,
             };
             const installResult = await installAuthorizedKey(status.publicKey, {
-              fsImpl: dependencies.fsImpl,
               homeDirectory: dependencies.homeDirectory,
             });
 
@@ -291,11 +277,9 @@ function parsePairArgs(args: readonly string[]): SetupMode | null {
 async function resolveSetupMode({
   explicitSetupMode,
   io,
-  promptImpl,
 }: {
   readonly explicitSetupMode: SetupMode | null;
   readonly io: CommandIO;
-  readonly promptImpl: SetupModePrompt;
 }): Promise<SetupMode | null> {
   if (explicitSetupMode) {
     return explicitSetupMode;
@@ -312,7 +296,42 @@ async function resolveSetupMode({
     return SETUP_MODES.directOnly;
   }
 
-  return promptImpl({ io });
+  const readline = createInterface({
+    input: io.stdin,
+    output: io.stdout,
+  });
+
+  try {
+    const recommendedAnswer = await readline.question(
+      [
+        "Choose AgenTTY setup mode.",
+        "",
+        "Recommended: Full AgenTTY Setup",
+        "Best AgenTTY experience. Adds one AgenTTY SSH public key for this user, uses ~/.agentty for managed tmux/runtime files, and adds a fallback relay connector when direct SSH is unavailable.",
+        "SSH remains normal SSH; the relay does not receive your private key or terminate the SSH session.",
+        "AgenTTY does not edit normal shell startup files outside its managed directory.",
+        "",
+        "Use Full AgenTTY Setup? [Y/n] ",
+      ].join("\n")
+    );
+    if (!/^(n|no)$/iu.test(recommendedAnswer.trim())) {
+      return SETUP_MODES.recommended;
+    }
+
+    const directOnlyAnswer = await readline.question(
+      [
+        "Use Direct Connection Only instead?",
+        "This still adds the AgenTTY SSH public key and uses ~/.agentty for managed runtime files, but skips the persistent relay connector and relay fallback. [y/N] ",
+      ].join("\n")
+    );
+    if (/^(y|yes)$/iu.test(directOnlyAnswer.trim())) {
+      return SETUP_MODES.directOnly;
+    }
+
+    return null;
+  } finally {
+    readline.close();
+  }
 }
 
 async function finalizeFailedPairing(
@@ -359,12 +378,10 @@ function sleep(milliseconds: number): Promise<void> {
 async function resolvePairingMetadata({
   io,
   metadata,
-  promptImpl,
   tailscale,
 }: {
   readonly io: CommandIO;
   readonly metadata: Awaited<ReturnType<typeof detectHostMetadata>>;
-  readonly promptImpl: TailscalePrompt;
   readonly tailscale: TailscaleStatus;
 }): Promise<PairingMetadata> {
   const preferredTailscaleHostname = tailscale.shortHostname ?? tailscale.magicDNSName;
@@ -392,7 +409,7 @@ async function resolvePairingMetadata({
     };
   }
 
-  const wantsTailscale = await promptImpl({
+  const wantsTailscale = await promptForTailscalePreference({
     io,
     preferredHostname: preferredTailscaleHostname,
   });
@@ -464,56 +481,6 @@ async function promptForTailscalePreference({
   try {
     const answer = await readline.question(promptLines.join("\n"));
     return !/^(n|no)$/iu.test(answer.trim());
-  } finally {
-    readline.close();
-  }
-}
-
-async function promptForSetupMode({
-  io,
-}: {
-  readonly io: CommandIO;
-}): Promise<SetupMode | null> {
-  const input = io.stdin;
-  const output = io.stdout;
-
-  if (!input?.isTTY) {
-    return SETUP_MODES.directOnly;
-  }
-
-  const readline = createInterface({
-    input,
-    output,
-  });
-
-  try {
-    const recommendedAnswer = await readline.question(
-      [
-        "Choose AgenTTY setup mode.",
-        "",
-        "Recommended: Full AgenTTY Setup",
-        "Best AgenTTY experience. Adds one AgenTTY SSH public key for this user, uses ~/.agentty for managed tmux/runtime files, and adds a fallback relay connector when direct SSH is unavailable.",
-        "SSH remains normal SSH; the relay does not receive your private key or terminate the SSH session.",
-        "AgenTTY does not edit normal shell startup files outside its managed directory.",
-        "",
-        "Use Full AgenTTY Setup? [Y/n] ",
-      ].join("\n")
-    );
-    if (!/^(n|no)$/iu.test(recommendedAnswer.trim())) {
-      return SETUP_MODES.recommended;
-    }
-
-    const directOnlyAnswer = await readline.question(
-      [
-        "Use Direct Connection Only instead?",
-        "This still adds the AgenTTY SSH public key and uses ~/.agentty for managed runtime files, but skips the persistent relay connector and relay fallback. [y/N] ",
-      ].join("\n")
-    );
-    if (/^(y|yes)$/iu.test(directOnlyAnswer.trim())) {
-      return SETUP_MODES.directOnly;
-    }
-
-    return null;
   } finally {
     readline.close();
   }

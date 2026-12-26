@@ -99,7 +99,6 @@ actor AgenTTYAnalyticsClient {
     typealias DeviceIdentityEnsurer = @Sendable (URL, URLSession) async throws -> Void
     typealias DeviceContextProvider = @Sendable () async -> AgenTTYAnalyticsDeviceContext
     typealias DateProvider = @Sendable () -> Date
-    typealias Sleep = @Sendable (Duration) async throws -> Void
 
     private static let outboxFilename = "analytics-outbox.v1.json"
     private static let maximumBatchSize = 50
@@ -117,8 +116,6 @@ actor AgenTTYAnalyticsClient {
     private let deviceIdentityEnsurer: DeviceIdentityEnsurer
     private let deviceContextProvider: DeviceContextProvider
     private let dateProvider: DateProvider
-    private let activeFlushInterval: Duration
-    private let sleep: Sleep
     private let encoder = AgenTTYAnalyticsCodec.makeEncoder()
     private let decoder = JSONDecoder()
 
@@ -149,9 +146,7 @@ actor AgenTTYAnalyticsClient {
             )
         },
         deviceContextProvider: @escaping DeviceContextProvider = AgenTTYAnalyticsClient.defaultDeviceContext,
-        dateProvider: @escaping DateProvider = Date.init,
-        activeFlushInterval: Duration = .seconds(15),
-        sleep: @escaping Sleep = { try await Task.sleep(for: $0) }
+        dateProvider: @escaping DateProvider = Date.init
     ) {
         self.flavor = flavor
         self.urlSession = urlSession
@@ -165,8 +160,6 @@ actor AgenTTYAnalyticsClient {
         self.deviceIdentityEnsurer = deviceIdentityEnsurer
         self.deviceContextProvider = deviceContextProvider
         self.dateProvider = dateProvider
-        self.activeFlushInterval = activeFlushInterval
-        self.sleep = sleep
     }
 
     func setSceneActive(
@@ -217,14 +210,10 @@ actor AgenTTYAnalyticsClient {
     private func startForegroundFlushLoopIfNeeded() {
         guard foregroundFlushTask == nil else { return }
 
-        let interval = activeFlushInterval
-        let sleep = self.sleep
         foregroundFlushTask = Task {
             while !Task.isCancelled {
                 do {
-                    try await sleep(interval)
-                } catch is CancellationError {
-                    return
+                    try await Task.sleep(for: .seconds(15))
                 } catch {
                     return
                 }

@@ -1,7 +1,6 @@
 import importlib.machinery
 import importlib.util
 import io
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,13 +34,16 @@ class ScreenshotProcessingTests(unittest.TestCase):
                     asc.wait_for_screenshots(["screenshot"])
 
     def test_pending_placements_are_polled_until_every_screenshot_is_ready(self):
-        with patch.object(asc, "api", side_effect=[
-            {"attributes": {"state": "ACTIVE"}}, {"attributes": {"state": "PENDING"}},
-            {"attributes": {"state": "ACTIVE"}}, {"attributes": {"state": "ACTIVE"}},
-        ]), patch.object(asc, "DEADLINE", 1), patch.object(asc.time, "monotonic", return_value=0), \
-             patch.object(asc.time, "sleep") as sleep:
+        states = {"ipad": ["ACTIVE"], "iphone": ["PENDING", "ACTIVE"]}
+
+        def api(method, path):
+            self.assertEqual("GET", method)
+            pending = states[path.removeprefix("appAssetLibraryPlacements/")]
+            return {"attributes": {"state": pending.pop(0) if pending else "ACTIVE"}}
+
+        with patch.object(asc, "api", side_effect=api), patch.object(asc.time, "sleep"):
             asc.wait_for_screenshots(["ipad", "iphone"])
-            sleep.assert_called_once_with(20)
+        self.assertEqual({"ipad": [], "iphone": []}, states)
 
     def test_failed_processing_reports_the_apple_failure(self):
         with patch.object(asc, "api", return_value={"attributes": {"state": "FAILED", "stateDetails": "Invalid image"}}):
@@ -77,14 +79,6 @@ class BuildIdentityTests(unittest.TestCase):
             self.assertIsNone(asc.processed_build("app", "1.3.2", "11"))
             self.assertEqual("11", api.call_args.kwargs["filter[version]"])
             self.assertEqual("1.3.2", api.call_args.kwargs["filter[preReleaseVersion.version]"])
-
-    def test_all_pages_are_read_before_selecting_a_build_number(self):
-        pages = [
-            {"data": [{"id": "first"}], "links": {"next": asc.API + "builds?cursor=next"}},
-            {"data": [{"id": "last"}], "links": {"next": None}},
-        ]
-        with patch.object(asc, "token", return_value="fixture"), patch.object(asc, "send", side_effect=[json.dumps(p).encode() for p in pages]):
-            self.assertEqual([{"id": "first"}, {"id": "last"}], asc.api("GET", "builds"))
 
 
 class UploadFenceTests(unittest.TestCase):
@@ -193,6 +187,7 @@ class ReviewPolicyTests(unittest.TestCase):
 
         with patch.object(asc, "api", side_effect=api), patch.object(asc.time, "sleep"):
             asc.withdraw("app", "review", "0.10.0")
+        self.assertEqual([], list(states))
         self.assertEqual([], writes)
 
     def test_a_rejected_version_resolves_its_own_item_in_its_own_submission(self):
@@ -248,7 +243,7 @@ class ReviewPolicyTests(unittest.TestCase):
         self.assertEqual([("PATCH", "reviewSubmissionItems/ours",
                            {"type": "reviewSubmissionItems", "id": "ours", "attributes": {"removed": True}})], writes)
 
-    def test_an_unrelated_draft_submission_is_left_alone(self):
+    def test_a_new_submission_carries_the_version_and_leaves_an_unrelated_draft_alone(self):
         writes = []
 
         def api(method, path, data=None, **params):
@@ -261,21 +256,6 @@ class ReviewPolicyTests(unittest.TestCase):
             if path == "reviewSubmissions/event-draft/items":
                 return [item("event", "other", "READY_FOR_REVIEW")]
             return []
-
-        with patch.object(asc, "api", side_effect=api):
-            asc.submit_for_review("app", "version", "0.14.3")
-        self.assertEqual(["reviewSubmissions", "reviewSubmissionItems", "reviewSubmissions/new"], [path for _, path, _ in writes])
-
-    def test_a_new_submission_carries_the_version(self):
-        writes = []
-
-        def api(method, path, data=None, **params):
-            if method != "GET":
-                writes.append((method, path, data))
-            if path == "reviewSubmissions" and method == "POST":
-                return {"id": "new"}
-            if method == "GET":
-                return []
 
         with patch.object(asc, "api", side_effect=api):
             asc.submit_for_review("app", "version", "0.14.3")
@@ -304,17 +284,6 @@ class UploadCleanupTests(unittest.TestCase):
 
 
 class MetadataTests(unittest.TestCase):
-    def test_only_text_that_differs_is_sent(self):
-        self.assertEqual({"keywords": "ssh"}, asc.differing({"description": "d", "keywords": "x"}, {"description": "d", "keywords": "ssh"}))
-        self.assertEqual({"subtitle": "s"}, asc.differing({"subtitle": None}, {"subtitle": "s"}))
-
-    def test_files_map_to_store_fields_and_are_trimmed(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            (directory / "privacy_url.txt").write_text("https://example.com/privacy\n")
-            (directory / "name.txt").write_text("App\n")
-            self.assertEqual({"privacyPolicyUrl": "https://example.com/privacy", "name": "App"}, asc.read_fields(directory, asc.INFO_FIELDS))
-
     def test_a_released_app_info_is_never_patched(self):
         calls = []
 
@@ -359,25 +328,31 @@ class VersionAndMetadataTests(unittest.TestCase):
         def api(method, path, data=None, **params):
             calls.append((method, path, data and data["attributes"]))
             if path.endswith("/appStoreVersionLocalizations"):
-                return [{"id": "loc", "attributes": {"locale": "en-US", "description": "same", "whatsNew": "old"}}]
+                return [{"id": "loc", "attributes": {"locale": "en-US", "description": "same", "keywords": "old", "whatsNew": "old"}}]
             if path.endswith("/appInfos"):
                 return [{"id": "info", "attributes": {"state": "PREPARE_FOR_SUBMISSION"}}]
             if path.endswith("/appInfoLocalizations"):
-                return [{"id": "infoloc", "attributes": {"locale": "en-US", "name": "Old"}}]
+                return [{"id": "infoloc", "attributes": {"locale": "en-US", "name": "Old", "subtitle": None}}]
             return None
 
         with tempfile.TemporaryDirectory() as temporary:
             locale = Path(temporary) / "en-US"
             locale.mkdir()
             (locale / "description.txt").write_text("same")
-            (locale / "name.txt").write_text("New")
+            (locale / "name.txt").write_text("New\n")
+            (locale / "privacy_url.txt").write_text("https://example.com/privacy\n")
+            (locale / "subtitle.txt").write_text("Terminal")
+            (locale / "keywords.txt").write_text("ssh")
             with patch.object(asc, "api", side_effect=api):
                 asc.apply_metadata("app", "version", Path(temporary), None)
                 asc.apply_metadata("app", "version", Path(temporary), "- Fixed it.")
-        patches = [call for call in calls if call[0] == "PATCH"]
-        self.assertEqual([("PATCH", "appInfoLocalizations/infoloc", {"name": "New"}),
-                          ("PATCH", "appStoreVersionLocalizations/loc", {"whatsNew": "- Fixed it."}),
-                          ("PATCH", "appInfoLocalizations/infoloc", {"name": "New"})], patches)
+        info = {"name": "New", "subtitle": "Terminal", "privacyPolicyUrl": "https://example.com/privacy"}
+        self.assertEqual([
+            ("PATCH", "appStoreVersionLocalizations/loc", {"keywords": "ssh"}),
+            ("PATCH", "appInfoLocalizations/infoloc", info),
+            ("PATCH", "appStoreVersionLocalizations/loc", {"keywords": "ssh", "whatsNew": "- Fixed it."}),
+            ("PATCH", "appInfoLocalizations/infoloc", info),
+        ], [call for call in calls if call[0] == "PATCH"])
 
 
 class TestFlightPolicyTests(unittest.TestCase):

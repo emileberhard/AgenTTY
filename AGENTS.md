@@ -92,6 +92,11 @@ local `swift-development` skill if available before Swift/build/install work.
 | `ARCHIVE_PATH=<new path> scripts/ios-public archive` | The unsigned Release archive that CI and the release build |
 | `just install-dev [UDID]`, `just build-dev` | Maintainers: the signed Dev app on the paired iPhone, or a retained checkpoint without a phone; `just delivery=mdm …` forces SimpleMDM |
 
+Use `contract-fixtures/` for wire formats shared by the app, CLI and backend.
+Check notification payloads at the route’s push sender and analytics at the
+client’s outgoing request. For retry and expiry tests, reopen the saved state
+to verify what survives.
+
 Maintainers install output-affecting app changes with `just install-dev`;
 `install-exp` and `install-main` are explicit choices. Paired-device work runs
 on the connected host. Builds, captures and the host runtime write to the

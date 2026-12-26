@@ -41,16 +41,18 @@ CREATE TABLE analytics_alert_digest_queue (
 );
 
 INSERT INTO analytics_blocked_user_candidates VALUES
-  ('user-hash-1', 'sig-1', 'automatic_reachability_failure_after_pairing', 'blocked', 'Automatic pairing completed, but every follow-up reachability probe failed.', 1715200000, 1715200300, 2);
+  ('user-hash-1', 'sig-1', 'pairing_failure', 'blocked', 'Automatic pairing completed, but every follow-up reachability probe failed.', 1715200000, 1715200300, 2);
 
 INSERT INTO analytics_recent_issue_alerts VALUES
-  ('sig-1', 'user-hash-1', 'automatic_reachability_failure_after_pairing', 'blocked', 'Automatic pairing completed, but every follow-up reachability probe failed.', 1715200000, 1715200300, 1715200310, 1715200310, 1);
+  ('sig-1', 'user-hash-1', 'login_failure', 'blocked', 'Automatic pairing completed, but every follow-up reachability probe failed.', 1715200000, 1715200300, 1715200310, 1715200310, 1);
 
 INSERT INTO analytics_alert_digest_queue VALUES
-  ('2026-04-10', 'automatic_reachability_failure_after_pairing', 'blocked', 1, 2, 1715200000, 1715200300);
+  ('2026-04-10', 'startup_failure', 'blocked', 1, 2, 1715200000, 1715200300);
 SQL
 
 output="$("$repo_root/services/backend/scripts/analytics-report" "$temp_db")"
 
-printf '%s\n' "$output" | rg "Active External Blockers" >/dev/null
-printf '%s\n' "$output" | rg "automatic_reachability_failure_after_pairing" >/dev/null
+rg -q 'user-hash-1 +pairing_failure +blocked +2 ' <<< "$output"
+rg -q 'pairing_failure +blocked +1 +2 ' <<< "$output"
+rg -q '2026-04-10 +startup_failure +blocked +1 +2 ' <<< "$output"
+rg -q 'user-hash-1 +login_failure +blocked +1 ' <<< "$output"

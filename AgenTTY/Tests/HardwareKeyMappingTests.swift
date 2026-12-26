@@ -56,14 +56,14 @@ struct HardwareKeyMappingTests {
 
     @MainActor
     @Test
-    func shiftFourDollarLayoutsStillUseReportedCharacter() {
+    func shiftFourPreservesOtherLayouts() {
         let character = HardwareKeyMapping.printableCharacter(
-            characters: "$",
+            characters: "¤",
             charactersIgnoringModifiers: "4",
             keyCode: .keyboard4,
             modifierFlags: .shift
         )
 
-        #expect(character == "$")
+        #expect(character == "¤")
     }
 }

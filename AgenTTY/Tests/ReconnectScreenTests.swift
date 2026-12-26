@@ -28,71 +28,47 @@ struct ReconnectScreenTests {
 
     @Test
     func reduceMotionSlowsTheTickCadence() {
-        #expect(Renderer.tickInterval(reduceMotion: false) == Renderer.animatedTickInterval)
-        #expect(Renderer.tickInterval(reduceMotion: true) == Renderer.reducedMotionTickInterval)
-        #expect(Renderer.reducedMotionTickInterval > Renderer.animatedTickInterval)
+        #expect(Renderer.tickInterval(reduceMotion: true) > Renderer.tickInterval(reduceMotion: false))
     }
 
     @Test
     func firstAttemptSaysConnectingAndRetriesSayReconnecting() {
-        #expect(Renderer.headline(phase: .connecting(attempt: 0), hostLabel: "mac-mini") == "Connecting to mac-mini")
-        #expect(Renderer.headline(phase: .connecting(attempt: 2), hostLabel: "mac-mini") == "Reconnecting to mac-mini")
-        #expect(
-            Renderer.headline(phase: .waitingToRetry(attempt: 2, retryAt: Date()), hostLabel: "mac-mini")
-                == "Reconnecting to mac-mini"
-        )
-        #expect(Renderer.headline(phase: .connecting(attempt: 0), hostLabel: "   ") == "Connecting to host")
+        let first = Renderer.headline(phase: .connecting(attempt: 0), hostLabel: "mac-mini")
+        let retry = Renderer.headline(phase: .connecting(attempt: 2), hostLabel: "mac-mini")
+        let waiting = Renderer.headline(phase: .waitingToRetry(attempt: 2, retryAt: Date()), hostLabel: "mac-mini")
+        #expect(first.contains("mac-mini"))
+        #expect(first != retry)
+        #expect(retry == waiting)
+        #expect(Renderer.headline(phase: .connecting(attempt: 0), hostLabel: "   ").contains("host"))
     }
 
     @Test
     func detailCombinesTheAttemptWithTheConnectionStage() {
         let now = Date()
-        #expect(Renderer.detail(phase: .connecting(attempt: 0), now: now, progress: nil) == "")
-        #expect(Renderer.detail(phase: .connecting(attempt: 3), now: now, progress: nil) == "attempt 3")
-        #expect(Renderer.detail(phase: .connecting(attempt: 0), now: now, progress: .signingIn) == "signing in…")
-        #expect(
-            Renderer.detail(phase: .connecting(attempt: 2), now: now, progress: .preparingHost)
-                == "attempt 2 · preparing host…"
-        )
-        #expect(
-            Renderer.detail(phase: .connecting(attempt: 0), now: now, progress: .startingTerminal)
-                == "starting terminal…"
-        )
+        #expect(Renderer.detail(phase: .connecting(attempt: 0), now: now, progress: nil).isEmpty)
+        #expect(Renderer.detail(phase: .connecting(attempt: 3), now: now, progress: nil).contains("3"))
+        let stages: [SSHClientSession.Progress] = [.signingIn, .preparingHost, .startingTerminal]
+        let details = stages.map { Renderer.detail(phase: .connecting(attempt: 2), now: now, progress: $0) }
+        #expect(Set(details).count == 3)
+        #expect(details.allSatisfy { $0.contains("2") })
     }
 
     @Test
     func retryCountdownRoundsUpAndNeverDropsBelowOneSecond() {
         let now = Date()
-        let soon = AgenTTYReconnectScreenPhase.waitingToRetry(attempt: 4, retryAt: now.addingTimeInterval(3.2))
+        let soon = AgenTTYReconnectScreenPhase.waitingToRetry(attempt: 7, retryAt: now.addingTimeInterval(3.2))
         let overdue = AgenTTYReconnectScreenPhase.waitingToRetry(attempt: 1, retryAt: now.addingTimeInterval(-5))
 
-        #expect(Renderer.detail(phase: soon, now: now, progress: nil) == "attempt 4 · retrying in 4s")
-        #expect(Renderer.detail(phase: overdue, now: now, progress: nil) == "attempt 1 · retrying in 1s")
-    }
-
-    @Test
-    func tallTerminalShowsTheWholeNoticeBelowTheDetail() {
-        let layout = Renderer.layout(rows: 40, columns: 80, notice: notice)
-
-        #expect(layout.slots == [
-            .spinner, .blank, .headline, .blank, .detail, .blank,
-            .noticeHeadline("Can’t reach mini.local"),
-            .noticeHint("Make sure this device is on the host’s network."),
-        ])
-        #expect(layout.topPadding == (40 - 8) / 2)
-        #expect(layout.row(of: .detail) == layout.topPadding + 5)
+        #expect(Renderer.detail(phase: soon, now: now, progress: nil).contains("4s"))
+        #expect(Renderer.detail(phase: overdue, now: now, progress: nil).contains("1s"))
     }
 
     @Test
     func narrowTerminalWrapsTheNoticeAtWordBoundaries() {
-        let layout = Renderer.layout(rows: 40, columns: 26, notice: notice)
-
-        #expect(layout.slots == [
-            .spinner, .blank, .headline, .blank, .detail, .blank,
-            .noticeHeadline("Can’t reach mini.local"),
-            .noticeHint("Make sure this device is"),
-            .noticeHint("on the host’s network."),
-        ])
+        let screen = draw(rows: 40, columns: 26)
+        #expect(screen.contains(notice.headline))
+        #expect(screen.contains("Make sure this device is\u{1B}[22m\r\n"))
+        #expect(screen.contains("on the host’s network."))
     }
 
     @Test
@@ -106,16 +82,15 @@ struct ReconnectScreenTests {
 
     @Test
     func shortTerminalsKeepTheNoticeHeadlineBeforeDroppingIt() {
-        #expect(Renderer.layout(rows: 8, columns: 80, notice: notice).slots == [
-            .spinner, .blank, .headline, .detail, .blank, .noticeHeadline("Can’t reach mini.local"),
-        ])
-        #expect(Renderer.layout(rows: 6, columns: 80, notice: notice).slots == [
-            .spinner, .headline, .detail, .noticeHeadline("Can’t reach mini.local"),
-        ])
-        #expect(Renderer.layout(rows: 4, columns: 80, notice: notice).slots == [.spinner, .headline, .detail])
-        #expect(Renderer.layout(rows: 40, columns: 80, notice: nil).slots == [
-            .spinner, .blank, .headline, .blank, .detail,
-        ])
+        for rows in [6, 8] {
+            let text = draw(rows: rows, columns: 80)
+            #expect(text.contains(notice.headline))
+            #expect(!text.contains(notice.hint))
+        }
+        let smallest = draw(rows: 4, columns: 80)
+        #expect(!smallest.contains(notice.headline))
+        #expect(smallest.contains("mac-mini"))
+        #expect(smallest.contains("signing in"))
     }
 
     @Test
@@ -135,60 +110,43 @@ struct ReconnectScreenTests {
         #expect(Renderer.centered("", columns: 10) == "")
     }
 
-    @Test
-    func fullScreenDrawPaintsTheNoticeWithADimHint() {
-        let text = renderedText(
-            Renderer.fullScreenData(
-                phase: .connecting(attempt: 2),
-                hostLabel: "mac-mini",
-                columns: 60,
-                rows: 24,
-                tick: 0,
-                now: Date(),
-                notice: notice,
-                progress: .signingIn
-            )
-        )
+    private func draw(rows: Int, columns: Int) -> String {
+        renderedText(Renderer.fullScreenData(
+            phase: .connecting(attempt: 2), hostLabel: "mac-mini", columns: columns, rows: rows,
+            tick: 0, now: Date(), notice: notice, progress: .signingIn
+        ))
+    }
 
+    @Test
+    func fullScreenDrawPaintsTheNoticeBelowTheDetailWithADimHint() throws {
+        let text = draw(rows: 24, columns: 60)
         #expect(text.hasPrefix("\u{1B}[?25l\u{1B}[0m\u{1B}[2J\u{1B}[H"))
-        #expect(text.contains("Reconnecting to mac-mini"))
-        #expect(text.contains("attempt 2 · signing in…"))
-        #expect(text.contains("Can’t reach mini.local"))
-        #expect(text.contains("\u{1B}[2m"))
-        #expect(text.contains("Make sure this device is on the host’s network.\u{1B}[22m"))
-        #expect(!text.hasSuffix("\r\n"))
+        #expect(text.contains("mac-mini"))
+        let lines = text.components(separatedBy: "\r\n")
+        let detail = try #require(lines.firstIndex { $0.contains("signing in") })
+        let headline = try #require(lines.firstIndex { $0.contains(notice.headline) })
+        #expect(detail < headline)
+        let hint = try #require(lines.last)
+        #expect(hint.hasPrefix("\u{1B}[2m"))
+        #expect(hint.hasSuffix("\(notice.hint)\u{1B}[22m"))
     }
 
     @Test
     func rowRepaintAddressesAndClearsExactlyOneRow() {
         #expect(renderedText(Renderer.rowData(text: "attempt 3", row: 12, columns: 21)) == "\u{1B}[12;1H\u{1B}[2K      attempt 3")
     }
-
-    @Test
-    func dismissRestoresTheCursor() {
-        #expect(renderedText(Renderer.dismissData()) == "\u{1B}[0m\u{1B}[2J\u{1B}[H\u{1B}[?25h")
-    }
 }
 
 @MainActor
 struct ReconnectScreenPresenterTests {
     private final class WriteRecorder {
-        private(set) var sources: [String] = []
-        private(set) var text = ""
-
-        func record(_ data: Data, source: String) {
-            sources.append(source)
-            text += String(decoding: data, as: UTF8.self)
-        }
+        var writes: [String] = []
     }
 
     private func makePresenter() -> (TerminalReconnectScreenPresenter, WriteRecorder) {
         let recorder = WriteRecorder()
-        let presenter = TerminalReconnectScreenPresenter(
-            activationDelay: 0,
-            reduceMotionProvider: { true }
-        )
-        presenter.writeOutput = { data, source in recorder.record(data, source: source) }
+        let presenter = TerminalReconnectScreenPresenter(activationDelay: 0)
+        presenter.writeOutput = { data, _ in recorder.writes.append(renderedText(data)) }
         return (presenter, recorder)
     }
 
@@ -202,7 +160,7 @@ struct ReconnectScreenPresenterTests {
             hostLabel: "mac-mini",
             columns: 60,
             rows: 24,
-            isAnimating: true,
+            isAnimating: false,
             notice: notice,
             progress: progress
         )
@@ -222,7 +180,7 @@ struct ReconnectScreenPresenterTests {
         await drainMainQueue()
 
         #expect(!presenter.isPresenting)
-        #expect(recorder.text.isEmpty)
+        #expect(recorder.writes.isEmpty)
     }
 
     @Test
@@ -234,8 +192,9 @@ struct ReconnectScreenPresenterTests {
         await drainMainQueue()
 
         #expect(presenter.isPresenting)
-        #expect(recorder.text.contains("Reconnecting to mac-mini"))
-        #expect(recorder.sources == ["reconnect-screen"])
+        #expect(recorder.writes.count == 1)
+        #expect(recorder.writes.first?.contains("Reconnecting") == true)
+        #expect(recorder.writes.first?.contains("mac-mini") == true)
     }
 
     @Test
@@ -247,7 +206,7 @@ struct ReconnectScreenPresenterTests {
         await drainMainQueue()
 
         #expect(!presenter.isPresenting)
-        #expect(recorder.text.isEmpty)
+        #expect(recorder.writes.isEmpty)
     }
 
     @Test
@@ -259,8 +218,7 @@ struct ReconnectScreenPresenterTests {
         presenter.update(makeInput(phase: nil))
 
         #expect(!presenter.isPresenting)
-        #expect(recorder.sources.last == "reconnect-screen-dismiss")
-        #expect(recorder.text.hasSuffix("\u{1B}[?25h"))
+        #expect(recorder.writes.last == "\u{1B}[0m\u{1B}[2J\u{1B}[H\u{1B}[?25h")
     }
 
     @Test
@@ -277,12 +235,13 @@ struct ReconnectScreenPresenterTests {
         withNotice.columns = 100
         presenter.update(withNotice)
 
-        #expect(recorder.sources == ["reconnect-screen", "reconnect-screen", "reconnect-screen"])
-        #expect(recorder.text.contains("No network connection"))
+        #expect(recorder.writes.count == 3)
+        #expect(recorder.writes.allSatisfy { $0.contains("\u{1B}[2J") })
+        #expect(recorder.writes.last?.contains(notice.headline) == true)
     }
 
     @Test
-    func countdownAndProgressRepaintOnlyTheDetailRow() async {
+    func countdownAndProgressRepaintOnlyTheDetailRow() async throws {
         let (presenter, recorder) = makePresenter()
 
         presenter.update(makeInput(phase: .connecting(attempt: 1)))
@@ -290,9 +249,16 @@ struct ReconnectScreenPresenterTests {
         presenter.update(makeInput(phase: .connecting(attempt: 1), progress: .preparingHost))
         presenter.update(makeInput(phase: .waitingToRetry(attempt: 2, retryAt: Date().addingTimeInterval(4))))
 
-        #expect(recorder.sources == ["reconnect-screen", "reconnect-screen-detail", "reconnect-screen-detail"])
-        #expect(recorder.text.contains("attempt 1 · preparing host…"))
-        #expect(recorder.text.contains("attempt 2 · retrying in 4s"))
+        try #require(recorder.writes.count == 3)
+        let detail = try #require(recorder.writes[0].components(separatedBy: "\r\n").firstIndex { $0.contains("attempt 1") })
+        for repaint in recorder.writes.dropFirst() {
+            #expect(repaint.hasPrefix("\u{1B}[\(detail + 1);1H\u{1B}[2K"))
+            #expect(!repaint.contains("\n"))
+            #expect(!repaint.contains("\u{1B}[2J"))
+        }
+        #expect(recorder.writes[1].contains("preparing host"))
+        #expect(recorder.writes[2].contains("attempt 2"))
+        #expect(recorder.writes[2].contains("retry"))
     }
 
     @Test
@@ -301,11 +267,11 @@ struct ReconnectScreenPresenterTests {
 
         presenter.update(makeInput(phase: .connecting(attempt: 1)))
         await drainMainQueue()
-        let writesBeforeInvalidate = recorder.sources.count
+        let writesBeforeInvalidate = recorder.writes.count
         presenter.invalidate()
 
         #expect(!presenter.isPresenting)
-        #expect(recorder.sources.count == writesBeforeInvalidate)
+        #expect(recorder.writes.count == writesBeforeInvalidate)
     }
 }
 

@@ -108,29 +108,32 @@ test("fetchHostPairingSessionStatus reports the backend detail", async () => {
 test("registerConnector sends the bootstrap registration", async () => {
   const requests: RecordedRequest[] = [];
 
-  const registration = await registerConnector(
-    {
-      baseUrl,
-      bootstrapToken: "bootstrap-token",
-      existingConnector: undefined,
-      machineID: "machine-1",
-      metadata: {
-        detectedUsername: "developer",
-        detectedUsernameSource: "account_lookup",
-        detectedUsernameSuspicious: false,
-        hostCandidates: [],
-        hostEnvironmentFlags: [],
-        hostnameCandidates: [],
-        platform: "linux",
-        port: 22,
-        sshHostPublicKeys: [],
-        usesTailscale: false,
-      },
+  const request: Parameters<typeof registerConnector>[0] = {
+    baseUrl,
+    bootstrapToken: "bootstrap-token",
+    existingConnector: undefined,
+    machineID: "machine-1",
+    metadata: {
+      detectedUsername: "developer",
+      detectedUsernameSource: "account_lookup",
+      detectedUsernameSuspicious: false,
+      hostCandidates: [],
+      hostEnvironmentFlags: [],
+      hostnameCandidates: [],
+      platform: "linux",
+      port: 22,
+      sshHostPublicKeys: [],
+      usesTailscale: false,
     },
-    { fetchImpl: recordingFetch(requests, 200, fixture("connectors-register/response/registered.json")) }
+  };
+  const response = fixture("connectors-register/response/registered.json");
+  await registerConnector(request, { fetchImpl: recordingFetch(requests, 200, response) });
+  await assert.rejects(
+    registerConnector(request, {
+      fetchImpl: recordingFetch([], 200, { connector_id: "one", relay_host_id: "host" }),
+    }),
+    /invalid payload/u
   );
-
-  assert.deepEqual(registration, fixture("connectors-register/response/registered.json"));
   assert.deepEqual(requests, [
     {
       url: "https://relay.example.test/v1/connectors/register",

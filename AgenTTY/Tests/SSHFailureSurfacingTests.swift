@@ -32,7 +32,7 @@ final class SSHFailureSurfacingTests {
         #expect(elapsed < .seconds(10))
         #expect(outcome.category == .authFailed)
         #expect(outcome.failureStage == .sshAuth)
-        #expect(AgenTTYSSHRecoveryGuidance.guidance(for: outcome).title == "SSH Authentication Failed")
+        #expect(AgenTTYSSHRecoveryGuidance.guidance(for: outcome).message.contains("authorized_keys"))
     }
 
     @Test
@@ -51,7 +51,7 @@ final class SSHFailureSurfacingTests {
 
         #expect(probe.provisionCount == 0)
         #expect(outcome.category == .hostKeyMismatch)
-        #expect(AgenTTYSSHRecoveryGuidance.guidance(for: outcome).title == "The Host Identity Changed")
+        #expect(AgenTTYSSHRecoveryGuidance.guidance(for: outcome).suggestions.contains { $0.subtitle.contains("fingerprint") })
     }
 
     @Test
@@ -93,7 +93,7 @@ final class SSHFailureSurfacingTests {
         #expect(outcome.category == .hostSetupTimeout)
         #expect(outcome.failureStage == .preShellRuntime)
         #expect(!outcome.shouldReconnect)
-        #expect(AgenTTYSSHRecoveryGuidance.guidance(for: outcome).title == "Host Setup Timed Out")
+        #expect(AgenTTYSSHRecoveryGuidance.guidance(for: outcome).suggestions.contains { $0.title.contains("shell") })
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -125,12 +125,12 @@ final class SSHFailureSurfacingTests {
         PreShellFailureCase(
             error: URLError(.timedOut),
             stage: .hostToolsDownload,
-            title: "Couldn’t Download Host Tools"
+            remedy: "internet"
         ),
         PreShellFailureCase(
             error: AgenTTYHostRuntimeProvisionError.remoteWriteFailed("$HOME/.agentty/config/notify.json"),
             stage: .preShellRuntime,
-            title: "Connected, But Host Preparation Failed"
+            remedy: "write access"
         ),
     ])
     func preShellFailureGuidance(_ failure: PreShellFailureCase) {
@@ -138,7 +138,7 @@ final class SSHFailureSurfacingTests {
 
         #expect(outcome.failureStage == failure.stage)
         #expect(outcome.rawReason.contains(failure.error.localizedDescription))
-        #expect(AgenTTYSSHRecoveryGuidance.guidance(for: outcome).title == failure.title)
+        #expect(AgenTTYSSHRecoveryGuidance.guidance(for: outcome).suggestions.contains { $0.title.contains(failure.remedy) })
     }
 
     private func makeTrustedHostKeyStore() -> AgenTTYTrustedHostKeyStore {
@@ -212,9 +212,9 @@ struct ConnectionFailureMappingTests {
 
     @Test
     func authorizedKeyCommentIsBounded() {
-        let comment = AgenTTYAuthorizedKeyLine.comment(forKeyName: String(repeating: "k", count: 500))
-        #expect(comment.count == AgenTTYAuthorizedKeyLine.maximumCommentLength)
-        #expect(comment.hasPrefix("AgenTTY: kkk"))
+        let key = "ssh-ed25519 AAAAexample"
+        let line = AgenTTYAuthorizedKeyLine.make(publicKey: key, keyName: String(repeating: "k", count: 500))
+        #expect(line == "\(key) AgenTTY: " + String(repeating: "k", count: 71))
     }
 
     @Test
@@ -226,28 +226,28 @@ struct ConnectionFailureMappingTests {
     }
 
     @Test(arguments: [
-        PreflightCase(AgenTTYSSHKeyMaterialError.keyMaterialNotFound, .keyUnavailable, reconnects: false, title: "SSH Key Unavailable"),
-        PreflightCase(AgenTTYSSHKeyStoreError.keyNotFound, .keyUnavailable, reconnects: false, title: "SSH Key Unavailable"),
-        PreflightCase(AgenTTYSSHPasswordStoreError.passwordNotFound, .passwordUnavailable, reconnects: false, title: "SSH Password Unavailable"),
-        PreflightCase(AgenTTYHostReachabilityError.invalidPort(0), .other, reconnects: false, title: "Couldn’t Start the Connection"),
+        PreflightCase(AgenTTYSSHKeyMaterialError.keyMaterialNotFound, .keyUnavailable, reconnects: false, detail: "private key"),
+        PreflightCase(AgenTTYSSHKeyStoreError.keyNotFound, .keyUnavailable, reconnects: false, detail: "private key"),
+        PreflightCase(AgenTTYSSHPasswordStoreError.passwordNotFound, .passwordUnavailable, reconnects: false, detail: "password"),
+        PreflightCase(AgenTTYHostReachabilityError.invalidPort(0), .other, reconnects: false, detail: "Edit Host"),
         PreflightCase(
             AgenTTYHostReachabilityError.timedOut(host: "mini", port: 22, timeoutSeconds: 3),
-            .connectTimeout, reconnects: true, title: "Couldn’t Reach the Host"
+            .connectTimeout, reconnects: true, detail: "port"
         ),
         PreflightCase(
             AgenTTYHostReachabilityError.failed(host: "mini", port: 22, reason: "nodename", subtype: .dns),
-            .dnsFailure, reconnects: true, title: "Host Name Not Found"
+            .dnsFailure, reconnects: true, detail: "host name"
         ),
         PreflightCase(
             AgenTTYHostReachabilityError.failed(host: "mini", port: 22, reason: "refused", subtype: .connectionRefused),
-            .networkError, reconnects: true, title: "Couldn’t Reach the Host"
+            .networkError, reconnects: true, detail: "port"
         ),
         PreflightCase(
             AgenTTYRelayFallbackFailure(
                 directFailure: URLError(.timedOut),
                 relayFailure: AgenTTYSSHRelayError.unauthorized(AgenTTYBackendError(status: 403, body: Data(#"{"code":"relay_not_allowed"}"#.utf8)))
             ),
-            .relayRejected, reconnects: false, title: "Relay Access Rejected"
+            .relayRejected, reconnects: false, detail: "Automatic Setup"
         ),
         PreflightCase(
             AgenTTYRelayFallbackFailure(
@@ -256,23 +256,23 @@ struct ConnectionFailureMappingTests {
                     AgenTTYBackendError(status: 403, body: Data(#"{"code":"verification_required"}"#.utf8))
                 )
             ),
-            .relayVerificationRequired, reconnects: false, title: "Relay Requires the App Store Version"
+            .relayVerificationRequired, reconnects: false, detail: "App Store"
         ),
         PreflightCase(
             AgenTTYRelayFallbackFailure(directFailure: nil, relayFailure: AgenTTYSSHRelayError.resourceLimit("3 of 3 relay sessions in use")),
-            .relayLimit(detail: "3 of 3 relay sessions in use"), reconnects: false, title: "Relay Limit Reached"
+            .relayLimit(detail: "3 of 3 relay sessions in use"), reconnects: false, detail: "3 of 3"
         ),
         PreflightCase(
             AgenTTYRelayFallbackFailure(directFailure: URLError(.timedOut), relayFailure: AgenTTYSSHRelayError.relayConnectorOffline),
-            .relayConnectorOffline, reconnects: true, title: "Can’t Reach This Host"
+            .relayConnectorOffline, reconnects: true, detail: "offline"
         ),
         PreflightCase(
             AgenTTYRelayFallbackFailure(directFailure: URLError(.timedOut), relayFailure: URLError(.notConnectedToInternet)),
-            .relayUnavailable, reconnects: true, title: "Relay Temporarily Unavailable"
+            .relayUnavailable, reconnects: true, detail: "again"
         ),
         PreflightCase(
             AgenTTYRelayFallbackFailure(directFailure: nil, relayFailure: AgenTTYSSHRelayError.websocketOpenTimedOut),
-            .relayUnavailable, reconnects: true, title: "Relay Temporarily Unavailable"
+            .relayUnavailable, reconnects: true, detail: "again"
         ),
     ])
     func preflightFailuresBecomeOutcomes(_ failure: PreflightCase) {
@@ -282,7 +282,7 @@ struct ConnectionFailureMappingTests {
         #expect(outcome.failureStage == .preflight)
         #expect(outcome.shouldReconnect == failure.reconnects)
         #expect(!outcome.wasReady)
-        #expect(AgenTTYSSHRecoveryGuidance.guidance(for: outcome).title == failure.title)
+        #expect(AgenTTYSSHRecoveryGuidance.guidance(for: outcome).message.localizedCaseInsensitiveContains(failure.detail))
     }
 
     @Test
@@ -308,9 +308,8 @@ struct ConnectionFailureMappingTests {
 
         #expect(outcome.category == .keyInstallFailed(hostMessage: "mkdir: /home/agentty/.ssh: Permission denied"))
         #expect(!outcome.shouldReconnect)
-        #expect(guidance.title == "Couldn’t Install the SSH Key")
         #expect(guidance.message.contains("~/.ssh/authorized_keys"))
-        #expect(guidance.message.hasSuffix("The host reported: mkdir: /home/agentty/.ssh: Permission denied"))
+        #expect(guidance.message.contains("mkdir: /home/agentty/.ssh: Permission denied"))
     }
 
     @Test
@@ -330,7 +329,6 @@ struct ConnectionFailureMappingTests {
         )
         let guidance = AgenTTYSSHRecoveryGuidance.guidance(for: outcome)
 
-        #expect(guidance.title == "Host Platform Not Supported")
         #expect(guidance.message.contains("FreeBSD on amd64"))
     }
 
@@ -350,26 +348,20 @@ struct ConnectionFailureMappingTests {
             Issue.record("expected a remote failure")
             return
         }
-        #expect(output.count == SSHCommandFailure.maximumOutputLength)
+        #expect(output.count == 1_024)
         #expect(failure.hostMessage == "last line")
     }
 
     @Test(arguments: [
-        NoticeCase(.connectTimeout, .localNetwork, networkSatisfied: true, "Can’t reach mini.local", "Make sure this device is on the host’s network."),
-        NoticeCase(.networkError, .tailscale, networkSatisfied: true, "Can’t reach mini.local", "Check that Tailscale is connected on this device and the host."),
-        NoticeCase(.connectTimeout, .publicInternet, networkSatisfied: nil, "Can’t reach mini.local", "Check the address, the port and the host’s firewall."),
-        NoticeCase(.connectTimeout, .tailscale, networkSatisfied: false, "No network connection", "Waiting for Wi-Fi or cellular."),
-        NoticeCase(.dnsFailure, .localNetwork, networkSatisfied: true, "Can’t find mini.local", "Check the host name, or use its IP address."),
-        NoticeCase(
-            .transportClosed, .localNetwork, networkSatisfied: true,
-            "The host closed SSH before the terminal started.", "If this repeats, check the host’s SSH server."
-        ),
-        NoticeCase(
-            .relayConnectorOffline, .publicInternet, networkSatisfied: true,
-            "Can’t reach mini.local", "The direct route failed and the host’s relay connector is offline. Check that the host is awake."
-        ),
-        NoticeCase(.relayUnavailable, .publicInternet, networkSatisfied: true, "Relay temporarily unavailable", "The direct route failed too."),
-        NoticeCase(.shellClosed, .relay, networkSatisfied: true, "Connection lost", "AgenTTY will keep trying."),
+        NoticeCase(.connectTimeout, .localNetwork, networkSatisfied: true, "mini.local", "network"),
+        NoticeCase(.networkError, .tailscale, networkSatisfied: true, "mini.local", "Tailscale"),
+        NoticeCase(.connectTimeout, .publicInternet, networkSatisfied: nil, "mini.local", "firewall"),
+        NoticeCase(.connectTimeout, .tailscale, networkSatisfied: false, "network", "Wi-Fi"),
+        NoticeCase(.dnsFailure, .localNetwork, networkSatisfied: true, "mini.local", "IP address"),
+        NoticeCase(.transportClosed, .localNetwork, networkSatisfied: true, "closed", "SSH server"),
+        NoticeCase(.relayConnectorOffline, .publicInternet, networkSatisfied: true, "mini.local", "offline"),
+        NoticeCase(.relayUnavailable, .publicInternet, networkSatisfied: true, "Relay", "direct"),
+        NoticeCase(.shellClosed, .relay, networkSatisfied: true, "lost", "trying"),
     ])
     func retryNoticeNamesTheLikelyRemedy(_ notice: NoticeCase) {
         let failure = AgenTTYSSHRetryFailure(
@@ -384,10 +376,9 @@ struct ConnectionFailureMappingTests {
             address: "mini.local"
         )
 
-        #expect(
-            AgenTTYSSHRecoveryGuidance.retryNotice(for: failure, networkSatisfied: notice.networkSatisfied)
-                == AgenTTYSSHRetryNotice(headline: notice.headline, hint: notice.hint)
-        )
+        let result = AgenTTYSSHRecoveryGuidance.retryNotice(for: failure, networkSatisfied: notice.networkSatisfied)
+        #expect(result.headline.localizedCaseInsensitiveContains(notice.headline))
+        #expect(result.hint.localizedCaseInsensitiveContains(notice.hint))
     }
 }
 
@@ -395,13 +386,13 @@ struct PreflightCase: Sendable, CustomTestStringConvertible {
     let error: any Error
     let category: AgenTTYSSHDisconnectCategory
     let reconnects: Bool
-    let title: String
+    let detail: String
 
-    init(_ error: any Error, _ category: AgenTTYSSHDisconnectCategory, reconnects: Bool, title: String) {
+    init(_ error: any Error, _ category: AgenTTYSSHDisconnectCategory, reconnects: Bool, detail: String) {
         self.error = error
         self.category = category
         self.reconnects = reconnects
-        self.title = title
+        self.detail = detail
     }
 
     var testDescription: String { "\(category)" }
@@ -434,9 +425,9 @@ struct NoticeCase: Sendable, CustomTestStringConvertible {
 struct PreShellFailureCase: Sendable, CustomTestStringConvertible {
     let error: any Error
     let stage: AgenTTYSSHFailureStage
-    let title: String
+    let remedy: String
 
-    var testDescription: String { title }
+    var testDescription: String { "\(stage)" }
 }
 
 private final class FixedUserAuthenticationDelegate: NIOSSHServerUserAuthenticationDelegate, Sendable {

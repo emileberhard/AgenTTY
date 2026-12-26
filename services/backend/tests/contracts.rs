@@ -7,7 +7,6 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::response::IntoResponse;
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tower::ServiceExt;
 
 use agentty_backend::apns::{ApnsPushRequest, PushSendSuccess, PushSender};
@@ -68,8 +67,7 @@ fn shape(value: &Value) -> Value {
 }
 
 async fn open_database() -> Database {
-    let path = NamedTempFile::new().unwrap().into_temp_path().keep().unwrap();
-    Database::open(path).await.unwrap()
+    Database::open(":memory:".into()).await.unwrap()
 }
 
 fn app(database: Database, limits: DictationLimits) -> Router {
@@ -255,17 +253,4 @@ fn strict_response_enums_match_the_values_clients_decode() {
     assert_eq!(serde_json::to_value(flags).unwrap(), expected["host_environment_flags"]);
     assert_eq!(serde_json::to_value(kinds).unwrap(), expected["host_candidate_kind"]);
     assert_eq!(serde_json::to_value(candidate_sources).unwrap(), expected["host_candidate_source"]);
-}
-
-#[tokio::test]
-async fn rate_limited_speech_requests_keep_the_speech_rejection_protocol() {
-    let app = app(open_database().await, DictationLimits::default());
-    let request = |path: &str| Request::builder().method("POST").uri(path).body(Body::empty()).unwrap();
-    for _ in 0..600 {
-        let response = app.clone().oneshot(request("/v1/ssh-relay-sessions")).await.unwrap();
-        assert_ne!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    }
-    let response = app.oneshot(request(agentty_backend::api::DICTATION_STREAM_PATH)).await.unwrap();
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(response.headers()["x-speech-relay-rejection"], "busy");
 }

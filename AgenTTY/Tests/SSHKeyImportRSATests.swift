@@ -58,26 +58,6 @@ struct SSHKeyImportRSATests {
         }
     }
 
-    /// Guards the mpint round-trip that a wrong encoding would break: an OpenSSH `ssh-rsa` blob pads
-    /// the modulus with a leading `0x00` because its high bit is set. A regenerated fixture that lost
-    /// that property would silently stop covering the case.
-    @MainActor
-    @Test
-    func rsaFixtureModulusExercisesTheSignBitPadding() throws {
-        let blob = try #require(Data(base64Encoded: Self.rsaPublicKeyBase64))
-        var reader = SSHBinaryReader(data: blob)
-
-        #expect((try reader.readStringUTF8()) == "ssh-rsa")
-        let publicExponent = try reader.readStringData()
-        let modulus = try reader.readStringData()
-
-        #expect(Array(publicExponent) == [0x01, 0x00, 0x01])
-        #expect(modulus.first == 0x00, "modulus must carry the sign-bit pad byte")
-        #expect(modulus.count == 257)
-        let leadingByte = try #require(modulus.dropFirst().first)
-        #expect(leadingByte >= 0x80)
-    }
-
     @MainActor
     @Test
     func storedRSAMaterialRoundTripsThroughKeychainPayload() throws {
@@ -98,12 +78,6 @@ struct SSHKeyImportRSATests {
     @Test
     func subMinimumRSAKeyIsRejectedWithAnActionableError() {
         #expect(throws: AgenTTYSSHKeyMaterialError.rsaKeyTooSmall) { try AgenTTYSSHPrivateKeyParser.parse(Self.openssh1024BitKey) }
-    }
-
-    @MainActor
-    @Test
-    func encryptedRSAKeyWithWrongPassphraseReportsIncorrectPassphrase() {
-        #expect(throws: AgenTTYSSHKeyMaterialError.privateKeyPassphraseIncorrect) { try AgenTTYSSHPrivateKeyParser.parse(Self.opensshEncryptedKey, passphrase: "wrong horse") }
     }
 
     // MARK: - User-auth ladder

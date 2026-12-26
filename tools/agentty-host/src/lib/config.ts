@@ -41,5 +41,3 @@ function isAllowedBaseUrl(url: URL): boolean {
     (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]")
   );
 }
-
-export { BASE_URL_ENVIRONMENT_KEY, DEFAULT_BASE_URL };

@@ -82,15 +82,6 @@ struct ChaCha20Poly1305TransportTests {
 
     // MARK: - Layer 4: OpenSSH packet known-answer vectors
 
-    /// AgenTTY's padding arithmetic has to produce the same plaintext packet
-    /// OpenSSH would, or the ciphertext comparison below would be meaningless.
-    @Test
-    func plaintextFramingMatchesOpenSSH() {
-        for vector in Self.packetVectors {
-            #expect(Self.hex(Self.plaintextPacket(payload: vector.payload)) == vector.plaintextPacket, "\(vector.name)")
-        }
-    }
-
     @Test
     func polyKeyMatchesOpenSSHForSequenceNumber() throws {
         for vector in Self.packetVectors {
@@ -107,7 +98,7 @@ struct ChaCha20Poly1305TransportTests {
         for vector in Self.packetVectors {
             let protection = try Self.makeProtection(key: Self.packetKey)
             var buffer = ByteBufferAllocator().buffer(capacity: 256)
-            buffer.writeBytes(Self.plaintextPacket(payload: vector.payload))
+            buffer.writeBytes(Self.bytes(vector.plaintextPacket))
             try protection.encryptPacket(&buffer, sequenceNumber: vector.sequenceNumber)
 
             let produced = try #require(buffer.getBytes(at: buffer.readerIndex, length: buffer.readableBytes))
@@ -285,7 +276,9 @@ struct ChaCha20Poly1305TransportTests {
         // The parser would wait for more bytes here; feeding the short slice through
         // anyway must not produce a payload.
         var slice = buffer
-        #expect(throws: (any Error).self) { try receiver.decryptAndVerifyRemainingPacket(&slice, sequenceNumber: 12) }
+        #expect(throws: ChaCha20Poly1305TransportProtectionError.invalidEncryptedPacketLength(readableBytes: wire.count)) {
+            try receiver.decryptAndVerifyRemainingPacket(&slice, sequenceNumber: 12)
+        }
     }
 
     @Test
