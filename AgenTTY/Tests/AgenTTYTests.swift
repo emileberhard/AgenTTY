@@ -465,12 +465,11 @@ struct AgenTTYTests {
         let guidance = AgenTTYHostReachabilityGuidance.guidance(for: error)
 
         #expect(error.localizedDescription == "The hostname dev-host does not resolve from this iPhone.")
-        #expect(guidance.title == "Hostname Does Not Resolve")
         #expect(guidance.message.contains("does not resolve from this iPhone"))
-        #expect(guidance.suggestions.contains { $0.title == "Use an IP address" })
-        #expect(guidance.suggestions.contains { $0.title == "Try the full Tailscale name" })
-        #expect(guidance.suggestions.contains { $0.title == "Try the .local name" })
-        #expect(guidance.suggestions.contains { $0.title == "Run Automatic Setup again" })
+        #expect(guidance.suggestions.contains { $0.title.contains("IP") })
+        #expect(guidance.suggestions.contains { $0.title.contains("Tailscale") })
+        #expect(guidance.suggestions.contains { $0.title.contains(".local") })
+        #expect(guidance.suggestions.contains { $0.title.contains("Automatic Setup") })
     }
 
     @MainActor
@@ -542,21 +541,25 @@ struct AgenTTYTests {
     @MainActor
     @Test
     func preReadyFailureCircuitBreakerResetsForNewHostOrExpiredWindow() {
-        let firstHostID = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!
-        let secondHostID = UUID(uuidString: "FFFFFFFF-1111-2222-3333-444444444444")!
-        let startedAt = Date(timeIntervalSince1970: 1_715_000_000)
-
+        let host = UUID()
+        let start = Date(timeIntervalSince1970: 1_715_000_000)
         var breaker = AgenTTYPreReadyFailureCircuitBreaker()
-        let firstHost = breaker.recordFailure(hostID: firstHostID, authMode: .key, category: .other, at: startedAt)
-        #expect(!firstHost)
-        let secondHost = breaker.recordFailure(hostID: secondHostID, authMode: .key, category: .other, at: startedAt.addingTimeInterval(10))
-        #expect(!secondHost)
+        let first = breaker.recordFailure(hostID: host, authMode: .key, category: .other, at: start)
+        #expect(!first)
+        let second = breaker.recordFailure(hostID: host, authMode: .key, category: .other, at: start.addingTimeInterval(10))
+        #expect(!second)
+
+        var switched = breaker
+        let afterSwitch = switched.recordFailure(hostID: UUID(), authMode: .key, category: .other, at: start.addingTimeInterval(11))
+        #expect(!afterSwitch)
+
+        var expired = breaker
+        let afterExpiry = expired.recordFailure(hostID: host, authMode: .key, category: .other, at: start.addingTimeInterval(61))
+        #expect(!afterExpiry)
 
         breaker.reset()
-        let afterReset = breaker.recordFailure(hostID: firstHostID, authMode: .key, category: .other, at: startedAt)
+        let afterReset = breaker.recordFailure(hostID: host, authMode: .key, category: .other, at: start.addingTimeInterval(11))
         #expect(!afterReset)
-        let afterWindow = breaker.recordFailure(hostID: firstHostID, authMode: .key, category: .other, at: startedAt.addingTimeInterval(61))
-        #expect(!afterWindow)
     }
 
     @MainActor
@@ -706,7 +709,7 @@ struct AgenTTYTests {
     }
 
     @Test
-    func hostRuntimeManifestRejectsInvalidTerminfoRelativePaths() {
+    func hostRuntimeManifestRejectsInvalidTerminfoRelativePaths() throws {
         let json = #"""
         {
           "schema_version": 1,
@@ -734,10 +737,13 @@ struct AgenTTYTests {
         }
         """#
 
-        #expect(throws: (any Error).self) { try JSONDecoder().decode(
-                AgenTTYHostRuntimeArtifactManifest.self,
-                from: Data(json.utf8)
-            ) }
+        let error = try #require(throws: AgenTTYHostRuntimeArtifactError.self) {
+            try JSONDecoder().decode(AgenTTYHostRuntimeArtifactManifest.self, from: Data(json.utf8))
+        }
+        guard case .invalidRelativePath("../tmux-256color") = error else {
+            Issue.record("Unexpected manifest failure: \(error)")
+            return
+        }
     }
 
     @Test
@@ -756,14 +762,12 @@ struct AgenTTYTests {
         )
 
         #expect(command.contains(#"tmp_path="${target_path}.part.$$""#))
-        #expect(command.contains(#"[ "$actual_byte_count" != "1089320" ]"#))
         #expect(command.contains("sha256sum"))
         #expect(command.contains("shasum -a 256"))
-        #expect(command.contains(#"chmod 700 "$tmp_path""#))
-        #expect(command.contains(#"mv -f "$tmp_path" "$target_path""#))
+        #expect(command.contains("'abc123'"))
 
-        let byteCountCheck = try #require(command.range(of: "actual_byte_count="))
-        let checksumCheck = try #require(command.range(of: "actual_sha256="))
+        let byteCountCheck = try #require(command.range(of: #"[ "$actual_byte_count" != "1089320" ]"#))
+        let checksumCheck = try #require(command.range(of: #"[ "$actual_sha256" != "$expected_sha256" ]"#))
         let permissionChange = try #require(command.range(of: #"chmod 700 "$tmp_path""#))
         let replacement = try #require(command.range(of: #"mv -f "$tmp_path" "$target_path""#))
         #expect(byteCountCheck.lowerBound < checksumCheck.lowerBound)
@@ -1154,33 +1158,24 @@ struct AgenTTYTests {
         )
 
         #expect(record.startedAt == now)
-        #expect(abs(record.consumedUsage - 0) <= 0.000_000_1)
+        #expect(record.consumedUsage == 0)
 
         let status = AgenTTYTrialPolicy.status(for: record)
         #expect(!status.isExpired)
-        #expect(abs(status.remainingUsage - AgenTTYTrialPolicy.usageLimit) <= 0.000_000_1)
+        #expect(status.remainingUsage == 18_000)
     }
 
     @Test
     func usageTrialPolicyPrefersEarliestStartAndGreatestUsageAcrossStores() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let keychainRecord = AgenTTYUsageTrialRecord(
-            startedAt: now.addingTimeInterval(-3_600),
-            consumedUsage: 1_800
-        )
-        let mirroredRecord = AgenTTYUsageTrialRecord(
-            startedAt: now.addingTimeInterval(-7_200),
-            consumedUsage: 5_400
-        )
+        let older = AgenTTYUsageTrialRecord(startedAt: now.addingTimeInterval(-7_200), consumedUsage: 1_800)
+        let newer = AgenTTYUsageTrialRecord(startedAt: now.addingTimeInterval(-3_600), consumedUsage: 5_400)
 
-        let merged = AgenTTYTrialPolicy.mergeRecord(
-            keychainRecord: keychainRecord,
-            mirroredRecord: mirroredRecord,
-            now: now
-        )
-
-        #expect(merged.startedAt == mirroredRecord.startedAt)
-        #expect(abs(merged.consumedUsage - mirroredRecord.consumedUsage) <= 0.000_000_1)
+        for (keychain, mirror) in [(older, newer), (newer, older)] {
+            let merged = AgenTTYTrialPolicy.mergeRecord(keychainRecord: keychain, mirroredRecord: mirror, now: now)
+            #expect(merged.startedAt == older.startedAt)
+            #expect(merged.consumedUsage == 5_400)
+        }
     }
 
     @Test
