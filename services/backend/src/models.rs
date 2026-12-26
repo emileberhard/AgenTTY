@@ -3,8 +3,8 @@ use std::str::FromStr;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::TryRng;
+use rand::rngs::SysRng;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -92,7 +92,7 @@ pub struct AttemptId(String);
 impl AttemptId {
     pub fn generate() -> Self {
         let mut bytes = [0_u8; 8];
-        OsRng.fill_bytes(&mut bytes);
+        SysRng.try_fill_bytes(&mut bytes).expect("no OS randomness");
         Self(hex::encode(bytes))
     }
 
@@ -2077,7 +2077,7 @@ pub struct RelaySessionResponse {
 impl RelaySessionResponse {
     pub fn new(expires_at_epoch_seconds: i64) -> Self {
         let mut bytes = [0_u8; 32];
-        OsRng.fill_bytes(&mut bytes);
+        SysRng.try_fill_bytes(&mut bytes).expect("no OS randomness");
         Self {
             relay_token: URL_SAFE_NO_PAD.encode(bytes),
             expires_at_epoch_seconds,
@@ -2566,13 +2566,13 @@ pub struct SshRelaySessionRecord {
 
 pub fn generate_pairing_session_id() -> String {
     let mut bytes = [0_u8; 16];
-    OsRng.fill_bytes(&mut bytes);
+    SysRng.try_fill_bytes(&mut bytes).expect("no OS randomness");
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
 pub fn generate_pairing_code() -> String {
     let mut bytes = [0_u8; 8];
-    OsRng.fill_bytes(&mut bytes);
+    SysRng.try_fill_bytes(&mut bytes).expect("no OS randomness");
 
     let characters = bytes
         .iter()
@@ -2594,7 +2594,7 @@ pub fn generate_pairing_code() -> String {
 
 pub fn generate_pairing_host_token() -> String {
     let mut bytes = [0_u8; 32];
-    OsRng.fill_bytes(&mut bytes);
+    SysRng.try_fill_bytes(&mut bytes).expect("no OS randomness");
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
