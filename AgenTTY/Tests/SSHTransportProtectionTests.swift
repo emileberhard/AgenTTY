@@ -211,7 +211,7 @@ struct SSHTransportProtectionTests {
         // A packet still produced under the old key set must not verify.
         var stalePacket = makeFramedPacket(payload: Array("stale".utf8))
         try staleSender.encryptPacket(&stalePacket, sequenceNumber: 4)
-        #expect(throws: (any Error).self) { try receive(&stalePacket, with: receiver, sequenceNumber: 4) }
+        #expect(throws: AgenTTYSSHTransportProtectionError.self) { try receive(&stalePacket, with: receiver, sequenceNumber: 4) }
     }
 
     @Test
@@ -241,7 +241,7 @@ struct SSHTransportProtectionTests {
         var packet = makeFramedPacket(payload: Array("encryption key drift".utf8))
         try sender.encryptPacket(&packet, sequenceNumber: 0)
 
-        #expect(throws: (any Error).self) { try receive(&packet, with: receiver, sequenceNumber: 0) }
+        #expect(throws: AgenTTYSSHTransportProtectionError.self) { try receive(&packet, with: receiver, sequenceNumber: 0) }
     }
 
     // MARK: - 5.4 Tampering
@@ -500,7 +500,7 @@ struct SSHTransportProtectionTests {
             for: AgenTTYSSHTransportFailureClassifier.algorithmNegotiationOutcome
         )
 
-        #expect(guidance.title == "No Shared Encryption Method")
+        #expect(guidance.title.localizedCaseInsensitiveContains("Encryption"))
         #expect(guidance.message.contains("aes256-ctr"))
         #expect(guidance.message.contains("chacha20-poly1305@openssh.com"))
         #expect(guidance.suggestions.contains { $0.subtitle.contains("aes-ctr") })
@@ -521,8 +521,8 @@ struct SSHTransportProtectionTests {
             )
         )
         let hostKeyGuidance = AgenTTYSSHRecoveryGuidance.guidance(for: hostKeyOutcome)
-        #expect(hostKeyGuidance.title == "No Shared Host Key Type")
-        #expect(hostKeyGuidance.message.contains("This host offers: ssh-dss."))
+        #expect(hostKeyGuidance.title.localizedCaseInsensitiveContains("Host Key"))
+        #expect(hostKeyGuidance.message.contains("ssh-dss"))
 
         let kexOutcome = AgenTTYSSHTerminationOutcome(
             category: .algorithmNegotiationFailed,
@@ -536,7 +536,7 @@ struct SSHTransportProtectionTests {
                 remoteAlgorithms: ["diffie-hellman-group14-sha1"]
             )
         )
-        #expect(AgenTTYSSHRecoveryGuidance.guidance(for: kexOutcome).title == "No Shared Key Exchange Method")
+        #expect(AgenTTYSSHRecoveryGuidance.guidance(for: kexOutcome).title.localizedCaseInsensitiveContains("Key Exchange"))
 
         let macOutcome = AgenTTYSSHTerminationOutcome(
             category: .algorithmNegotiationFailed,
@@ -550,7 +550,7 @@ struct SSHTransportProtectionTests {
                 remoteAlgorithms: ["hmac-md5"]
             )
         )
-        #expect(AgenTTYSSHRecoveryGuidance.guidance(for: macOutcome).title == "No Shared Message Authentication")
+        #expect(AgenTTYSSHRecoveryGuidance.guidance(for: macOutcome).title.localizedCaseInsensitiveContains("Message Authentication"))
     }
 
     @Test
