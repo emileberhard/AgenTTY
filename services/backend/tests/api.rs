@@ -1492,8 +1492,9 @@ async fn analytics_ingest_accepts_nested_app_session_payload_with_legacy_default
         )
         .unwrap();
 
-    assert!(payload_json.contains("\"access_state\""));
-    assert!(payload_json.contains("\"session\""));
+    let payload: Value = serde_json::from_str(&payload_json).unwrap();
+    assert_eq!(payload["session"]["id"], "app-session-1");
+    assert_eq!(payload["access_state"]["has_lifetime_access"], false);
 }
 
 #[tokio::test]
@@ -1548,8 +1549,9 @@ async fn analytics_ingest_accepts_flat_app_session_payload_when_marked_v2() {
         )
         .unwrap();
 
-    assert!(payload_json.contains("\"access_state\""));
-    assert!(payload_json.contains("\"session\""));
+    let payload: Value = serde_json::from_str(&payload_json).unwrap();
+    assert_eq!(payload["session"]["id"], "app-session-2");
+    assert_eq!(payload["access_state"]["has_lifetime_access"], true);
 }
 
 #[tokio::test]
@@ -2471,7 +2473,17 @@ async fn analytics_ingest_records_invalid_payload_failures_in_sqlite() {
                             "stage": "save_succeeded",
                             "is_edit": false,
                             "uses_tailscale_address": false,
-                            "saved_host_count": -1
+                            "saved_host_count": -1,
+                            "detected_username": "developer",
+                            "detected_username_source": "whoami_command",
+                            "error_category": "reachability",
+                            "error_message": "raw dns error",
+                            "selected_candidate_kind": "single_label",
+                            "selected_candidate_source": "hostname",
+                            "selected_candidate_rank": 1,
+                            "selected_candidate_value": "dev-host",
+                            "candidate_values": ["dev-host", "100.64.0.1"],
+                            "candidate_count": 2
                         }
                     }
                 ]),
@@ -2558,7 +2570,12 @@ async fn analytics_ingest_records_invalid_payload_failures_in_sqlite() {
     assert_eq!(payload_version, Some(1));
 
     let redacted_payload_shape_json = redacted_payload_shape_json.unwrap();
-    assert!(redacted_payload_shape_json.contains("\"saved_host_count\":-1"));
+    let shape: Value = serde_json::from_str(&redacted_payload_shape_json).unwrap();
+    assert_eq!(shape["host"]["saved_host_count"], -1);
+    assert_eq!(shape["detected_username"]["source"], "whoami_command");
+    assert_eq!(shape["error"]["category"], "reachability");
+    assert_eq!(shape["candidates"]["count"], 2);
+    assert_eq!(shape["candidates"]["selected"]["rank"], 1);
     assert!(!redacted_payload_shape_json.contains("raw dns error"));
     assert!(!redacted_payload_shape_json.contains("developer"));
     assert!(!redacted_payload_shape_json.contains("dev-host"));
@@ -2645,6 +2662,9 @@ async fn analytics_ingest_rejects_unknown_payload_version() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = response_json(response).await;
+    assert_eq!(body["event_id"], "host-setup-unsupported-version");
+    assert!(body["detail"].as_str().unwrap().contains("payload_version"));
 }
 
 #[tokio::test]
@@ -2667,63 +2687,6 @@ async fn relay_session_issue_accepts_mixed_case_uuid_device_ids() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
-}
-
-#[tokio::test]
-async fn analytics_ingest_accepts_mixed_case_uuid_device_ids() {
-    let (app, _, database_path) = make_app_with_db_path().await;
-
-    ensure_production_device(&app, MIXED_CASE_DEVICE_ID_UPPER, "secret-uuid").await;
-
-    let response = app
-        .clone()
-        .oneshot(json_request(
-            "/v1/analytics/events",
-            analytics_ingest_body(
-                MIXED_CASE_DEVICE_ID_LOWER,
-                "secret-uuid",
-                "app-transaction-mixed-case",
-                serde_json::json!([
-                    {
-                        "event_id": "event-mixed-case",
-                        "event_type": "app_session_completed",
-                        "occurred_at_epoch_seconds": 1_715_000_010_i64,
-                        "payload": {
-                            "app_session_id": "app-session-mixed-case-1",
-                            "duration_seconds": 12,
-                            "has_finished_initial_access_load": true,
-                            "has_lifetime_access": false,
-                            "trial_expired": false,
-                            "trial_consumed_usage_seconds": 12.0,
-                            "trial_remaining_usage_seconds": 17_988.0,
-                            "interactive_content_allowed": true,
-                            "gate_blocking": false
-                        }
-                    }
-                ]),
-            ),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
-
-    let connection = rusqlite::Connection::open(&database_path).unwrap();
-    let stored_device_id: String = connection
-        .query_row(
-            "SELECT device_id FROM devices WHERE device_id = ?",
-            [MIXED_CASE_DEVICE_ID_LOWER],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(stored_device_id, MIXED_CASE_DEVICE_ID_LOWER);
-
-    let event_count: i64 = connection
-        .query_row("SELECT COUNT(*) FROM analytics_events", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(event_count, 1);
 }
 
 #[tokio::test]
@@ -2790,6 +2753,10 @@ async fn real_http_analytics_ingest_accepts_mixed_case_uuid_device_ids() {
     let _ = server.await;
 
     let connection = rusqlite::Connection::open(&database_path).unwrap();
+    let stored_device_id: String = connection
+        .query_row("SELECT device_id FROM devices", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(stored_device_id, MIXED_CASE_DEVICE_ID_LOWER);
     let event_count: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM analytics_events WHERE event_id = ?",

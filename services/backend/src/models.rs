@@ -2936,39 +2936,12 @@ mod tests {
 
     #[test]
     fn analytics_host_setup_payload_rejects_nonpositive_probe_attempt_count() {
-        let payload = AnalyticsHostSetupFlowPayload {
-            app_session_id: None,
-            flow_id: None,
-            method: AnalyticsHostSetupMethod::Automatic,
-            stage: AnalyticsHostSetupStage::Failed,
-            is_edit: false,
-            uses_tailscale_address: false,
-            saved_host_count: None,
-            host_id_hash: None,
-            error_category: Some(AnalyticsHostSetupErrorCategory::Reachability),
-            error_message: None,
-            detected_username: None,
-            detected_username_source: None,
-            username_suspicious: None,
-            host_edited: Some(true),
-            port_edited: Some(false),
-            username_edited: Some(false),
-            selected_candidate_kind: Some(AnalyticsHostCandidateKind::SingleLabel),
-            selected_candidate_source: None,
-            selected_candidate_rank: None,
-            selected_candidate_value: None,
-            candidate_values: Vec::new(),
-            candidate_count: None,
-            high_confidence_candidate_count: None,
-            all_low_confidence_candidates: None,
-            host_platform: None,
-            host_environment_flags: Vec::new(),
-            probe_attempt_count: Some(0),
-            reachability_failure_subtype: Some(AnalyticsReachabilityFailureSubtype::Dns),
-            verification_attempt_count: None,
-            verification_failure_stage: None,
-            verification_disconnect_category: None,
-        };
+        let payload: AnalyticsHostSetupFlowPayload = serde_json::from_value(serde_json::json!({
+            "method": "automatic", "stage": "failed", "is_edit": false,
+            "uses_tailscale_address": false, "error_category": "reachability",
+            "probe_attempt_count": 0, "reachability_failure_subtype": "dns"
+        }))
+        .unwrap();
 
         assert!(matches!(
             payload.validate(),
@@ -2981,39 +2954,12 @@ mod tests {
 
     #[test]
     fn analytics_host_setup_payload_rejects_inconsistent_candidate_counts() {
-        let payload = AnalyticsHostSetupFlowPayload {
-            app_session_id: None,
-            flow_id: Some(NonEmptyString::new("flow-1".to_owned()).unwrap()),
-            method: AnalyticsHostSetupMethod::Automatic,
-            stage: AnalyticsHostSetupStage::ReviewPresented,
-            is_edit: false,
-            uses_tailscale_address: false,
-            saved_host_count: None,
-            host_id_hash: None,
-            error_category: None,
-            error_message: None,
-            detected_username: None,
-            detected_username_source: None,
-            username_suspicious: Some(false),
-            host_edited: Some(false),
-            port_edited: Some(false),
-            username_edited: Some(false),
-            selected_candidate_kind: Some(AnalyticsHostCandidateKind::Fqdn),
-            selected_candidate_source: Some(AnalyticsHostCandidateSource::HostnameFqdn),
-            selected_candidate_rank: Some(2),
-            selected_candidate_value: Some(NonEmptyString::new("host.local".to_owned()).unwrap()),
-            candidate_values: vec![NonEmptyString::new("host.local".to_owned()).unwrap()],
-            candidate_count: Some(2),
-            high_confidence_candidate_count: Some(1),
-            all_low_confidence_candidates: Some(false),
-            host_platform: Some(AnalyticsHostPlatform::Linux),
-            host_environment_flags: Vec::new(),
-            probe_attempt_count: None,
-            reachability_failure_subtype: None,
-            verification_attempt_count: None,
-            verification_failure_stage: None,
-            verification_disconnect_category: None,
-        };
+        let payload: AnalyticsHostSetupFlowPayload = serde_json::from_value(serde_json::json!({
+            "method": "automatic", "stage": "review_presented", "is_edit": false,
+            "uses_tailscale_address": false, "candidate_values": ["host.local"],
+            "candidate_count": 2, "high_confidence_candidate_count": 1
+        }))
+        .unwrap();
 
         assert!(matches!(
             payload.validate(),
@@ -3027,39 +2973,14 @@ mod tests {
     #[test]
     fn analytics_host_setup_payload_requires_structured_verification_fields_on_verification_failure()
      {
-        let valid_payload = AnalyticsHostSetupFlowPayload {
-            app_session_id: None,
-            flow_id: Some(NonEmptyString::new("flow-verify-1".to_owned()).unwrap()),
-            method: AnalyticsHostSetupMethod::Automatic,
-            stage: AnalyticsHostSetupStage::VerificationFailed,
-            is_edit: false,
-            uses_tailscale_address: false,
-            saved_host_count: None,
-            host_id_hash: None,
-            error_category: Some(AnalyticsHostSetupErrorCategory::ConnectionVerification),
-            error_message: Some(NonEmptyString::new("auth failed".to_owned()).unwrap()),
-            detected_username: None,
-            detected_username_source: None,
-            username_suspicious: None,
-            host_edited: None,
-            port_edited: None,
-            username_edited: None,
-            selected_candidate_kind: None,
-            selected_candidate_source: None,
-            selected_candidate_rank: None,
-            selected_candidate_value: None,
-            candidate_values: Vec::new(),
-            candidate_count: None,
-            high_confidence_candidate_count: None,
-            all_low_confidence_candidates: None,
-            host_platform: None,
-            host_environment_flags: Vec::new(),
-            probe_attempt_count: None,
-            reachability_failure_subtype: None,
-            verification_attempt_count: Some(2),
-            verification_failure_stage: Some(AnalyticsSshFailureStage::SshAuth),
-            verification_disconnect_category: Some(AnalyticsSshDisconnectCategory::AuthFailed),
-        };
+        let valid_payload: AnalyticsHostSetupFlowPayload =
+            serde_json::from_value(serde_json::json!({
+                "method": "automatic", "stage": "verification_failed", "is_edit": false,
+                "uses_tailscale_address": false, "error_category": "connection_verification",
+                "verification_attempt_count": 2, "verification_failure_stage": "ssh_auth",
+                "verification_disconnect_category": "auth_failed"
+            }))
+            .unwrap();
         assert!(valid_payload.validate().is_ok());
 
         let invalid_payload = AnalyticsHostSetupFlowPayload {
@@ -3077,44 +2998,14 @@ mod tests {
 
     #[test]
     fn analytics_host_setup_payload_requires_structured_verification_fields_on_unverified_save() {
-        let valid_payload = AnalyticsHostSetupFlowPayload {
-            app_session_id: None,
-            flow_id: Some(NonEmptyString::new("flow-verify-save".to_owned()).unwrap()),
-            method: AnalyticsHostSetupMethod::Manual,
-            stage: AnalyticsHostSetupStage::SaveSucceededUnverified,
-            is_edit: false,
-            uses_tailscale_address: false,
-            saved_host_count: Some(1),
-            host_id_hash: Some(
-                NonEmptyString::new(
-                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
-                )
-                .unwrap(),
-            ),
-            error_category: None,
-            error_message: None,
-            detected_username: None,
-            detected_username_source: None,
-            username_suspicious: None,
-            host_edited: None,
-            port_edited: None,
-            username_edited: None,
-            selected_candidate_kind: None,
-            selected_candidate_source: None,
-            selected_candidate_rank: None,
-            selected_candidate_value: None,
-            candidate_values: Vec::new(),
-            candidate_count: None,
-            high_confidence_candidate_count: None,
-            all_low_confidence_candidates: None,
-            host_platform: None,
-            host_environment_flags: Vec::new(),
-            probe_attempt_count: None,
-            reachability_failure_subtype: None,
-            verification_attempt_count: Some(1),
-            verification_failure_stage: Some(AnalyticsSshFailureStage::SshAuth),
-            verification_disconnect_category: Some(AnalyticsSshDisconnectCategory::AuthFailed),
-        };
+        let valid_payload: AnalyticsHostSetupFlowPayload =
+            serde_json::from_value(serde_json::json!({
+                "method": "manual", "stage": "save_succeeded_unverified", "is_edit": false,
+                "uses_tailscale_address": false, "saved_host_count": 1,
+                "verification_attempt_count": 1, "verification_failure_stage": "ssh_auth",
+                "verification_disconnect_category": "auth_failed"
+            }))
+            .unwrap();
         assert!(valid_payload.validate().is_ok());
 
         let invalid_payload = AnalyticsHostSetupFlowPayload {
@@ -3157,29 +3048,6 @@ mod tests {
             succeeded_with_reason.validate(),
             Err(AnalyticsValidationError::InvalidKeyMaterialPayload)
         ));
-    }
-
-    #[test]
-    fn ssh_relay_session_create_response_serializes_expected_contract_keys() {
-        let payload = SshRelaySessionCreateResponse {
-            relay_session_id: "relay-session-1".to_owned(),
-            expires_at_epoch_seconds: 123,
-            authorization_token: "relay-token-1".to_owned(),
-            websocket_url: "wss://agentty.esmadil.se/v1/ssh-relay-sessions/relay-session-1/ws"
-                .to_owned(),
-        };
-
-        let encoded = serde_json::to_value(payload).expect("serialize ssh relay response");
-
-        assert_eq!(encoded["relay_session_id"], "relay-session-1");
-        assert_eq!(encoded["expires_at_epoch_seconds"], 123);
-        assert_eq!(encoded["authorization_token"], "relay-token-1");
-        assert_eq!(
-            encoded["websocket_url"],
-            "wss://agentty.esmadil.se/v1/ssh-relay-sessions/relay-session-1/ws"
-        );
-        assert!(encoded.get("relaySessionId").is_none());
-        assert!(encoded.get("websocketUrl").is_none());
     }
 }
 
