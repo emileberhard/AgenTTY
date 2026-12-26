@@ -2,11 +2,6 @@ import Foundation
 import Testing
 @testable import AgenTTY_iOS
 
-func analyticsJSONObject<T: Encodable>(_ value: T) throws -> [String: Any] {
-    let encoded = try AgenTTYAnalyticsCodec.makeEncoder().encode(value)
-    return try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-}
-
 func requestBodyData(from request: URLRequest) -> Data? {
     if let httpBody = request.httpBody {
         return httpBody
@@ -34,11 +29,6 @@ func requestBodyData(from request: URLRequest) -> Data? {
     }
 
     return data
-}
-
-func jsonObject(from request: URLRequest) throws -> [String: Any] {
-    let body = try #require(requestBodyData(from: request))
-    return try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
 }
 
 func makeJSONResponse(

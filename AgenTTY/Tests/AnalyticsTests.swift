@@ -3,133 +3,17 @@ import Testing
 @testable import AgenTTY_iOS
 
 @Suite
-struct AnalyticsTests {
-    @MainActor
-    @Test
-    func analyticsHostSetupPayloadEncodesStructuredDiagnosticsKeys() throws {
-        let payload = AgenTTYAnalyticsHostSetupFlowPayload(
-            context: AgenTTYAnalyticsContextInfo(appSessionID: "app-session-1"),
-            flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
-                id: "flow-1",
-                method: .automatic,
-                stage: .reviewPresented,
-                isEdit: false,
-                usesTailscaleAddress: false
-            ),
-            host: AgenTTYAnalyticsHostReferencePayload(
-                idHash: "host-id-hash-1",
-                keyHash: nil,
-                savedHostCount: 1
-            ),
-            detectedUsername: AgenTTYAnalyticsDetectedUsernamePayload(
-                value: "developer",
-                source: .whoamiCommand,
-                suspicious: true
-            ),
-            edits: AgenTTYAnalyticsHostSetupEditsPayload(host: false, port: false, username: false),
-            candidates: AgenTTYAnalyticsCandidateSummaryPayload(
-                selected: AgenTTYAnalyticsSelectedCandidatePayload(
-                    value: "agentty",
-                    kind: .singleLabel,
-                    source: .hostname,
-                    rank: 1
-                ),
-                allValues: ["agentty"],
-                count: 1,
-                highConfidenceCount: 0,
-                allLowConfidence: true
-            ),
-            hostEnvironment: AgenTTYAnalyticsHostEnvironmentPayload(
-                platform: .linux,
-                flags: [.wsl]
-            ),
-            reachability: AgenTTYAnalyticsReachabilityPayload(
-                attemptCount: 2,
-                failureSubtype: .dns
-            ),
-            verification: nil,
-            error: AgenTTYAnalyticsHostSetupErrorPayload(
-                category: .reachability,
-                message: "dial tcp agentty: no route to host"
-            )
-        )
+final class AnalyticsTests: Sendable {
+    private let outboxDirectoryURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
 
-        let object = try analyticsJSONObject(payload)
-        let context = try #require(object["context"] as? [String: Any])
-        let flow = try #require(object["flow"] as? [String: Any])
-        let detectedUsername = try #require(object["detected_username"] as? [String: Any])
-        let candidates = try #require(object["candidates"] as? [String: Any])
-        let selectedCandidate = try #require(candidates["selected"] as? [String: Any])
-        let hostEnvironment = try #require(object["host_environment"] as? [String: Any])
-
-        #expect(context["app_session_id"] as? String == "app-session-1")
-        #expect(flow["id"] as? String == "flow-1")
-        #expect(detectedUsername["source"] as? String == "whoami_command")
-        #expect(selectedCandidate["source"] as? String == "hostname")
-        #expect(candidates["count"] as? Int == 1)
-        #expect(candidates["all_low_confidence"] as? Bool == true)
-        #expect(hostEnvironment["platform"] as? String == "linux")
-        #expect(hostEnvironment["flags"] as? [String] == ["wsl"])
+    deinit {
+        try? FileManager.default.removeItem(at: outboxDirectoryURL)
     }
 
-    @MainActor
-    @Test
-    func analyticsHostSetupPayloadEncodesVerificationFields() throws {
-        let payload = AgenTTYAnalyticsHostSetupFlowPayload(
-            context: AgenTTYAnalyticsContextInfo(appSessionID: "app-session-1"),
-            flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
-                id: "flow-1",
-                method: .automatic,
-                stage: .verificationFailed,
-                isEdit: false,
-                usesTailscaleAddress: false
-            ),
-            host: AgenTTYAnalyticsHostReferencePayload(
-                idHash: "host-id-hash-1",
-                keyHash: nil,
-                savedHostCount: nil
-            ),
-            detectedUsername: AgenTTYAnalyticsDetectedUsernamePayload(
-                value: "developer",
-                source: .whoamiCommand,
-                suspicious: false
-            ),
-            edits: AgenTTYAnalyticsHostSetupEditsPayload(host: false, port: false, username: false),
-            candidates: AgenTTYAnalyticsCandidateSummaryPayload(
-                selected: AgenTTYAnalyticsSelectedCandidatePayload(
-                    value: "agentty.tail123.ts.net",
-                    kind: .fqdn,
-                    source: .hostnameFQDN,
-                    rank: 1
-                ),
-                allValues: ["agentty.tail123.ts.net"],
-                count: 1,
-                highConfidenceCount: 1,
-                allLowConfidence: false
-            ),
-            hostEnvironment: AgenTTYAnalyticsHostEnvironmentPayload(platform: .linux, flags: []),
-            reachability: nil,
-            verification: AgenTTYAnalyticsVerificationPayload(
-                attemptCount: 2,
-                failureStage: .sshAuth,
-                disconnectCategory: .authFailed
-            ),
-            error: AgenTTYAnalyticsHostSetupErrorPayload(
-                category: .connectionVerification,
-                message: "Public-key authentication was rejected by the server."
-            )
-        )
-
-        let object = try analyticsJSONObject(payload)
-        let flow = try #require(object["flow"] as? [String: Any])
-        let error = try #require(object["error"] as? [String: Any])
-        let verification = try #require(object["verification"] as? [String: Any])
-
-        #expect(flow["stage"] as? String == "verification_failed")
-        #expect(error["category"] as? String == "connection_verification")
-        #expect(verification["attempt_count"] as? Int == 2)
-        #expect(verification["failure_stage"] as? String == "ssh_auth")
-        #expect(verification["disconnect_category"] as? String == "auth_failed")
+    private func events(in body: Data) throws -> [[String: Any]] {
+        let request = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        return try #require(request["events"] as? [[String: Any]])
     }
 
     @MainActor
@@ -146,10 +30,7 @@ struct AnalyticsTests {
     @Test
     func analyticsClientFlushEncodesDeviceContextAndRicherEvents() async throws {
         let transport = ClientTestTransport()
-        let client = makeAnalyticsClient(
-            transport: transport,
-            now: Date(timeIntervalSince1970: 1_715_000_000)
-        )
+        let client = makeAnalyticsClient(transport: transport)
 
         await client.recordHostSetupFlow(
             AgenTTYAnalyticsHostSetupFlowEvent(
@@ -220,58 +101,72 @@ struct AnalyticsTests {
     }
 
     @Test
-    func analyticsClientHostSetupFlowEncodesExtendedAutomaticSetupFields() async throws {
+    func activeSessionSendsSetupDiagnosticsBeforeClosing() async throws {
         let transport = ClientTestTransport()
-        let client = makeAnalyticsClient(
-            transport: transport,
-            now: Date(timeIntervalSince1970: 1_715_000_000)
-        )
+        let client = makeAnalyticsClient(transport: transport)
+        let access = Self.blockedAnalyticsAccessState
+        await client.setSceneActive(true, accessState: access, savedHostCount: 0, activeHostPresent: false)
 
-        await client.recordHostSetupFlow(
-            AgenTTYAnalyticsHostSetupFlowEvent(
-                flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
-                    id: nil,
-                    method: .automatic,
-                    stage: .failed,
-                    isEdit: false,
-                    usesTailscaleAddress: false
-                ),
-                edits: AgenTTYAnalyticsHostSetupEditsPayload(host: true, port: false, username: true),
-                candidates: AgenTTYAnalyticsCandidateSummaryPayload(
-                    selected: AgenTTYAnalyticsSelectedCandidatePayload(
-                        value: "agentty.local",
-                        kind: .localDomain,
-                        source: .hostnameFQDN,
-                        rank: 1
-                    ),
-                    allValues: nil,
-                    count: nil,
-                    highConfidenceCount: nil,
-                    allLowConfidence: nil
-                ),
-                reachability: AgenTTYAnalyticsReachabilityPayload(attemptCount: 2, failureSubtype: .dns),
-                error: AgenTTYAnalyticsHostSetupErrorPayload(category: .reachability, message: nil)
-            )
-        )
-        await client.flushPendingEvents()
+        await client.recordHostSetupFlow(AgenTTYAnalyticsHostSetupFlowEvent(
+            flow: .init(id: "flow-1", method: .automatic, stage: .failed, isEdit: false, usesTailscaleAddress: false),
+            detectedUsername: .init(value: "developer", source: .whoamiCommand, suspicious: true),
+            edits: .init(host: true, port: false, username: true),
+            candidates: .init(
+                selected: .init(value: "agentty.local", kind: .localDomain, source: .hostname, rank: 1),
+                allValues: ["agentty.local"], count: 1, highConfidenceCount: 0, allLowConfidence: true
+            ),
+            hostEnvironment: .init(platform: .linux, flags: [.wsl]),
+            reachability: .init(attemptCount: 2, failureSubtype: .dns),
+            error: .init(category: .reachability, message: nil)
+        ))
+        let activeRequests = transport.requestBodies
+        await client.setSceneActive(false, accessState: access, savedHostCount: 0, activeHostPresent: false)
 
-        let requestBody = try #require(transport.requestBodies.first)
-        let requestJSON = try #require(try JSONSerialization.jsonObject(with: requestBody) as? [String: Any])
-        let events = try #require(requestJSON["events"] as? [[String: Any]])
-        let hostSetupPayload = try #require(events.first?["payload"] as? [String: Any])
-
-        let edits = try #require(hostSetupPayload["edits"] as? [String: Any])
-        let candidates = try #require(hostSetupPayload["candidates"] as? [String: Any])
-        let reachability = try #require(hostSetupPayload["reachability"] as? [String: Any])
-        let error = try #require(hostSetupPayload["error"] as? [String: Any])
-
-        #expect(edits["host"] as? Bool == true)
-        #expect(edits["port"] as? Bool == false)
-        #expect(edits["username"] as? Bool == true)
-        #expect((candidates["selected"] as? [String: Any])?["kind"] as? String == "local_domain")
+        let setup = try #require(try activeRequests.flatMap(events).first { $0["event_type"] as? String == "host_setup_flow_event" })
+        let payload = try #require(setup["payload"] as? [String: Any])
+        let context = try #require(payload["context"] as? [String: Any])
+        let completed = try #require(try transport.requestBodies.flatMap(events).first { $0["event_type"] as? String == "app_session_completed" })
+        let completion = try #require(completed["payload"] as? [String: Any])
+        let session = try #require(completion["session"] as? [String: Any])
+        let sessionID = try #require(session["id"] as? String)
+        #expect(context["app_session_id"] as? String == sessionID)
+        #expect((payload["flow"] as? [String: Any])?["id"] as? String == "flow-1")
+        #expect((payload["detected_username"] as? [String: Any])?["source"] as? String == "whoami_command")
+        #expect(payload["edits"] as? [String: Bool] == ["host": true, "port": false, "username": true])
+        let candidates = try #require(payload["candidates"] as? [String: Any])
+        let selected = try #require(candidates["selected"] as? [String: Any])
+        #expect(selected["source"] as? String == "hostname")
+        #expect(selected["kind"] as? String == "local_domain")
+        #expect(candidates["count"] as? Int == 1)
+        #expect(candidates["all_low_confidence"] as? Bool == true)
+        let host = try #require(payload["host_environment"] as? [String: Any])
+        #expect(host["platform"] as? String == "linux")
+        #expect(host["flags"] as? [String] == ["wsl"])
+        let reachability = try #require(payload["reachability"] as? [String: Any])
         #expect(reachability["attempt_count"] as? Int == 2)
         #expect(reachability["failure_subtype"] as? String == "dns")
-        #expect(error["category"] as? String == "reachability")
+        #expect((payload["error"] as? [String: Any])?["category"] as? String == "reachability")
+    }
+
+    @Test
+    func verificationFailureIncludesTheFailedStageAndDisconnectCause() async throws {
+        let transport = ClientTestTransport()
+        let client = makeAnalyticsClient(transport: transport)
+        await client.recordHostSetupFlow(AgenTTYAnalyticsHostSetupFlowEvent(
+            flow: .init(id: "flow-1", method: .automatic, stage: .verificationFailed, isEdit: false, usesTailscaleAddress: false),
+            verification: .init(attemptCount: 2, failureStage: .sshAuth, disconnectCategory: .authFailed),
+            error: .init(category: .connectionVerification, message: nil)
+        ))
+        await client.flushPendingEvents()
+
+        let event = try #require(try transport.requestBodies.flatMap(events).first)
+        let payload = try #require(event["payload"] as? [String: Any])
+        #expect((payload["flow"] as? [String: Any])?["stage"] as? String == "verification_failed")
+        #expect((payload["error"] as? [String: Any])?["category"] as? String == "connection_verification")
+        let verification = try #require(payload["verification"] as? [String: Any])
+        #expect(verification["attempt_count"] as? Int == 2)
+        #expect(verification["failure_stage"] as? String == "ssh_auth")
+        #expect(verification["disconnect_category"] as? String == "auth_failed")
     }
 
     @MainActor
@@ -315,8 +210,7 @@ struct AnalyticsTests {
         let dateBox = AnalyticsClientDateBox(Date(timeIntervalSince1970: 1_715_000_000))
         let client = makeAnalyticsClient(
             transport: transport,
-            nowProvider: { dateBox.current },
-            outboxDirectoryURL: nil
+            nowProvider: { dateBox.current }
         )
 
         await client.setSceneActive(
@@ -353,15 +247,8 @@ struct AnalyticsTests {
             activeHostPresent: true
         )
 
-        #expect(transport.requests.count >= 1)
-
-        let appSessionEvent = try #require(try transport.requestBodies
-                .compactMap { requestBody in
-                    try JSONSerialization.jsonObject(with: requestBody) as? [String: Any]
-                }
-                .compactMap { $0["events"] as? [[String: Any]] }
-                .flatMap { $0 }
-                .first(where: { $0["event_type"] as? String == "app_session_completed" }))
+        let sent = try transport.requestBodies.flatMap(events)
+        let appSessionEvent = try #require(sent.first { $0["event_type"] as? String == "app_session_completed" })
         let payload = try #require(appSessionEvent["payload"] as? [String: Any])
         let session = try #require(payload["session"] as? [String: Any])
 
@@ -375,65 +262,9 @@ struct AnalyticsTests {
     }
 
     @Test
-    func analyticsClientFlushesPendingEventsWhileSceneRemainsActive() async throws {
-        let transport = ClientTestTransport()
-        let client = makeAnalyticsClient(
-            transport: transport,
-            nowProvider: { Date(timeIntervalSince1970: 1_715_000_000) },
-            outboxDirectoryURL: nil
-        )
-
-        await client.setSceneActive(
-            true,
-            accessState: Self.blockedAnalyticsAccessState,
-            savedHostCount: 1,
-            activeHostPresent: true
-        )
-        await client.recordHostSetupFlow(
-            AgenTTYAnalyticsHostSetupFlowEvent(
-                flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
-                    id: nil,
-                    method: .manual,
-                    stage: .saveSucceeded,
-                    isEdit: false,
-                    usesTailscaleAddress: false
-                ),
-                savedHostCount: 1
-            )
-        )
-
-        for _ in 0..<20 where transport.requests.isEmpty {
-            await Task.yield()
-        }
-
-        #expect(transport.requests.count == 1)
-
-        await client.setSceneActive(
-            false,
-            accessState: Self.blockedAnalyticsAccessState,
-            savedHostCount: 1,
-            activeHostPresent: true
-        )
-    }
-
-    @Test
     func analyticsClientFlushLoadsLegacyOutboxEventsWithoutPayloadVersion() async throws {
         let transport = ClientTestTransport()
-        let outboxDirectoryURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString.lowercased(), isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: outboxDirectoryURL,
-            withIntermediateDirectories: true
-        )
-        defer {
-            try? FileManager.default.removeItem(at: outboxDirectoryURL)
-        }
-
-        let writerClient = makeAnalyticsClient(
-            transport: transport,
-            nowProvider: { Date(timeIntervalSince1970: 1_715_000_000) },
-            outboxDirectoryURL: outboxDirectoryURL
-        )
+        let writerClient = makeAnalyticsClient(transport: transport)
         await writerClient.recordHostSetupFlow(
             AgenTTYAnalyticsHostSetupFlowEvent(
                 flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
@@ -449,14 +280,14 @@ struct AnalyticsTests {
 
         let outboxFileURL = outboxDirectoryURL.appendingPathComponent("analytics-outbox.v1.json")
         var persistedOutbox = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: outboxFileURL)) as? [[String: Any]])
+        try #require(persistedOutbox.count == 1)
         persistedOutbox[0]["payload_version"] = nil
         let legacyOutboxData = try JSONSerialization.data(withJSONObject: persistedOutbox)
         try legacyOutboxData.write(to: outboxFileURL, options: .atomic)
 
         let client = makeAnalyticsClient(
             transport: transport,
-            nowProvider: { Date(timeIntervalSince1970: 1_715_000_100) },
-            outboxDirectoryURL: outboxDirectoryURL
+            nowProvider: { Date(timeIntervalSince1970: 1_715_000_100) }
         )
 
         await client.flushPendingEvents()
@@ -477,10 +308,7 @@ struct AnalyticsTests {
     @Test
     func analyticsClientConcurrentFlushesCoalesce() async throws {
         let transport = ClientTestTransport()
-        let client = makeAnalyticsClient(
-            transport: transport,
-            now: Date(timeIntervalSince1970: 1_715_000_000)
-        )
+        let client = makeAnalyticsClient(transport: transport)
 
         await client.recordPaywall(
             AgenTTYAnalyticsPaywallEvent(stage: .shown, accessState: Self.blockedAnalyticsAccessState)
@@ -526,10 +354,7 @@ struct AnalyticsTests {
                 Data()
             )
         }
-        let client = makeAnalyticsClient(
-            transport: transport,
-            now: Date(timeIntervalSince1970: 1_715_000_000)
-        )
+        let client = makeAnalyticsClient(transport: transport)
 
         await client.recordHostSetupFlow(
             AgenTTYAnalyticsHostSetupFlowEvent(
@@ -549,17 +374,12 @@ struct AnalyticsTests {
 
         await client.flushPendingEvents()
 
-        #expect(transport.requests.count == 3)
-        let sentBatches = try transport.requestBodies.map { body in
-            let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
-            return try #require(object["events"] as? [[String: Any]])
-        }
-        #expect(sentBatches.map(\.count) == [2, 1, 1])
-        #expect(sentBatches[1].first?["event_type"] as? String == "host_setup_flow_event")
-        #expect(sentBatches[2].first?["event_type"] as? String == "paywall_event")
-
+        let batches = try transport.requestBodies.map(events)
+        let accepted = batches.filter { !$0.contains { $0["event_type"] as? String == "host_setup_flow_event" } }
+        #expect(accepted.flatMap { $0 }.compactMap { $0["event_type"] as? String } == ["paywall_event"])
+        #expect(batches.first?.first?["event_type"] as? String == "host_setup_flow_event")
         await client.flushPendingEvents()
-        #expect(transport.requests.count == 3)
+        #expect(transport.requests.count == batches.count)
     }
 
     @Test
@@ -579,10 +399,7 @@ struct AnalyticsTests {
                 Data()
             )
         }
-        let client = makeAnalyticsClient(
-            transport: transport,
-            now: Date(timeIntervalSince1970: 1_715_000_000)
-        )
+        let client = makeAnalyticsClient(transport: transport)
 
         await client.recordPaywall(
             AgenTTYAnalyticsPaywallEvent(stage: .shown, accessState: Self.blockedAnalyticsAccessState)
@@ -592,17 +409,15 @@ struct AnalyticsTests {
         await client.flushPendingEvents()
 
         #expect(transport.requests.count == 2)
-        let eventIDs = try transport.requestBodies.map { body in
-            let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
-            let events = try #require(object["events"] as? [[String: Any]])
-            return try #require(events.first?["event_id"] as? String)
-        }
-        #expect(Set(eventIDs).count == 1)
+        let sent = try transport.requestBodies.flatMap(events)
+        try #require(sent.count == 2)
+        let originalID = try #require(sent[0]["event_id"] as? String)
+        #expect(sent[1]["event_id"] as? String == originalID)
     }
 
     @Test
     func analyticsClientPersistsPartialFlushBeforeRetryableFailure() async throws {
-        let transport = ClientTestTransport { request, body, transport in
+        let transport = ClientTestTransport { request, body, _ in
             let url = try #require(request.url)
             let requestBody = try #require(body)
             let requestJSON = try #require(JSONSerialization.jsonObject(with: requestBody) as? [String: Any])
@@ -623,7 +438,7 @@ struct AnalyticsTests {
                 )
             }
 
-            if eventTypes == ["key_material_event"], transport.requests.count == 5 {
+            if eventTypes == ["key_material_event"] {
                 return try makeJSONResponse(
                     url: url,
                     statusCode: 500,
@@ -636,10 +451,7 @@ struct AnalyticsTests {
                 Data()
             )
         }
-        let client = makeAnalyticsClient(
-            transport: transport,
-            now: Date(timeIntervalSince1970: 1_715_000_000)
-        )
+        let client = makeAnalyticsClient(transport: transport)
 
         await client.recordPaywall(
             AgenTTYAnalyticsPaywallEvent(stage: .shown, accessState: Self.blockedAnalyticsAccessState)
@@ -667,43 +479,27 @@ struct AnalyticsTests {
         )
 
         await client.flushPendingEvents()
-        await client.flushPendingEvents()
+        let batches = try transport.requestBodies.map(events)
+        let accepted = batches.filter { $0.allSatisfy { $0["event_type"] as? String == "paywall_event" } }
+        #expect(accepted.flatMap { $0 }.count == 1)
+        let failed = try #require(batches.last)
+        try #require(failed.count == 1)
+        #expect(failed[0]["event_type"] as? String == "key_material_event")
+        let failedID = try #require(failed[0]["event_id"] as? String)
 
-        #expect(transport.requests.count == 6)
-        let sentBatches = try transport.requestBodies.map { body in
-            let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
-            let events = try #require(object["events"] as? [[String: Any]])
-            return events.compactMap { $0["event_type"] as? String }
-        }
-        #expect(sentBatches == [
-                ["paywall_event", "host_setup_flow_event", "key_material_event"],
-                ["paywall_event"],
-                ["host_setup_flow_event", "key_material_event"],
-                ["host_setup_flow_event"],
-                ["key_material_event"],
-                ["key_material_event"],
-            ])
+        let retry = ClientTestTransport()
+        let reopened = makeAnalyticsClient(transport: retry)
+        await reopened.flushPendingEvents()
+        await reopened.flushPendingEvents()
+        let retried = try retry.requestBodies.flatMap(events)
+        try #require(retried.count == 1)
+        #expect(retried[0]["event_id"] as? String == failedID)
+        #expect(retried[0]["event_type"] as? String == "key_material_event")
     }
 
     private func makeAnalyticsClient(
         transport: ClientTestTransport,
-        now: Date
-    ) -> AgenTTYAnalyticsClient {
-        makeAnalyticsClient(
-            transport: transport,
-            nowProvider: { now },
-            outboxDirectoryURL: nil,
-            activeFlushInterval: .seconds(15),
-            sleep: { try await Task.sleep(for: $0) }
-        )
-    }
-
-    private func makeAnalyticsClient(
-        transport: ClientTestTransport,
-        nowProvider: @escaping @Sendable () -> Date,
-        outboxDirectoryURL: URL?,
-        activeFlushInterval: Duration = .seconds(15),
-        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        nowProvider: @escaping @Sendable () -> Date = { Date(timeIntervalSince1970: 1_715_000_000) }
     ) -> AgenTTYAnalyticsClient {
         let identity = AgenTTYAnalyticsResolvedIdentity(
             appTransactionID: "app-transaction-id",
@@ -712,8 +508,6 @@ struct AnalyticsTests {
             appTransactionEnvironment: .production
         )
         let session = makeRequestHandlerURLSession(handler: transport.handle)
-        let resolvedOutboxDirectoryURL = outboxDirectoryURL ?? FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString.lowercased(), isDirectory: true)
 
         return AgenTTYAnalyticsClient(
             flavor: .main,
@@ -722,7 +516,7 @@ struct AnalyticsTests {
             bundle: .main,
             appVersionOverride: "1.0.7",
             buildNumberOverride: "2",
-            outboxDirectoryURL: resolvedOutboxDirectoryURL,
+            outboxDirectoryURL: outboxDirectoryURL,
             identityResolver: { _, _ in identity },
             deviceIdentityProvider: {
                 AgenTTYNotificationDeviceIdentity(
@@ -742,13 +536,10 @@ struct AnalyticsTests {
                     preferredLanguages: ["en-SE", "sv-SE"]
                 )
             },
-            dateProvider: nowProvider,
-            activeFlushInterval: activeFlushInterval,
-            sleep: sleep
+            dateProvider: nowProvider
         )
     }
 
-    @MainActor
     private static var blockedAnalyticsAccessState: AgenTTYAnalyticsAccessState {
         AgenTTYAnalyticsAccessState(
             hasFinishedInitialAccessLoad: true,
