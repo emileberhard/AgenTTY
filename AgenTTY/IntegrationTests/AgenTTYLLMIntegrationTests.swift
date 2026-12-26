@@ -13,7 +13,6 @@ nonisolated struct AgenTTYLLMIntegrationTests {
             The user asked the coding assistant to write a short science-fiction story about
             a programmer debugging a satellite that mysteriously drifts off course.
             """,
-            provider: .gemini,
             model: "gemini-3.1-flash-lite",
             maxCharacters: 40
         )
@@ -27,7 +26,6 @@ nonisolated struct AgenTTYLLMIntegrationTests {
             The user asked the coding assistant to write a short science-fiction story about
             a programmer debugging a satellite that mysteriously drifts off course.
             """,
-            provider: .gemini,
             model: "gemini-3.1-flash-lite",
             maxCharacters: 40,
             currentTitle: title

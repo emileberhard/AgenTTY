@@ -92,34 +92,26 @@ def preflight(image, old_image, config, current, version, old_version):
     try:
         docker('exec', '--user', f'{uid}:{uid}', current, 'python', '-c', SNAPSHOT, path)
         before = docker('exec', '--user', f'{uid}:{uid}', current, 'python', '-c', SCHEMA, path + '/notify-relay.sqlite3', capture=True)
-        docker('run', '-d', '--name', name, '--network', 'none', '--read-only', '--tmpfs', '/tmp', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--user', f'{uid}:{uid}', '--mount', f'type=bind,src={host_path},dst=/state', '--mount', f"type=bind,src={config['env_file']},dst=/run/secrets/backend.env,readonly", '--mount', f"type=bind,src={config['apns_key']},dst=/run/secrets/apns.p8,readonly", image, capture=True)
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                actual = docker('exec', '--user', f'{uid}:{uid}', name, 'python', '-c', HEALTH, str(config['container_port']), capture=True)
-                if actual == version:
-                    break
-            except subprocess.CalledProcessError:
-                pass
-            if time.monotonic() >= deadline:
-                raise RuntimeError('Isolated candidate failed its health check')
-            time.sleep(1)
+        def start_healthy(candidate_image, expected, failure):
+            docker('run', '-d', '--name', name, '--network', 'none', '--read-only', '--tmpfs', '/tmp', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--user', f'{uid}:{uid}', '--mount', f'type=bind,src={host_path},dst=/state', '--mount', f"type=bind,src={config['env_file']},dst=/run/secrets/backend.env,readonly", '--mount', f"type=bind,src={config['apns_key']},dst=/run/secrets/apns.p8,readonly", candidate_image, capture=True)
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    actual = docker('exec', '--user', f'{uid}:{uid}', name, 'python', '-c', HEALTH, str(config['container_port']), capture=True)
+                    if actual == expected:
+                        break
+                except subprocess.CalledProcessError:
+                    pass
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(failure)
+                time.sleep(1)
+
+        start_healthy(image, version, 'Isolated candidate failed its health check')
         after = docker('exec', '--user', f'{uid}:{uid}', name, 'python', '-c', SCHEMA, '/state/notify-relay.sqlite3', capture=True)
         if before != after:
             raise RuntimeError('Candidate changes SQLite schema; a separate migration is required')
         docker('rm', '-f', name, capture=True)
-        docker('run', '-d', '--name', name, '--network', 'none', '--read-only', '--tmpfs', '/tmp', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--user', f'{uid}:{uid}', '--mount', f'type=bind,src={host_path},dst=/state', '--mount', f"type=bind,src={config['env_file']},dst=/run/secrets/backend.env,readonly", '--mount', f"type=bind,src={config['apns_key']},dst=/run/secrets/apns.p8,readonly", old_image, capture=True)
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                actual = docker('exec', '--user', f'{uid}:{uid}', name, 'python', '-c', HEALTH, str(config['container_port']), capture=True)
-                if actual == old_version:
-                    break
-            except subprocess.CalledProcessError:
-                pass
-            if time.monotonic() >= deadline:
-                raise RuntimeError('Previous image cannot start with candidate state')
-            time.sleep(1)
+        start_healthy(old_image, old_version, 'Previous image cannot start with candidate state')
     finally:
         subprocess.run(['docker', 'rm', '-f', name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         docker('run', '--rm', '--network', 'none', '--read-only', '--tmpfs', '/tmp', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--user', f'{uid}:{uid}', '--mount', f"type=bind,src={config['state']},dst=/state", '--entrypoint', 'python', image, '-c', 'import pathlib,shutil,sys; p=pathlib.Path(sys.argv[1]); shutil.rmtree(p) if p.exists() else None', path)

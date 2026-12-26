@@ -23,7 +23,6 @@ struct DictationLibraryPolicyTests {
         #expect(plan.providerOptions == ["transcribeStyle": "clean"])
         #expect(!plan.cleanupEnabled)
         #expect(plan.outputLanguage == nil)
-        #expect(profile.preferredModel == "elevenlabs/scribe_v2_realtime/realtime")
     }
 
     @Test

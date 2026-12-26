@@ -99,7 +99,6 @@ actor AgenTTYAnalyticsClient {
     typealias DeviceIdentityEnsurer = @Sendable (URL, URLSession) async throws -> Void
     typealias DeviceContextProvider = @Sendable () async -> AgenTTYAnalyticsDeviceContext
     typealias DateProvider = @Sendable () -> Date
-    typealias Sleep = @Sendable (Duration) async throws -> Void
 
     private static let outboxFilename = "analytics-outbox.v1.json"
     private static let maximumBatchSize = 50
@@ -117,10 +116,8 @@ actor AgenTTYAnalyticsClient {
     private let deviceIdentityEnsurer: DeviceIdentityEnsurer
     private let deviceContextProvider: DeviceContextProvider
     private let dateProvider: DateProvider
-    private let activeFlushInterval: Duration
-    private let sleep: Sleep
     private let encoder = AgenTTYAnalyticsCodec.makeEncoder()
-    private let decoder = AgenTTYAnalyticsCodec.makeDecoder()
+    private let decoder = JSONDecoder()
 
     private var didLoadOutbox = false
     private var outbox: [AgenTTYAnalyticsQueuedEvent] = []
@@ -149,9 +146,7 @@ actor AgenTTYAnalyticsClient {
             )
         },
         deviceContextProvider: @escaping DeviceContextProvider = AgenTTYAnalyticsClient.defaultDeviceContext,
-        dateProvider: @escaping DateProvider = Date.init,
-        activeFlushInterval: Duration = .seconds(15),
-        sleep: @escaping Sleep = { try await Task.sleep(for: $0) }
+        dateProvider: @escaping DateProvider = Date.init
     ) {
         self.flavor = flavor
         self.urlSession = urlSession
@@ -165,8 +160,6 @@ actor AgenTTYAnalyticsClient {
         self.deviceIdentityEnsurer = deviceIdentityEnsurer
         self.deviceContextProvider = deviceContextProvider
         self.dateProvider = dateProvider
-        self.activeFlushInterval = activeFlushInterval
-        self.sleep = sleep
     }
 
     func setSceneActive(
@@ -217,14 +210,10 @@ actor AgenTTYAnalyticsClient {
     private func startForegroundFlushLoopIfNeeded() {
         guard foregroundFlushTask == nil else { return }
 
-        let interval = activeFlushInterval
-        let sleep = self.sleep
         foregroundFlushTask = Task {
             while !Task.isCancelled {
                 do {
-                    try await sleep(interval)
-                } catch is CancellationError {
-                    return
+                    try await Task.sleep(for: .seconds(15))
                 } catch {
                     return
                 }
@@ -277,46 +266,19 @@ actor AgenTTYAnalyticsClient {
     func recordHostSetupFlow(_ event: AgenTTYAnalyticsHostSetupFlowEvent) async {
         let payload = AgenTTYAnalyticsHostSetupFlowPayload(
             context: makeContextInfo(appSessionID: currentAppSessionStart?.sessionID),
-            flow: AgenTTYAnalyticsHostSetupFlowInfoPayload(
-                id: event.flowID,
-                method: event.method,
-                stage: event.stage,
-                isEdit: event.isEdit,
-                usesTailscaleAddress: event.usesTailscaleAddress
-            ),
+            flow: event.flow,
             host: makeHostReferencePayload(
                 hostID: event.hostID,
                 hostKeyHash: nil,
                 savedHostCount: event.savedHostCount
             ),
-            detectedUsername: makeDetectedUsernamePayload(
-                value: event.detectedUsername,
-                source: event.detectedUsernameSource,
-                suspicious: event.usernameSuspicious
-            ),
-            edits: makeHostSetupEditsPayload(
-                hostEdited: event.hostEdited,
-                portEdited: event.portEdited,
-                usernameEdited: event.usernameEdited
-            ),
-            candidates: makeCandidateSummaryPayload(from: event),
-            hostEnvironment: makeHostEnvironmentPayload(
-                platform: event.hostPlatform,
-                flags: event.hostEnvironmentFlags
-            ),
-            reachability: makeReachabilityPayload(
-                attemptCount: event.probeAttemptCount,
-                failureSubtype: event.reachabilityFailureSubtype
-            ),
-            verification: makeVerificationPayload(
-                attemptCount: event.verificationAttemptCount,
-                failureStage: event.verificationFailureStage,
-                disconnectCategory: event.verificationDisconnectCategory
-            ),
-            error: makeHostSetupErrorPayload(
-                category: event.errorCategory,
-                message: event.errorMessage
-            )
+            detectedUsername: event.detectedUsername,
+            edits: event.edits,
+            candidates: event.candidates,
+            hostEnvironment: event.hostEnvironment,
+            reachability: event.reachability,
+            verification: event.verification,
+            error: event.error
         )
         await enqueueEvent(type: .hostSetupFlowEvent, payload: payload)
     }
@@ -415,88 +377,47 @@ actor AgenTTYAnalyticsClient {
                 let flushedEvents = try await flushBatchWithValidationIsolation(batch, context: requestContext)
                 try removeAndPersistFlushedEvents(flushedEvents)
                 didRetryUnauthorizedBatch = false
-            } catch let partialError as AgenTTYAnalyticsPartialFlushError {
-                do {
-                    try removeAndPersistFlushedEvents(partialError.flushedEvents)
-                } catch {
-                    EsmaLog.app.error(
-                        "event=analytics_flush_failed reason=partial_persist error=\(String(describing: error), privacy: .public)"
-                    )
-                    AgenTTYSentryService.capture(
-                        error: error,
-                        context: "analytics_flush_failed_partial_persist",
-                        data: analyticsBatchDiagnosticData(batch)
-                    )
-                    return
+            } catch {
+                let partial = error as? AgenTTYAnalyticsPartialFlushError
+                let cause = partial?.underlyingError ?? error
+                if let partial {
+                    do {
+                        try removeAndPersistFlushedEvents(partial.flushedEvents)
+                    } catch {
+                        reportFlushFailure(error, batch: batch, context: "analytics_flush_failed_partial_persist")
+                        return
+                    }
                 }
 
-                if isUnauthorized(partialError.underlyingError), !didRetryUnauthorizedBatch {
+                if isUnauthorized(cause), !didRetryUnauthorizedBatch {
                     do {
                         try await deviceIdentityEnsurer(AgenTTYRelayConfiguration.baseURL, urlSession)
                         didRetryUnauthorizedBatch = true
                         continue
                     } catch {
-                        EsmaLog.app.error(
-                            "event=analytics_flush_failed retry=after_partial_ensure error=\(String(describing: error), privacy: .public)"
-                        )
-                        AgenTTYSentryService.capture(
-                            error: error,
-                            context: "analytics_flush_failed",
-                            data: analyticsBatchDiagnosticData(batch)
-                        )
+                        reportFlushFailure(error, batch: batch)
                         return
                     }
                 }
 
-                EsmaLog.app.error(
-                    "event=analytics_flush_failed reason=partial underlying_error=\(String(describing: partialError.underlyingError), privacy: .public)"
-                )
-                var data = analyticsBatchDiagnosticData(batch)
-                data["partial_flushed_count"] = String(partialError.flushedEvents.count)
-                AgenTTYSentryService.capture(
-                    error: partialError.underlyingError,
-                    context: "analytics_flush_failed",
-                    data: data
-                )
-                return
-            } catch AgenTTYAnalyticsClientError.unauthorized {
-                guard !didRetryUnauthorizedBatch else {
-                    EsmaLog.app.error("event=analytics_flush_failed retry=after_ensure error=unauthorized")
-                    AgenTTYSentryService.capture(
-                        error: AgenTTYAnalyticsClientError.unauthorized,
-                        context: "analytics_flush_failed",
-                        data: analyticsBatchDiagnosticData(batch)
-                    )
-                    return
-                }
-
-                do {
-                    try await deviceIdentityEnsurer(AgenTTYRelayConfiguration.baseURL, urlSession)
-                    didRetryUnauthorizedBatch = true
-                    continue
-                } catch {
-                    EsmaLog.app.error(
-                        "event=analytics_flush_failed retry=after_ensure error=\(String(describing: error), privacy: .public)"
-                    )
-                    AgenTTYSentryService.capture(
-                        error: error,
-                        context: "analytics_flush_failed",
-                        data: analyticsBatchDiagnosticData(batch)
-                    )
-                    return
-                }
-            } catch {
-                EsmaLog.app.error(
-                    "event=analytics_flush_failed error=\(String(describing: error), privacy: .public)"
-                )
-                AgenTTYSentryService.capture(
-                    error: error,
-                    context: "analytics_flush_failed",
-                    data: analyticsBatchDiagnosticData(batch)
-                )
+                reportFlushFailure(cause, batch: batch, partialFlushedCount: partial?.flushedEvents.count)
                 return
             }
         }
+    }
+
+    private func reportFlushFailure(
+        _ error: any Error,
+        batch: [AgenTTYAnalyticsQueuedEvent],
+        context: String = "analytics_flush_failed",
+        partialFlushedCount: Int? = nil
+    ) {
+        EsmaLog.app.error(
+            "event=\(context, privacy: .public) error=\(String(describing: error), privacy: .public)"
+        )
+        var data = analyticsBatchDiagnosticData(batch)
+        data["partial_flushed_count"] = partialFlushedCount.map(String.init)
+        AgenTTYSentryService.capture(error: error, context: context, data: data)
     }
 
     private func flushBatchWithValidationIsolation(
@@ -667,12 +588,6 @@ actor AgenTTYAnalyticsClient {
 
     private func requestContextIfAvailable() async -> AgenTTYAnalyticsRequestContext? {
         guard let identity = await identityIfAvailable() else { return nil }
-        return await makeRequestContext(identity: identity)
-    }
-
-    private func makeRequestContext(
-        identity: AgenTTYAnalyticsResolvedIdentity
-    ) async -> AgenTTYAnalyticsRequestContext? {
         let deviceIdentity = deviceIdentityProvider()
         let appVersion = appVersionOverride ?? bundle.infoDictionary?["CFBundleShortVersionString"] as? String
         let buildNumber = buildNumberOverride ?? bundle.infoDictionary?["CFBundleVersion"] as? String
@@ -764,13 +679,7 @@ actor AgenTTYAnalyticsClient {
                 return
             }
             let data = try Data(contentsOf: url)
-            do {
-                outbox = try decoder.decode([AgenTTYAnalyticsQueuedEvent].self, from: data)
-            } catch {
-                // Older queued analytics files predate the centralized analytics codec.
-                // Keep a plain decoder fallback so local legacy outbox entries still flush.
-                outbox = try JSONDecoder().decode([AgenTTYAnalyticsQueuedEvent].self, from: data)
-            }
+            outbox = try decoder.decode([AgenTTYAnalyticsQueuedEvent].self, from: data)
         } catch {
             outbox = []
             EsmaLog.app.error(
@@ -793,26 +702,11 @@ actor AgenTTYAnalyticsClient {
     }
 
     private func outboxURL() throws -> URL {
-        let rootURL: URL
-        if let containerURL = fileManager.containerURL(
-            forSecurityApplicationGroupIdentifier: AgenTTYSharedDefaults.appGroupIdentifier
-        ) {
-            if let outboxDirectoryURL {
-                rootURL = outboxDirectoryURL
-            } else {
-                rootURL = containerURL
-                    .appendingPathComponent("Library", isDirectory: true)
-                    .appendingPathComponent("Caches", isDirectory: true)
-                    .appendingPathComponent("Analytics", isDirectory: true)
-            }
-        } else {
-            if let outboxDirectoryURL {
-                rootURL = outboxDirectoryURL
-            } else {
-                rootURL = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-                    .appendingPathComponent("Analytics", isDirectory: true)
-            }
-        }
+        let rootURL = outboxDirectoryURL
+            ?? fileManager.containerURL(forSecurityApplicationGroupIdentifier: AgenTTYSharedDefaults.appGroupIdentifier)?
+                .appendingPathComponent("Library/Caches/Analytics", isDirectory: true)
+            ?? fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Analytics", isDirectory: true)
         return rootURL.appendingPathComponent(Self.outboxFilename)
     }
 
@@ -862,111 +756,6 @@ actor AgenTTYAnalyticsClient {
         )
     }
 
-    private func makeDetectedUsernamePayload(
-        value: String?,
-        source: AgenTTYPairingDetectedUsernameSource?,
-        suspicious: Bool?
-    ) -> AgenTTYAnalyticsDetectedUsernamePayload? {
-        guard value != nil || source != nil || suspicious != nil else {
-            return nil
-        }
-        return AgenTTYAnalyticsDetectedUsernamePayload(
-            value: value,
-            source: source,
-            suspicious: suspicious
-        )
-    }
-
-    private func makeHostSetupEditsPayload(
-        hostEdited: Bool?,
-        portEdited: Bool?,
-        usernameEdited: Bool?
-    ) -> AgenTTYAnalyticsHostSetupEditsPayload? {
-        guard hostEdited != nil || portEdited != nil || usernameEdited != nil else {
-            return nil
-        }
-        return AgenTTYAnalyticsHostSetupEditsPayload(
-            host: hostEdited,
-            port: portEdited,
-            username: usernameEdited
-        )
-    }
-
-    private func makeCandidateSummaryPayload(
-        from event: AgenTTYAnalyticsHostSetupFlowEvent
-    ) -> AgenTTYAnalyticsCandidateSummaryPayload? {
-        let selectedCandidate: AgenTTYAnalyticsSelectedCandidatePayload? =
-            if let selectedCandidateValue = event.selectedCandidateValue,
-               let selectedCandidateKind = event.selectedCandidateKind,
-               let selectedCandidateSource = event.selectedCandidateSource,
-               let selectedCandidateRank = event.selectedCandidateRank {
-                AgenTTYAnalyticsSelectedCandidatePayload(
-                    value: selectedCandidateValue,
-                    kind: selectedCandidateKind,
-                    source: selectedCandidateSource,
-                    rank: selectedCandidateRank
-                )
-            } else {
-                nil
-            }
-
-        guard selectedCandidate != nil
-            || event.candidateValues != nil
-            || event.candidateCount != nil
-            || event.highConfidenceCandidateCount != nil
-            || event.allLowConfidenceCandidates != nil else {
-            return nil
-        }
-
-        return AgenTTYAnalyticsCandidateSummaryPayload(
-            selected: selectedCandidate,
-            allValues: event.candidateValues,
-            count: event.candidateCount,
-            highConfidenceCount: event.highConfidenceCandidateCount,
-            allLowConfidence: event.allLowConfidenceCandidates
-        )
-    }
-
-    private func makeHostEnvironmentPayload(
-        platform: AgenTTYAnalyticsHostPlatform?,
-        flags: [AgenTTYAnalyticsHostEnvironmentFlag]
-    ) -> AgenTTYAnalyticsHostEnvironmentPayload? {
-        guard let platform else { return nil }
-        return AgenTTYAnalyticsHostEnvironmentPayload(platform: platform, flags: flags)
-    }
-
-    private func makeReachabilityPayload(
-        attemptCount: Int?,
-        failureSubtype: AgenTTYAnalyticsReachabilityFailureSubtype?
-    ) -> AgenTTYAnalyticsReachabilityPayload? {
-        guard let attemptCount else { return nil }
-        return AgenTTYAnalyticsReachabilityPayload(
-            attemptCount: attemptCount,
-            failureSubtype: failureSubtype
-        )
-    }
-
-    private func makeVerificationPayload(
-        attemptCount: Int?,
-        failureStage: AgenTTYAnalyticsSSHFailureStage?,
-        disconnectCategory: AgenTTYAnalyticsSSHDisconnectCategory?
-    ) -> AgenTTYAnalyticsVerificationPayload? {
-        guard let attemptCount else { return nil }
-        return AgenTTYAnalyticsVerificationPayload(
-            attemptCount: attemptCount,
-            failureStage: failureStage,
-            disconnectCategory: disconnectCategory
-        )
-    }
-
-    private func makeHostSetupErrorPayload(
-        category: AgenTTYAnalyticsHostSetupErrorCategory?,
-        message: String?
-    ) -> AgenTTYAnalyticsHostSetupErrorPayload? {
-        guard let category else { return nil }
-        return AgenTTYAnalyticsHostSetupErrorPayload(category: category, message: message)
-    }
-
     private func currentDeviceContext() async -> AgenTTYAnalyticsDeviceContext {
         if let cachedDeviceContext {
             return cachedDeviceContext
@@ -977,25 +766,16 @@ actor AgenTTYAnalyticsClient {
         return deviceContext
     }
 
-    private static func currentDeviceContext() async -> AgenTTYAnalyticsDeviceContext {
+    private static func defaultDeviceContext() async -> AgenTTYAnalyticsDeviceContext {
         await MainActor.run {
             AgenTTYAnalyticsDeviceContext(
-                systemVersion: Self.currentSystemVersion(),
+                systemVersion: UIDevice.current.systemVersion,
                 deviceModelIdentifier: Self.currentDeviceModelIdentifier(),
                 deviceFamily: Self.currentDeviceFamily(),
                 localeIdentifier: Locale.current.identifier,
                 preferredLanguages: Locale.preferredLanguages
             )
         }
-    }
-
-    private static func defaultDeviceContext() async -> AgenTTYAnalyticsDeviceContext {
-        await currentDeviceContext()
-    }
-
-    @MainActor
-    private static func currentSystemVersion() -> String {
-        UIDevice.current.systemVersion
     }
 
     @MainActor

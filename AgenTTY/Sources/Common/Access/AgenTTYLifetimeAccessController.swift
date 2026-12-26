@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import StoreKit
-@unsafe @preconcurrency import Security
 
 nonisolated struct AgenTTYUsageTrialRecord: Codable, Equatable, Sendable {
     var startedAt: Date
@@ -29,7 +28,6 @@ private struct AgenTTYUsageTrialSessionStart {
 
 nonisolated enum AgenTTYLifetimeAccessProduct {
     static let productID = AgenTTYBuildConfiguration.unlockProductID
-    static let fallbackDisplayName = "Lifetime Access"
 }
 
 nonisolated enum AgenTTYLocalMainInstallUnlockPolicy {
@@ -147,8 +145,10 @@ nonisolated enum AgenTTYLifetimeAccessPolicy {
 
 nonisolated final class AgenTTYTrialRecordStore: @unchecked Sendable {
     private static let mirroredDefaultsKey = "lifetime-access.usage-trial.v2"
-    private static let keychainService = "\(AgenTTYBuildConfiguration.keychainNamespace).lifetime-access-usage-trial.v2"
-    private static let keychainAccount = "current-device"
+    private static let keychainItem = AgenTTYKeychainItem(
+        service: "\(AgenTTYBuildConfiguration.keychainNamespace).lifetime-access-usage-trial.v2",
+        account: "current-device"
+    )
 
     private let userDefaults: UserDefaults
     private let encoder = JSONEncoder()
@@ -192,64 +192,27 @@ nonisolated final class AgenTTYTrialRecordStore: @unchecked Sendable {
     }
 
     private func loadKeychainRecord() -> AgenTTYUsageTrialRecord? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.keychainService,
-            kSecAttrAccount as String: Self.keychainAccount,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-
-        var result: CFTypeRef?
-        let status = unsafe SecItemCopyMatching(query as CFDictionary, &result)
-        guard status != errSecItemNotFound else {
-            return nil
-        }
-        guard status == errSecSuccess else {
+        do {
+            return try Self.keychainItem.read().flatMap {
+                try? decoder.decode(AgenTTYUsageTrialRecord.self, from: $0)
+            }
+        } catch {
             EsmaLog.app.error(
-                "event=lifetime_access_trial_keychain_read_failed status=\(status, privacy: .public)"
+                "event=lifetime_access_trial_keychain_read_failed status=\(error.status, privacy: .public)"
             )
             return nil
         }
-        guard let data = result as? Data else {
-            return nil
-        }
-        return try? decoder.decode(AgenTTYUsageTrialRecord.self, from: data)
     }
 
     private func persistKeychainRecord(_ record: AgenTTYUsageTrialRecord) {
         guard let payload = try? encoder.encode(record) else {
             return
         }
-
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.keychainService,
-            kSecAttrAccount as String: Self.keychainAccount,
-        ]
-        let attributes: [String: Any] = [
-            kSecValueData as String: payload,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-
-        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        if updateStatus == errSecSuccess {
-            return
-        }
-        if updateStatus != errSecItemNotFound {
+        do {
+            try Self.keychainItem.write(payload)
+        } catch {
             EsmaLog.app.error(
-                "event=lifetime_access_trial_keychain_update_failed status=\(updateStatus, privacy: .public)"
-            )
-            return
-        }
-
-        var addQuery = query
-        addQuery[kSecValueData as String] = payload
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-        if addStatus != errSecSuccess {
-            EsmaLog.app.error(
-                "event=lifetime_access_trial_keychain_add_failed status=\(addStatus, privacy: .public)"
+                "event=lifetime_access_trial_keychain_write_failed status=\(error.status, privacy: .public)"
             )
         }
     }
@@ -709,7 +672,6 @@ final class AgenTTYLifetimeAccessController {
     }
 
     private func beginActiveUsageSessionIfNeeded() {
-        guard shouldMeterUsage else { return }
         guard activeUsageSessionStart == nil else { return }
         activeUsageSessionStart = AgenTTYUsageTrialSessionStart(
             wallClockStartedAt: Date(),
@@ -786,10 +748,6 @@ final class AgenTTYLifetimeAccessController {
         }
 
         checkpointActiveUsageIfNeeded(reason: "periodic")
-
-        if !shouldMeterUsage {
-            stopUsageCheckpointTask()
-        }
     }
 
     private func recordPurchaseFlow(
@@ -836,14 +794,6 @@ extension AgenTTYLifetimeAccessController {
                 usageLimit: AgenTTYTrialPolicy.usageLimit,
                 consumedUsage: AgenTTYTrialPolicy.usageLimit
             )
-        )
-    }
-
-    static func previewUnlocked() -> AgenTTYLifetimeAccessController {
-        AgenTTYLifetimeAccessController(
-            previewDisplayPrice: nil,
-            previewHasLifetimeAccess: true,
-            previewTrialStatus: nil
         )
     }
 }

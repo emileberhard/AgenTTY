@@ -231,7 +231,7 @@ final class AgenTTYPairingRelayClient {
 
         let data = try await AgenTTYRelayTransport.send(request, using: urlSession, expecting: 200)
         do {
-            let status = try Self.makePairingDecoder().decode(AgenTTYPairingSessionStatusResponse.self, from: data)
+            let status = try JSONDecoder().decode(AgenTTYPairingSessionStatusResponse.self, from: data)
             EsmaLog.notifications.notice(
                 "event=pairing_status_fetch_success session_id=\(status.sessionID, privacy: .public) status=\(status.status.rawValue, privacy: .public) has_completion=\(status.completion != nil)"
             )
@@ -286,7 +286,7 @@ final class AgenTTYPairingRelayClient {
             baseURL: baseURL,
             path: "v1/pairing-sessions/claim",
             body: requestBody,
-            encoder: Self.makePairingEncoder()
+            encoder: JSONEncoder()
         )
         let data: Data
         do {
@@ -295,7 +295,7 @@ final class AgenTTYPairingRelayClient {
             throw AgenTTYPairingRelayError.deviceIdentityRejected
         }
         do {
-            let claim = try Self.makePairingDecoder().decode(AgenTTYClaimedPairingSession.self, from: data)
+            let claim = try JSONDecoder().decode(AgenTTYClaimedPairingSession.self, from: data)
             EsmaLog.notifications.notice(
                 "event=pairing_claim_success session_id=\(claim.sessionID, privacy: .public) expires_at=\(claim.expiresAtEpochSeconds)"
             )
@@ -327,13 +327,5 @@ final class AgenTTYPairingRelayClient {
             )
             throw AgenTTYPairingRelayError.deviceIdentityRejected
         }
-    }
-
-    private static func makePairingEncoder() -> JSONEncoder {
-        JSONEncoder()
-    }
-
-    private static func makePairingDecoder() -> JSONDecoder {
-        JSONDecoder()
     }
 }

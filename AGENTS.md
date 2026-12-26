@@ -17,6 +17,7 @@ expensive to change, before changing a boundary. `CLAUDE.md` links to this file.
 | `tools/agentty-host` | Pairing CLI, public-key installation and connector bootstrap |
 | `tools/agentty-notify`, `tools/agentty-host-connector` | Host hooks/notifications and persistent SSH relay connector |
 | `services/backend` | Pairing, device identities, relay, APNs, analytics and paid transcription admission |
+| `Packages/Sentry` | The one Sentry framework the app links, pinned by release URL and checksum |
 | `AgenTTY.xcodeproj`, `Config`, `Justfile`, `scripts` | The committed JSON Xcode project and its package lock, build identity, entitlements, Info.plists, commands and release tooling |
 | `iOS/Capture.swift`, `AppStore` | Debug capture catalog and fixtures, the simulator capture driver, the slide composer and the App Store text per locale |
 
@@ -32,6 +33,8 @@ App source paths above are relative to `AgenTTY/Sources`.
   avoid renderer mutex deadlock. Retain C callback userdata before actor hops.
 - `TerminalBridge` owns connection generations. Discard stale async results.
   `AgenTTYHostConnectionPhase.allowsHostInteraction` gates host actions.
+  Only the bridge queues swipes. The indicator discards its prediction when
+  the queue drains or the transport closes.
   Send focus pulses only after `.connected`, never during tmux attachment.
 - Host-key validation is strict TOFU with mismatch rejection. Private keys
   stay in Keychain. Password bootstrap ends after installing a public key.
@@ -51,6 +54,8 @@ App source paths above are relative to `AgenTTY/Sources`.
   control only for a genuine user decision, such as the sync toggle.
 - The trial counts foreground usage with monotonic time. A verified lifetime
   entitlement cannot be downgraded by an entitlement lookup miss.
+- Bind dictation to the connection and pane at arming. Offer Copy when insertion
+  there is unconfirmed. Never send dictation through the raw keyboard fallback.
 - Dictation library participation follows the Mumla profile's sync setting;
   there is no AgenTTY opt-in. Account changes never adopt another
   account's captures. Keep unpublished originals durable; insertion success
@@ -87,6 +92,11 @@ local `swift-development` skill if available before Swift/build/install work.
 | `ARCHIVE_PATH=<new path> scripts/ios-public archive` | The unsigned Release archive that CI and the release build |
 | `just install-dev [UDID]`, `just build-dev` | Maintainers: the signed Dev app on the paired iPhone, or a retained checkpoint without a phone; `just delivery=mdm …` forces SimpleMDM |
 
+Use `contract-fixtures/` for wire formats shared by the app, CLI and backend.
+Check notification payloads at the route’s push sender and analytics at the
+client’s outgoing request. For retry and expiry tests, reopen the saved state
+to verify what survives.
+
 Maintainers install output-affecting app changes with `just install-dev`;
 `install-exp` and `install-main` are explicit choices. Paired-device work runs
 on the connected host. Builds, captures and the host runtime write to the
@@ -105,7 +115,8 @@ The committed project is the source of truth: edit `project.xcproj` as JSON or
 in Xcode, and keep the app's `Package.resolved` in
 `AgenTTY.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/`. Builds read only
 that lock, so an upgrade is a reviewed change to it and to the pins in the
-project. `.xcode-version` names the Xcode that CI and the release build with.
+project. Sentry is upgraded in `Packages/Sentry/Package.swift` with the URL and
+checksum its own `Package.swift` lists for the static `Sentry` framework. `.xcode-version` names the Xcode that CI and the release build with.
 Build outputs, operator files and local configuration remain ignored. Do not
 add code comments except required notices.
 
@@ -134,18 +145,20 @@ and every uploaded App Store/TestFlight version, is the version everywhere:
 app, TestFlight, App Store metadata, GitHub release, host runtime, npm pairing
 package, Rust build identity and Sentry release. Manifest versions of 0.0.0 are
 inert development placeholders, never manually bumped. `release.yml` runs on
-every pushed tag and rejects anything but that tag; `admit` then waits for
-`main`'s CI on the same commit. `backend` deploys first. `runtime` and
-`npm-candidate` build without release credentials, `numbers` reserves the build
-number and `archive` builds unsigned and ad-hoc signs embedded frameworks
-deepest first, then app bundles. `testflight` waits until the backend's
-`/healthz` reports the tag or newer, exports once through Xcode cloud signing,
-checks that export's entitlements and framework signatures, and uploads exactly
-it with `altool` behind a step-history fence. `screenshots` captures the
-slides without credentials alongside `archive`. `testflight-notes` sets What to
+every pushed tag and `admit` rejects anything but that tag. The builds then
+start at once. `numbers` picks the build number before `runtime` and `archive`,
+while `npm-candidate` builds independently. Neither `runtime` nor `npm-candidate`
+receives release credentials. `archive` builds unsigned and ad-hoc
+signs embedded frameworks deepest first, then app bundles. `ci` waits for
+`main`'s green CI on the same commit before `backend` deploys. After deployment
+and all three builds succeed, `github-release` publishes the runtime assets
+with the tag message verbatim. Only then does `testflight` export once through
+Xcode cloud signing, check entitlements and framework signatures, wait until
+the backend's `/healthz` reports the tag or newer and upload exactly that
+export with `altool` behind a step-history fence. `screenshots` captures each
+display's slides without credentials alongside `archive`. `testflight-notes` sets What to
 Test, `app-store` applies `AppStore/` and those slides to the prepared version
-and submits it for App Review, `github-release` publishes the tag message
-verbatim with the runtime assets, and `npm` publishes the pairing package with
+and submits it for App Review, and `npm` publishes the pairing package with
 OIDC and provenance. App Store release stays manual. Rerun failed
 jobs from the tag's own run while it is still the newest version; a fix ships
 as the next patch. See the [CI guide](docs/agent-guides/ci-pipeline.md).

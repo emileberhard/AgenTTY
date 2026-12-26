@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-operation="${1:?Use build, test [suite...], build-llm-tests, test-llm or archive}"
+operation="${1:?Use build, test [suite...], build-tests, build-llm-tests, test-llm, archive or release-settings}"
 ./scripts/ghostty-xcframework ensure
 derived=.local/DerivedData
 resolved=AgenTTY.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
@@ -25,7 +25,14 @@ case "$operation" in
     xcodebuild test "${common[@]}" -scheme AgenTTY-iOS-Tests -configuration Debug \
       -destination "platform=iOS Simulator,id=$simulator_id" ${suites[@]+"${suites[@]}"} CODE_SIGNING_ALLOWED=NO
     ;;
+  build-tests)
+    ./scripts/prepare-local-inputs
+    xcodebuild build-for-testing "${common[@]}" -scheme AgenTTY-iOS-Tests -configuration Debug \
+      -destination 'generic/platform=iOS Simulator' ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO \
+      CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
+    ;;
   build-llm-tests)
+    ./scripts/prepare-local-inputs
     xcodebuild build-for-testing "${common[@]}" -scheme AgenTTY-iOS-LLM-IntegrationTests -configuration Debug \
       -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO
     ;;
@@ -43,6 +50,9 @@ case "$operation" in
     xcodebuild archive "${common[@]}" -scheme AgenTTY-iOS -configuration Release \
       -destination 'generic/platform=iOS' -archivePath "$ARCHIVE_PATH" \
       ${versions[@]+"${versions[@]}"} CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO
+    ;;
+  release-settings)
+    xcodebuild "${common[@]}" -scheme AgenTTY-iOS -configuration Release -showBuildSettings
     ;;
   *) echo "Unknown operation: $operation" >&2; exit 2 ;;
 esac

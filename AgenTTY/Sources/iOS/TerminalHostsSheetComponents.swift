@@ -31,7 +31,7 @@ struct HostSetupMethodPickerView: View {
         Button {
             onSelectRoute(route)
         } label: {
-            HostSetupMethodCard(method: method, isSelected: false)
+            HostSetupMethodCard(method: method)
         }
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
@@ -309,16 +309,15 @@ private struct HostReachabilityPill: View {
 @safe
 private struct HostSetupMethodCard: View {
     let method: HostSetupMethod
-    let isSelected: Bool
 
     var body: some View {
         HStack(spacing: 14) {
             Image(systemName: method.iconName)
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(isSelected ? AppTheme.darkModePrimaryText : method.accentColor)
+                .foregroundStyle(method.accentColor)
                 .frame(width: 38, height: 38)
                 .background(
-                    method.accentColor.opacity(isSelected ? 0.85 : 0.14),
+                    method.accentColor.opacity(0.14),
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                 )
 
@@ -337,26 +336,22 @@ private struct HostSetupMethodCard: View {
 
             Image(systemName: "chevron.right")
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(isSelected ? method.accentColor : AppTheme.secondaryText.opacity(0.8))
+                .foregroundStyle(AppTheme.secondaryText.opacity(0.8))
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(cardBackground)
         .overlay(cardBorder)
         .contentShape(.rect)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var cardBackground: some View {
         RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .fill(isSelected ? method.accentColor.opacity(0.10) : AppTheme.sheetListRowBackground)
+            .fill(AppTheme.sheetListRowBackground)
     }
 
     private var cardBorder: some View {
         RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .stroke(
-                isSelected ? method.accentColor.opacity(0.45) : AppTheme.surfaceOrnamentStroke,
-                lineWidth: 1
-            )
+            .stroke(AppTheme.surfaceOrnamentStroke, lineWidth: 1)
     }
 }

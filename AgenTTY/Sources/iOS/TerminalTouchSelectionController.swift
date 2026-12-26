@@ -149,7 +149,7 @@ final class TerminalTouchSelectionController: NSObject, UIGestureRecognizerDeleg
         // by mouse reporting), not whether dispatch succeeded.
         // Selection should still proceed when the event is not consumed.
         selectionGestureActive = true
-        KeyboardHaptics.touchSelectionStart()
+        AppHaptics.shared.play(.touchSelectionStart)
         EsmaLog.terminal.info("touch selection began event_consumed=\(eventConsumed)")
     }
 

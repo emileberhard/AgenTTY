@@ -1,18 +1,18 @@
 import Foundation
 
-enum AgenTTYPairingDetectedUsernameSource: String, Codable, Hashable, Sendable {
+nonisolated enum AgenTTYPairingDetectedUsernameSource: String, Codable, Hashable, Sendable {
     case accountLookup = "account_lookup"
     case idCommand = "id_command"
     case envUser = "env_user"
     case whoamiCommand = "whoami_command"
 }
 
-enum AgenTTYPairingHostEnvironmentFlag: String, Codable, Hashable, Sendable {
+nonisolated enum AgenTTYPairingHostEnvironmentFlag: String, Codable, Hashable, Sendable {
     case container
     case wsl
 }
 
-enum AgenTTYPairingHostCandidateKind: String, Codable, Hashable, Sendable {
+nonisolated enum AgenTTYPairingHostCandidateKind: String, Codable, Hashable, Sendable {
     case tailscaleShort = "tailscale_short"
     case tailscaleFQDN = "tailscale_fqdn"
     case fqdn = "fqdn"
@@ -20,7 +20,7 @@ enum AgenTTYPairingHostCandidateKind: String, Codable, Hashable, Sendable {
     case localDomain = "local_domain"
 }
 
-enum AgenTTYPairingHostCandidateSource: String, Codable, Hashable, Sendable {
+nonisolated enum AgenTTYPairingHostCandidateSource: String, Codable, Hashable, Sendable {
     case scutilHostname = "scutil_hostname"
     case scutilLocalhostname = "scutil_localhostname"
     case hostnameFQDN = "hostname_fqdn"
@@ -32,29 +32,19 @@ enum AgenTTYPairingHostCandidateSource: String, Codable, Hashable, Sendable {
     case legacyHostnameCandidates = "legacy_hostname_candidates"
 }
 
-struct AgenTTYPairingHostCandidate: Codable, Hashable, Sendable {
+struct AgenTTYPairingHostCandidate: Hashable, Sendable {
     let value: String
     let kind: AgenTTYPairingHostCandidateKind?
     let source: AgenTTYPairingHostCandidateSource?
     let rank: Int?
+}
 
+extension AgenTTYPairingHostCandidate: Decodable {
     private enum CodingKeys: String, CodingKey {
         case value
         case kind
         case source
         case rank
-    }
-
-    init(
-        value: String,
-        kind: AgenTTYPairingHostCandidateKind?,
-        source: AgenTTYPairingHostCandidateSource?,
-        rank: Int?
-    ) {
-        self.value = value
-        self.kind = kind
-        self.source = source
-        self.rank = rank
     }
 
     init(from decoder: Decoder) throws {
@@ -65,14 +55,6 @@ struct AgenTTYPairingHostCandidate: Codable, Hashable, Sendable {
         source = try container.decodeIfPresent(String.self, forKey: .source)
             .flatMap(AgenTTYPairingHostCandidateSource.init(rawValue:))
         rank = try container.decodeIfPresent(Int.self, forKey: .rank)
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(value, forKey: .value)
-        try container.encodeIfPresent(kind?.rawValue, forKey: .kind)
-        try container.encodeIfPresent(source?.rawValue, forKey: .source)
-        try container.encodeIfPresent(rank, forKey: .rank)
     }
 }
 

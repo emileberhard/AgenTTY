@@ -2,14 +2,14 @@ import { execFile as nodeExecFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { ExecFileLike } from "./types.js";
 
-const execFile = promisify(nodeExecFile);
+const execFileAsync = promisify(nodeExecFile) as ExecFileLike;
 
 const DEFAULT_SCAN_TIMEOUT_SECONDS = 5;
 const DEFAULT_KEY_TYPES = "rsa,ecdsa,ed25519";
 
 export async function collectLocalSSHHostPublicKeys(
   port: number,
-  execFileImpl: ExecFileLike = defaultExecFile
+  execFileImpl: ExecFileLike = execFileAsync
 ): Promise<string[]> {
   const result = await execFileImpl("ssh-keyscan", [
     "-T",
@@ -37,15 +37,4 @@ export async function collectLocalSSHHostPublicKeys(
   }
 
   return deduplicatedPublicKeys;
-}
-
-async function defaultExecFile(
-  file: string,
-  args: readonly string[]
-): Promise<{ stdout: string; stderr?: string }> {
-  const result = await execFile(file, args);
-  return {
-    stdout: result.stdout,
-    stderr: result.stderr,
-  };
 }

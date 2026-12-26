@@ -80,16 +80,7 @@ protocol TerminalClipboardItemProvider: Sendable {
 
 extension TerminalClipboardItemProvider {
     func loadImagePayload() async -> TerminalClipboardImagePayload? {
-        await TerminalClipboard.resolveImagePayload(
-            registeredImageContentTypes: registeredImageContentTypes,
-            loadDataRepresentation: { contentType in
-                await loadDataRepresentation(for: contentType)
-            },
-            canLoadUIImage: canLoadUIImage,
-            loadUIImage: {
-                await loadUIImage()
-            }
-        )
+        await TerminalClipboard.resolveImagePayload(from: self)
     }
 
     var hasSupportedFileRepresentation: Bool {
@@ -220,24 +211,18 @@ enum TerminalClipboard {
     }
 
     static func resolveImagePayload(
-        registeredImageContentTypes: [UTType],
-        loadDataRepresentation: @escaping @Sendable (UTType) async -> Data?,
-        canLoadUIImage: Bool,
-        loadUIImage: @escaping @Sendable () async -> UIImage?
+        from provider: some TerminalClipboardItemProvider
     ) async -> TerminalClipboardImagePayload? {
         guard !Task.isCancelled else { return nil }
 
-        if let payload = await loadCompatiblePassthroughPayload(
-            from: registeredImageContentTypes,
-            loadDataRepresentation: loadDataRepresentation
-        ) {
+        if let payload = await loadCompatiblePassthroughPayload(from: provider) {
             return payload
         }
 
-        for contentType in registeredImageContentTypes {
+        for contentType in provider.registeredImageContentTypes {
             guard !Task.isCancelled else { return nil }
             guard TerminalClipboardImageEncoding.passthroughEncoding(for: contentType) == nil else { continue }
-            guard let data = await loadDataRepresentation(contentType), !data.isEmpty else { continue }
+            guard let data = await provider.loadDataRepresentation(for: contentType), !data.isEmpty else { continue }
             if let payload = await normalizeUnsupportedImageDataToJPEG(data) {
                 return payload
             }
@@ -246,19 +231,18 @@ enum TerminalClipboard {
             )
         }
 
-        guard canLoadUIImage else { return nil }
-        guard let image = await loadUIImage() else { return nil }
+        guard provider.canLoadUIImage else { return nil }
+        guard let image = await provider.loadUIImage() else { return nil }
         return imagePayload(from: image)
     }
 
     private static func loadCompatiblePassthroughPayload(
-        from contentTypes: [UTType],
-        loadDataRepresentation: @escaping @Sendable (UTType) async -> Data?
+        from provider: some TerminalClipboardItemProvider
     ) async -> TerminalClipboardImagePayload? {
-        for contentType in contentTypes {
+        for contentType in provider.registeredImageContentTypes {
             guard !Task.isCancelled else { return nil }
             guard let encoding = TerminalClipboardImageEncoding.passthroughEncoding(for: contentType) else { continue }
-            guard let data = await loadDataRepresentation(contentType), !data.isEmpty else { continue }
+            guard let data = await provider.loadDataRepresentation(for: contentType), !data.isEmpty else { continue }
             return TerminalClipboardImagePayload(data: data, encoding: encoding)
         }
         return nil

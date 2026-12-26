@@ -19,8 +19,8 @@ nonisolated final class AgenTTYAESCTRTransportProtectionCore {
     static let minimumPacketLength: UInt32 = 12
 
     private let expectedEncryptionKeySize: Int
-    private let inboundCipher: AgenTTYAESCTRCipher
-    private let outboundCipher: AgenTTYAESCTRCipher
+    private var inboundCipher: AgenTTYAESCTRCipher
+    private var outboundCipher: AgenTTYAESCTRCipher
     private var inboundMACKey: SymmetricKey
     private var outboundMACKey: SymmetricKey
 
@@ -45,11 +45,11 @@ nonisolated final class AgenTTYAESCTRTransportProtectionCore {
     func updateKeys(_ newKeys: NIOSSHSessionKeys) throws {
         try Self.validate(newKeys, expectedEncryptionKeySize: expectedEncryptionKeySize)
 
-        try inboundCipher.reset(
+        inboundCipher = try AgenTTYAESCTRCipher(
             key: newKeys.inboundEncryptionKey,
             initialCounterBlock: newKeys.initialInboundIV
         )
-        try outboundCipher.reset(
+        outboundCipher = try AgenTTYAESCTRCipher(
             key: newKeys.outboundEncryptionKey,
             initialCounterBlock: newKeys.initialOutboundIV
         )

@@ -2,7 +2,6 @@ import Foundation
 import Crypto
 import _CryptoExtras
 import NIOSSH
-@unsafe @preconcurrency import Security
 
 nonisolated enum AgenTTYSSHKeyMaterialError: LocalizedError, Equatable {
     case bootstrapSeedKeyMaterialUnavailable
@@ -62,27 +61,17 @@ nonisolated enum AgenTTYSSHKeyMaterialError: LocalizedError, Equatable {
 }
 
 struct AgenTTYStoredSSHPrivateKey: Sendable {
-    enum Kind: String, Codable, Sendable {
-        case ed25519
-        case ecdsaP256
-        case ecdsaP384
-        case ecdsaP521
-        case rsa
+    nonisolated enum Kind: UInt8, Sendable {
+        case ed25519 = 1
+        case ecdsaP256 = 2
+        case ecdsaP384 = 3
+        case ecdsaP521 = 4
+        case rsa = 5
     }
 
     let kind: Kind
     /// Curve keys store their scalar; `.rsa` stores the PKCS#1 DER produced by `derRepresentation`.
     let rawRepresentation: Data
-
-    nonisolated private var kindTag: UInt8 {
-        switch kind {
-        case .ed25519: 1
-        case .ecdsaP256: 2
-        case .ecdsaP384: 3
-        case .ecdsaP521: 4
-        case .rsa: 5
-        }
-    }
 
     var sshKeyType: SSHKeyType {
         switch kind {
@@ -119,38 +108,18 @@ struct AgenTTYStoredSSHPrivateKey: Sendable {
         return String(openSSHPublicKey: privateKey.publicKey)
     }
 
-    nonisolated func fingerprint() throws -> String {
-        let publicKey = try openSSHPublicKey()
-        do {
-            return try AgenTTYSSHFingerprint.sha256(fromOpenSSHPublicKey: publicKey)
-        } catch {
-            throw AgenTTYSSHKeyMaterialError.keyMaterialCorrupt
-        }
-    }
-
     nonisolated func encodePayload() -> Data {
-        var payload = Data([kindTag])
+        var payload = Data([kind.rawValue])
         payload.append(rawRepresentation)
         return payload
     }
 
     nonisolated static func decodePayload(_ payload: Data) -> AgenTTYStoredSSHPrivateKey? {
         guard let kindTag = payload.first else { return nil }
-        guard let kind = kind(from: kindTag) else { return nil }
+        guard let kind = Kind(rawValue: kindTag) else { return nil }
         let raw = Data(payload.dropFirst())
         guard !raw.isEmpty else { return nil }
         return AgenTTYStoredSSHPrivateKey(kind: kind, rawRepresentation: raw)
-    }
-
-    nonisolated private static func kind(from tag: UInt8) -> Kind? {
-        switch tag {
-        case 1: .ed25519
-        case 2: .ecdsaP256
-        case 3: .ecdsaP384
-        case 4: .ecdsaP521
-        case 5: .rsa
-        default: nil
-        }
     }
 
     nonisolated static func bootstrapSeedMaterial() throws -> AgenTTYStoredSSHPrivateKey {
@@ -189,80 +158,39 @@ nonisolated final class AgenTTYSSHKeyMaterialStore: @unchecked Sendable {
     }
 
     func store(_ material: AgenTTYStoredSSHPrivateKey, for keyID: UUID) throws {
-        let payload = material.encodePayload()
-
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceName,
-            kSecAttrAccount as String: keyID.uuidString,
-        ]
-
-        let attributes: [String: Any] = [
-            kSecValueData as String: payload,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-
-        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        if status == errSecSuccess {
-            return
-        }
-
-        if status != errSecItemNotFound {
-            throw AgenTTYSSHKeyMaterialError.keychainStoreFailed(status)
-        }
-
-        var addQuery = query
-        addQuery[kSecValueData as String] = payload
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
-            throw AgenTTYSSHKeyMaterialError.keychainStoreFailed(addStatus)
+        do {
+            try keychainItem(for: keyID).write(material.encodePayload())
+        } catch {
+            throw AgenTTYSSHKeyMaterialError.keychainStoreFailed(error.status)
         }
     }
 
     func loadMaterial(for keyID: UUID) throws -> AgenTTYStoredSSHPrivateKey {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceName,
-            kSecAttrAccount as String: keyID.uuidString,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-
-        var result: CFTypeRef?
-        let status = unsafe SecItemCopyMatching(query as CFDictionary, &result)
-
-        guard status != errSecItemNotFound else {
+        let payload: Data?
+        do {
+            payload = try keychainItem(for: keyID).read()
+        } catch {
+            throw AgenTTYSSHKeyMaterialError.keychainReadFailed(error.status)
+        }
+        guard let payload else {
             throw AgenTTYSSHKeyMaterialError.keyMaterialNotFound
         }
-        guard status == errSecSuccess else {
-            throw AgenTTYSSHKeyMaterialError.keychainReadFailed(status)
-        }
-        guard let data = result as? Data else {
-            throw AgenTTYSSHKeyMaterialError.keyMaterialCorrupt
-        }
-        guard let material = AgenTTYStoredSSHPrivateKey.decodePayload(data) else {
+        guard let material = AgenTTYStoredSSHPrivateKey.decodePayload(payload) else {
             throw AgenTTYSSHKeyMaterialError.keyMaterialCorrupt
         }
         return material
     }
 
-    func loadPrivateKey(for keyID: UUID) throws -> NIOSSHPrivateKey {
-        let material = try loadMaterial(for: keyID)
-        return try material.makeNIOSSHPrivateKey()
+    func deleteMaterial(for keyID: UUID) throws {
+        do {
+            try keychainItem(for: keyID).delete()
+        } catch {
+            throw AgenTTYSSHKeyMaterialError.keychainDeleteFailed(error.status)
+        }
     }
 
-    func deleteMaterial(for keyID: UUID) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceName,
-            kSecAttrAccount as String: keyID.uuidString,
-        ]
-        let status = SecItemDelete(query as CFDictionary)
-        if status == errSecSuccess || status == errSecItemNotFound {
-            return
-        }
-        throw AgenTTYSSHKeyMaterialError.keychainDeleteFailed(status)
+    private func keychainItem(for keyID: UUID) -> AgenTTYKeychainItem {
+        AgenTTYKeychainItem(service: serviceName, account: keyID.uuidString)
     }
 }
 

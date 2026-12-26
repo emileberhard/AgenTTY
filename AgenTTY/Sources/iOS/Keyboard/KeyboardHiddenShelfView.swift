@@ -19,7 +19,7 @@ struct KeyboardHiddenShelfView: View {
             // keyboard background instead of the lighter terminal color.
             // A content-level ignoresSafeArea sinks the strip off-screen.
             .background {
-                AppTheme.keyboardBackgroundGradient
+                AppTheme.keyboardBackground
                     .ignoresSafeArea(.all, edges: .bottom)
             }
     }

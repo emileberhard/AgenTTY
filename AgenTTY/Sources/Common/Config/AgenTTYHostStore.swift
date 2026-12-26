@@ -14,9 +14,6 @@ final class AgenTTYHostStore {
         case related(AgenTTYHost)
     }
 
-    private static let legacyHostsStorageKey = "hosts.v1"
-    private static let legacyActiveHostIDStorageKey = "hosts.active.id"
-
     private let hostsStorageKey: String
     private let activeHostIDStorageKey: String
 
@@ -48,37 +45,16 @@ final class AgenTTYHostStore {
         hosts = []
         activeHostID = nil
 
-        let persistedHostsV2 = loadHostsV2()
-        let initialHosts: [AgenTTYHost]
-        if let persistedV2 = persistedHostsV2 {
-            initialHosts = normalizeBootstrapSeedHost(in: persistedV2)
-        } else {
-            initialHosts = migrateFromLegacyHostsV1()
-        }
-        hosts = initialHosts
-        var shouldPersistHosts = persistedHostsV2 == nil
-        if let persistedHostsV2, persistedHostsV2 != hosts {
-            shouldPersistHosts = true
-        }
-
-        let persistedActiveHostIDV2 = loadActiveHostIDV2()
-        let initialActiveHostID: UUID?
-        if let persistedActiveHostID = persistedActiveHostIDV2 {
-            initialActiveHostID = persistedActiveHostID
-        } else {
-            initialActiveHostID = migrateActiveHostIDFromLegacy()
-        }
-        activeHostID = initialActiveHostID
-        var shouldPersistActiveHostID = persistedActiveHostIDV2 == nil
-
-        let activeHostIDBeforeNormalization = activeHostID
+        let persistedHosts = loadHostsV2()
+        hosts = normalizeBootstrapSeedHost(in: persistedHosts ?? [])
+        let persistedActiveHostID = loadActiveHostIDV2()
+        activeHostID = persistedActiveHostID
         normalizeStateAfterLoad()
-        shouldPersistActiveHostID = shouldPersistActiveHostID || activeHostID != activeHostIDBeforeNormalization
 
-        if shouldPersistHosts {
+        if hosts != persistedHosts {
             persistHosts()
         }
-        if shouldPersistActiveHostID {
+        if activeHostID != persistedActiveHostID {
             persistActiveHostID()
         }
     }
@@ -87,12 +63,6 @@ final class AgenTTYHostStore {
         guard hosts.contains(where: { $0.id == id }) else { return }
         guard activeHostID != id else { return }
         activeHostID = id
-        persistActiveHostID()
-    }
-
-    func clearActiveHost() {
-        guard activeHostID != nil else { return }
-        activeHostID = nil
         persistActiveHostID()
     }
 
@@ -190,21 +160,10 @@ final class AgenTTYHostStore {
         guard let index = hosts.firstIndex(where: { $0.id == id }) else {
             return false
         }
-        let existing = hosts[index]
-        guard existing.authentication != authentication else {
+        guard hosts[index].authentication != authentication else {
             return false
         }
-        hosts[index] = AgenTTYHost(
-            id: existing.id,
-            label: existing.label,
-            address: existing.address,
-            usesTailscaleAddress: existing.usesTailscaleAddress,
-            port: existing.port,
-            username: existing.username,
-            authentication: authentication,
-            connectionRoutePolicy: existing.connectionRoutePolicy,
-            relayHostID: existing.relayHostID
-        )
+        hosts[index].authentication = authentication
         persistHosts()
         return true
     }
@@ -214,22 +173,6 @@ final class AgenTTYHostStore {
         hosts.remove(at: index)
         if activeHostID == id {
             activeHostID = nil
-        }
-        normalizeStateAfterLoad()
-        persistHosts()
-        persistActiveHostID()
-    }
-
-    func deleteHosts(atOffsets offsets: IndexSet) {
-        guard !offsets.isEmpty else { return }
-        let removedIDs = offsets.compactMap { index in
-            hosts.indices.contains(index) ? hosts[index].id : nil
-        }
-        for index in offsets.sorted(by: >) where hosts.indices.contains(index) {
-            hosts.remove(at: index)
-        }
-        if let activeHostID, removedIDs.contains(activeHostID) {
-            self.activeHostID = nil
         }
         normalizeStateAfterLoad()
         persistHosts()
@@ -279,47 +222,6 @@ final class AgenTTYHostStore {
         return UUID(uuidString: raw)
     }
 
-    private func migrateFromLegacyHostsV1() -> [AgenTTYHost] {
-        guard AgenTTYSSHSeedPolicy.shouldSeedBootstrapConfiguration(for: flavor) else {
-            return []
-        }
-
-        guard let data = userDefaults.data(forKey: Self.legacyHostsStorageKey) else {
-            return bootstrapSeedHostArray()
-        }
-
-        if let decodedV2 = try? decoder.decode([AgenTTYHost].self, from: data) {
-            return normalizeBootstrapSeedHost(in: decodedV2)
-        }
-
-        guard let decodedLegacyHosts = try? decoder.decode([LegacyHostV1].self, from: data) else {
-            return bootstrapSeedHostArray()
-        }
-
-        let migratedHosts = decodedLegacyHosts.map {
-            AgenTTYHost(
-                id: $0.id,
-                label: $0.name,
-                address: $0.address,
-                port: AgenTTYConnection.defaultPort,
-                username: $0.username,
-                authentication: .key(AgenTTYSSHSeedPolicy.bootstrapSeedKeyID)
-            )
-        }
-
-        return normalizeBootstrapSeedHost(in: migratedHosts)
-    }
-
-    private func migrateActiveHostIDFromLegacy() -> UUID? {
-        guard let rawLegacy = userDefaults.string(forKey: Self.legacyActiveHostIDStorageKey),
-              let legacyID = UUID(uuidString: rawLegacy),
-              hosts.contains(where: { $0.id == legacyID }) else {
-            return bootstrapSeedActiveHostIDIfPresent(in: hosts)
-        }
-
-        return legacyID
-    }
-
     private func normalizeBootstrapSeedHost(in currentHosts: [AgenTTYHost]) -> [AgenTTYHost] {
         guard AgenTTYSSHSeedPolicy.shouldSeedBootstrapConfiguration(for: flavor) else {
             return currentHosts.filter {
@@ -347,10 +249,6 @@ final class AgenTTYHostStore {
         return normalized
     }
 
-    private func bootstrapSeedHostArray() -> [AgenTTYHost] {
-        AgenTTYSSHSeedPolicy.bootstrapSeedHosts(for: flavor)
-    }
-
     private func bootstrapSeedActiveHostIDIfPresent(in hosts: [AgenTTYHost]) -> UUID? {
         guard AgenTTYSSHSeedPolicy.shouldSeedBootstrapConfiguration(for: flavor),
               hosts.contains(where: { $0.id == AgenTTYSSHSeedPolicy.bootstrapSeedHostID }) else {
@@ -362,11 +260,4 @@ final class AgenTTYHostStore {
     nonisolated static func normalizedAddress(_ address: String) -> String {
         AgenTTYHostAddressNormalizer.normalizeForMatching(address)
     }
-}
-
-private struct LegacyHostV1: Codable {
-    let id: UUID
-    let name: String
-    let address: String
-    let username: String
 }

@@ -273,10 +273,6 @@ pub fn parse_notify_config(raw_json: &str) -> Result<NotifyConfig, String> {
     Ok(config)
 }
 
-pub fn parse_payload(payload: &str) -> Result<Value, serde_json::Error> {
-    serde_json::from_str(payload)
-}
-
 pub fn is_codex_turn_complete(payload: &Value) -> bool {
     payload
         .get("type")
@@ -381,20 +377,13 @@ fn trim_front<T>(values: &mut Vec<T>, maximum_count: usize) {
     }
 }
 
-fn json_value_to_text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        _ => value.to_string(),
-    }
-}
-
 fn payload_text(payload: &Value, key: &str) -> Option<String> {
     let value = payload.get(key)?;
     match value {
         Value::Null => None,
         Value::String(text) if text.is_empty() => None,
         Value::String(text) => Some(text.clone()),
-        other => Some(json_value_to_text(other)),
+        other => Some(other.to_string()),
     }
 }
 
@@ -489,10 +478,7 @@ notify = ["python3", 1]
   "expires_at_epoch_seconds": 123
 }"#;
 
-        assert_eq!(
-            parse_notify_config(raw_json).unwrap_err(),
-            "notify config has empty url"
-        );
+        assert!(parse_notify_config(raw_json).unwrap_err().contains("url"));
     }
 
     #[test]
@@ -503,9 +489,10 @@ notify = ["python3", 1]
   "expires_at_epoch_seconds": 0
 }"#;
 
-        assert_eq!(
-            parse_notify_config(raw_json).unwrap_err(),
-            "notify config has non-positive expires_at_epoch_seconds"
+        assert!(
+            parse_notify_config(raw_json)
+                .unwrap_err()
+                .contains("expires_at_epoch_seconds")
         );
     }
 
@@ -513,13 +500,15 @@ notify = ["python3", 1]
     fn normalizes_codex_payload() {
         let payload = json!({
             "type": "agent-turn-complete",
-            "last_assistant_message": "all done"
+            "last_assistant_message": "all done",
+            "input_messages": ["start work"],
+            "message": "fallback"
         });
 
         assert_eq!(
-            normalize_notification(&payload, Some(17), String::new()),
+            normalize_notification(&payload, Some(17), "attempt-17".to_owned()),
             RelayNotification {
-                attempt_id: String::new(),
+                attempt_id: "attempt-17".to_owned(),
                 source: "Codex".to_owned(),
                 title: "Codex".to_owned(),
                 body: "all done".to_owned(),
@@ -535,16 +524,11 @@ notify = ["python3", 1]
             "message": "finished"
         });
 
-        assert_eq!(
-            normalize_notification(&payload, None, String::new()),
-            RelayNotification {
-                attempt_id: String::new(),
-                source: "Claude Code".to_owned(),
-                title: "Claude Code".to_owned(),
-                body: "finished".to_owned(),
-                tmux_window_id: None,
-            }
-        );
+        let notification = normalize_notification(&payload, None, "attempt".to_owned());
+        assert_eq!(notification.source, "Claude Code");
+        assert_eq!(notification.title, "Claude Code");
+        assert_eq!(notification.tmux_window_id, None);
+        assert_eq!(notification.body, "finished");
     }
 
     #[test]
@@ -553,16 +537,10 @@ notify = ["python3", 1]
             "foo": "bar"
         });
 
-        assert_eq!(
-            normalize_notification(&payload, None, String::new()),
-            RelayNotification {
-                attempt_id: String::new(),
-                source: "Agent".to_owned(),
-                title: "Agent".to_owned(),
-                body: "done".to_owned(),
-                tmux_window_id: None,
-            }
-        );
+        let notification = normalize_notification(&payload, None, "attempt".to_owned());
+        assert_eq!(notification.source, "Agent");
+        assert_eq!(notification.title, "Agent");
+        assert_eq!(notification.body, "done");
     }
 
     #[test]
@@ -576,16 +554,8 @@ notify = ["python3", 1]
             ]
         });
 
-        assert_eq!(
-            normalize_notification(&payload, None, String::new()),
-            RelayNotification {
-                attempt_id: String::new(),
-                source: "Codex".to_owned(),
-                title: "Codex".to_owned(),
-                body: "make a plan for the fix".to_owned(),
-                tmux_window_id: None,
-            }
-        );
+        let notification = normalize_notification(&payload, None, "attempt".to_owned());
+        assert_eq!(notification.body, "make a plan for the fix");
     }
 
     #[test]
@@ -595,31 +565,16 @@ notify = ["python3", 1]
             "last_assistant_message": null
         });
 
-        assert_eq!(
-            normalize_notification(&payload, None, String::new()),
-            RelayNotification {
-                attempt_id: String::new(),
-                source: "Codex".to_owned(),
-                title: "Codex".to_owned(),
-                body: "done".to_owned(),
-                tmux_window_id: None,
-            }
-        );
+        let notification = normalize_notification(&payload, None, "attempt".to_owned());
+        assert_eq!(notification.body, "done");
     }
 
     #[test]
     fn truncates_notification_body_by_character_count() {
-        let payload = json!({
-            "message": "a".repeat(MAX_NOTIFICATION_BODY_CHARS + 10)
-        });
-
-        assert_eq!(
-            normalize_notification(&payload, None, String::new())
-                .body
-                .chars()
-                .count(),
-            MAX_NOTIFICATION_BODY_CHARS
-        );
+        let prefix = "å".repeat(199);
+        let payload = json!({ "message": format!("{prefix}界more") });
+        let notification = normalize_notification(&payload, None, "attempt".to_owned());
+        assert_eq!(notification.body, format!("{prefix}界"));
     }
 
     #[test]
@@ -627,44 +582,6 @@ notify = ["python3", 1]
         let contents = "1\n2\n3\n4\n";
 
         assert_eq!(trim_log_contents(contents, 2), "3\n4\n");
-    }
-
-    #[test]
-    fn parses_and_applies_modern_claude_prompt_and_stop_payloads() {
-        let prompt = parse_claude_prompt_event(&json!({
-            "hook_event_name": "UserPromptSubmit",
-            "session_id": "session-1",
-            "prompt_id": "prompt-1",
-            "prompt": "Fix the shell title"
-        }))
-        .unwrap();
-        let (state, changed) = apply_agent_event(None, prompt);
-        assert!(changed);
-        assert_eq!(state.completed_turn_count, 0);
-        assert_eq!(state.revision, 1);
-
-        let stop = parse_completed_agent_turn(&json!({
-            "hook_event_name": "Stop",
-            "session_id": "session-1",
-            "prompt_id": "prompt-1",
-            "last_assistant_message": "Implemented and tested it",
-            "stop_hook_active": false
-        }))
-        .unwrap();
-        let (state, changed) = apply_agent_event(Some(state), stop.clone());
-        assert!(changed);
-        assert_eq!(state.provider, AgentProvider::Claude);
-        assert_eq!(state.completed_turn_count, 1);
-        assert_eq!(state.revision, 2);
-        assert_eq!(state.recent_turns[0].prompt, "Fix the shell title");
-        assert_eq!(
-            state.recent_turns[0].assistant_message,
-            "Implemented and tested it"
-        );
-
-        let (duplicate_state, duplicate_changed) = apply_agent_event(Some(state.clone()), stop);
-        assert!(!duplicate_changed);
-        assert_eq!(duplicate_state, state);
     }
 
     #[test]

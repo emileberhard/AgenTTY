@@ -703,14 +703,18 @@ struct AgenTTYMainWindowView: View {
             ),
             presenting: inputRouter.dictationAlert
         ) { alert in
-            if alert == .microphoneAccessOff {
+            switch alert {
+            case .microphoneAccessOff:
                 Button("Open Settings") {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
                         UIApplication.shared.open(url)
                     }
                 }
                 Button("Cancel", role: .cancel) {}
-            } else {
+            case .manualPaste(let text):
+                Button("Copy") { UIPasteboard.general.string = text }
+                Button("Cancel", role: .cancel) {}
+            case .failed:
                 Button("OK") {}
             }
         } message: { alert in

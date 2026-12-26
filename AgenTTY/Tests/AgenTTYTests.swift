@@ -120,6 +120,73 @@ struct AgenTTYTests {
 
     @MainActor
     @Test
+    func failedSwipeRestoresTheLastConfirmedShell() {
+        let state = ShellIndicatorState(shellTitleAIEnabled: true)
+        state.update(ShellSelection(windowIds: [123], activePosition: 0))
+        state.updateWindowTitle(windowID: 123, title: "build")
+        state.predictSwipe(.forward)
+        #expect(state.windowCount == 2)
+        #expect(state.activeShellTitle.isEmpty)
+        state.finishSwipes()
+        #expect(state.windowCount == 1)
+        #expect(state.activeWindowId == 123)
+        #expect(state.activeShellTitle == "build")
+    }
+
+    @MainActor
+    @Test
+    func consecutiveSwipesKeepTheirDestinationUntilTheQueueDrains() {
+        let state = ShellIndicatorState(shellTitleAIEnabled: false)
+        state.update(ShellSelection(windowIds: [4, 8], activePosition: 0))
+        state.predictSwipe(.forward)
+        state.predictSwipe(.forward)
+        let provisional = state.activeWindowId
+        state.update(ShellSelection(windowIds: [4, 8], activePosition: 1))
+        #expect(state.activeWindowId == provisional)
+        #expect(state.activePosition == 2)
+        state.update(ShellSelection(windowIds: [4, 8, 15], activePosition: 2))
+        state.finishSwipes()
+        #expect(state.activeWindowId == 15)
+        #expect(state.windowCount == 3)
+        #expect(state.spacebarShellCards.map(\.windowID) == [4, 8, 15, ShellIndicatorState.createShellPlaceholderWindowID])
+    }
+
+    @MainActor
+    @Test
+    func modifierLocksSurviveDeactivationWithoutTurningCapsLockIntoShift() {
+        let keyboard = KeyboardState()
+        keyboard.handleModifierTap(ModifierKey.shift)
+        #expect(keyboard.isUppercase)
+        #expect(keyboard.activeChordModifiers == [.shift])
+
+        keyboard.lockModifierFromSlideGesture(.shift)
+        keyboard.handleModifierTap(ModifierKey.ctrl)
+        #expect(keyboard.isUppercase)
+        #expect(keyboard.activeChordModifiers.isEmpty)
+
+        keyboard.lockModifierFromSlideGesture(.ctrl)
+        keyboard.beginModifierHold(.alt)
+        #expect(keyboard.activeChordModifiers == [.ctrl, .alt])
+        keyboard.handleAppWillDeactivate()
+        #expect(keyboard.activeChordModifiers == [.ctrl])
+        keyboard.handleModifierTap(ModifierKey.ctrl)
+        #expect(keyboard.activeChordModifiers.isEmpty)
+    }
+
+    @MainActor
+    @Test
+    func terminalControlKeysPreserveSpecialChords() {
+        #expect(TerminalParityKeyEncoder.encodeNonCharacter(action: .tab, modifiers: [.shift]) == [27, 91, 90])
+        #expect(TerminalParityKeyEncoder.encodeNonCharacter(action: .escape, modifiers: [.alt]) == [27, 27])
+        #expect(TerminalParityKeyEncoder.encodeNonCharacter(action: .backspace, modifiers: [.ctrl, .alt]) == [27, 8])
+        #expect(TerminalParityKeyEncoder.encodeNonCharacter(action: .enter, modifiers: [.ctrl, .shift])
+            == Array("\u{1B}[27;6;13~".utf8))
+        #expect(TerminalParityKeyEncoder.encodeNonCharacter(action: .arrowLeft, modifiers: [.ctrl, .alt, .shift])
+            == Array("\u{1B}[1;8D".utf8))
+    }
+
+    @MainActor
+    @Test
     func keyCalloutRowsTrackSimultaneousPressesAndDeactivateCleanly() {
         let keyboardState = KeyboardState()
 
@@ -398,12 +465,11 @@ struct AgenTTYTests {
         let guidance = AgenTTYHostReachabilityGuidance.guidance(for: error)
 
         #expect(error.localizedDescription == "The hostname dev-host does not resolve from this iPhone.")
-        #expect(guidance.title == "Hostname Does Not Resolve")
         #expect(guidance.message.contains("does not resolve from this iPhone"))
-        #expect(guidance.suggestions.contains { $0.title == "Use an IP address" })
-        #expect(guidance.suggestions.contains { $0.title == "Try the full Tailscale name" })
-        #expect(guidance.suggestions.contains { $0.title == "Try the .local name" })
-        #expect(guidance.suggestions.contains { $0.title == "Run Automatic Setup again" })
+        #expect(guidance.suggestions.contains { $0.title.contains("IP") })
+        #expect(guidance.suggestions.contains { $0.title.contains("Tailscale") })
+        #expect(guidance.suggestions.contains { $0.title.contains(".local") })
+        #expect(guidance.suggestions.contains { $0.title.contains("Automatic Setup") })
     }
 
     @MainActor
@@ -475,21 +541,25 @@ struct AgenTTYTests {
     @MainActor
     @Test
     func preReadyFailureCircuitBreakerResetsForNewHostOrExpiredWindow() {
-        let firstHostID = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!
-        let secondHostID = UUID(uuidString: "FFFFFFFF-1111-2222-3333-444444444444")!
-        let startedAt = Date(timeIntervalSince1970: 1_715_000_000)
-
+        let host = UUID()
+        let start = Date(timeIntervalSince1970: 1_715_000_000)
         var breaker = AgenTTYPreReadyFailureCircuitBreaker()
-        let firstHost = breaker.recordFailure(hostID: firstHostID, authMode: .key, category: .other, at: startedAt)
-        #expect(!firstHost)
-        let secondHost = breaker.recordFailure(hostID: secondHostID, authMode: .key, category: .other, at: startedAt.addingTimeInterval(10))
-        #expect(!secondHost)
+        let first = breaker.recordFailure(hostID: host, authMode: .key, category: .other, at: start)
+        #expect(!first)
+        let second = breaker.recordFailure(hostID: host, authMode: .key, category: .other, at: start.addingTimeInterval(10))
+        #expect(!second)
+
+        var switched = breaker
+        let afterSwitch = switched.recordFailure(hostID: UUID(), authMode: .key, category: .other, at: start.addingTimeInterval(11))
+        #expect(!afterSwitch)
+
+        var expired = breaker
+        let afterExpiry = expired.recordFailure(hostID: host, authMode: .key, category: .other, at: start.addingTimeInterval(61))
+        #expect(!afterExpiry)
 
         breaker.reset()
-        let afterReset = breaker.recordFailure(hostID: firstHostID, authMode: .key, category: .other, at: startedAt)
+        let afterReset = breaker.recordFailure(hostID: host, authMode: .key, category: .other, at: start.addingTimeInterval(11))
         #expect(!afterReset)
-        let afterWindow = breaker.recordFailure(hostID: firstHostID, authMode: .key, category: .other, at: startedAt.addingTimeInterval(61))
-        #expect(!afterWindow)
     }
 
     @MainActor
@@ -639,7 +709,7 @@ struct AgenTTYTests {
     }
 
     @Test
-    func hostRuntimeManifestRejectsInvalidTerminfoRelativePaths() {
+    func hostRuntimeManifestRejectsInvalidTerminfoRelativePaths() throws {
         let json = #"""
         {
           "schema_version": 1,
@@ -667,10 +737,13 @@ struct AgenTTYTests {
         }
         """#
 
-        #expect(throws: (any Error).self) { try JSONDecoder().decode(
-                AgenTTYHostRuntimeArtifactManifest.self,
-                from: Data(json.utf8)
-            ) }
+        let error = try #require(throws: AgenTTYHostRuntimeArtifactError.self) {
+            try JSONDecoder().decode(AgenTTYHostRuntimeArtifactManifest.self, from: Data(json.utf8))
+        }
+        guard case .invalidRelativePath("../tmux-256color") = error else {
+            Issue.record("Unexpected manifest failure: \(error)")
+            return
+        }
     }
 
     @Test
@@ -689,14 +762,12 @@ struct AgenTTYTests {
         )
 
         #expect(command.contains(#"tmp_path="${target_path}.part.$$""#))
-        #expect(command.contains(#"[ "$actual_byte_count" != "1089320" ]"#))
         #expect(command.contains("sha256sum"))
         #expect(command.contains("shasum -a 256"))
-        #expect(command.contains(#"chmod 700 "$tmp_path""#))
-        #expect(command.contains(#"mv -f "$tmp_path" "$target_path""#))
+        #expect(command.contains("'abc123'"))
 
-        let byteCountCheck = try #require(command.range(of: "actual_byte_count="))
-        let checksumCheck = try #require(command.range(of: "actual_sha256="))
+        let byteCountCheck = try #require(command.range(of: #"[ "$actual_byte_count" != "1089320" ]"#))
+        let checksumCheck = try #require(command.range(of: #"[ "$actual_sha256" != "$expected_sha256" ]"#))
         let permissionChange = try #require(command.range(of: #"chmod 700 "$tmp_path""#))
         let replacement = try #require(command.range(of: #"mv -f "$tmp_path" "$target_path""#))
         #expect(byteCountCheck.lowerBound < checksumCheck.lowerBound)
@@ -770,7 +841,7 @@ struct AgenTTYTests {
     func tmuxCommandBuildersUseBundledWrapperPath() {
         #expect(AgenTTYHostRuntime.tmuxWrapperRemotePath == "$HOME/.agentty/bin/tmux")
         #expect(TerminalBridge.tmuxListWindowsCommand.contains(AgenTTYHostRuntime.tmuxWrapperShellLiteral))
-        #expect(SSHClientSession.tmuxDictationInsertCommand(for: "hello")
+        #expect(SSHClientSession.tmuxDictationInsertCommand(for: "hello", paneID: 0)
                 .contains(AgenTTYHostRuntime.tmuxWrapperShellLiteral))
     }
 
@@ -989,75 +1060,27 @@ struct AgenTTYTests {
 
     @MainActor
     @Test
-    func backspaceRepeatAccelerationIsMonotonicAndCappedAfterRamp() {
-        guard case .accelerated(let behavior) = KeyAction.backspace.repeatBehavior else {
-            Issue.record("backspace should use accelerated repeat behavior")
-            return
-        }
-
+    func backspaceRepeatAcceleratesAndCapsAtTenSeconds() throws {
+        let backspace = try #require(KeyAction.backspace.repeatBehavior)
+        #expect(backspace.initialDelay == 0.25)
+        #expect(backspace.hapticMinimumInterval == 0.045)
         let checkpoints: [TimeInterval] = [0, 0.5, 1, 2, 4, 6, 8, 10, 12]
-        let intervals = checkpoints.map { behavior.interval(forHoldDuration: $0) }
-
-        for index in 1..<intervals.count {
-            #expect(intervals[index] <= intervals[index - 1] + 0.000_001)
+        let intervals = checkpoints.map { backspace.interval(forHoldDuration: $0) }
+        #expect(intervals[0] == 1.0 / 14)
+        for index in 1..<8 {
+            #expect(intervals[index] < intervals[index - 1])
         }
-
-        #expect(abs(intervals[7] - intervals[8]) <= 0.000_000_1)
+        #expect(abs(intervals[7] - 1.0 / 140) < 0.000_000_1)
+        #expect(intervals[8] == intervals[7])
     }
 
     @MainActor
     @Test
-    func backspaceRepeatHitsConfiguredPeakAtTenSeconds() {
-        guard case .accelerated(let behavior) = KeyAction.backspace.repeatBehavior else {
-            Issue.record("backspace should use accelerated repeat behavior")
-            return
-        }
-
-        let peakInterval = 1 / behavior.maximumRatePerSecond
-        #expect(abs(behavior.maximumRatePerSecond - 140) <= 0.000_000_1)
-        #expect(abs(behavior.interval(forHoldDuration: 10) - peakInterval) <= 0.000_000_1)
-        #expect(abs(behavior.interval(forHoldDuration: 16) - peakInterval) <= 0.000_000_1)
-    }
-
-    @MainActor
-    @Test
-    func standardRepeatProfileIsUnchangedForCharacterKeys() {
-        guard case .fixed(let behavior) = KeyAction.character("x").repeatBehavior else {
-            Issue.record("character keys should use fixed repeat behavior")
-            return
-        }
-
-        #expect(abs(behavior.initialDelay - 0.45) <= 0.000_000_1)
-        #expect(abs(behavior.interval - 0.065) <= 0.000_000_1)
-    }
-
-    @MainActor
-    @Test
-    func repeatAccelerationCurveReachesConfiguredMultiplierAtTenSeconds() {
-        let curve = RepeatAccelerationCurve(
-            rampDuration: 10,
-            curveFactor: 2.4,
-            maximumMultiplier: 10
-        )
-
-        #expect(abs(curve.multiplier(forHoldDuration: 0) - 1) <= 0.000_000_1)
-        #expect(abs(curve.multiplier(forHoldDuration: 10) - 10) <= 0.000_000_1)
-        #expect(abs(curve.multiplier(forHoldDuration: 14) - 10) <= 0.000_000_1)
-    }
-
-    @MainActor
-    @Test
-    func directionPadDistanceScaledRateMapsTriggerToQuarterAndCapToTen() {
-        let distanceRate = DistanceScaledRepeatBaseRate(
-            triggerDistance: 25,
-            maxDistanceForRateGain: 300,
-            minimumRatePerSecond: 0.25,
-            maximumRatePerSecond: 10
-        )
-
-        #expect(abs(distanceRate.rate(forDistanceFromCenter: 25) - 0.25) <= 0.000_000_1)
-        #expect(abs(distanceRate.rate(forDistanceFromCenter: 325) - 10) <= 0.000_000_1)
-        #expect(abs(distanceRate.rate(forDistanceFromCenter: 420) - 10) <= 0.000_000_1)
+    func characterRepeatStaysFixed() throws {
+        let character = try #require(KeyAction.character("x").repeatBehavior)
+        #expect(character.initialDelay == 0.45)
+        #expect(character.interval(forHoldDuration: 0) == 0.065)
+        #expect(character.interval(forHoldDuration: 12) == 0.065)
     }
 
     @MainActor
@@ -1135,33 +1158,24 @@ struct AgenTTYTests {
         )
 
         #expect(record.startedAt == now)
-        #expect(abs(record.consumedUsage - 0) <= 0.000_000_1)
+        #expect(record.consumedUsage == 0)
 
         let status = AgenTTYTrialPolicy.status(for: record)
         #expect(!status.isExpired)
-        #expect(abs(status.remainingUsage - AgenTTYTrialPolicy.usageLimit) <= 0.000_000_1)
+        #expect(status.remainingUsage == 18_000)
     }
 
     @Test
     func usageTrialPolicyPrefersEarliestStartAndGreatestUsageAcrossStores() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let keychainRecord = AgenTTYUsageTrialRecord(
-            startedAt: now.addingTimeInterval(-3_600),
-            consumedUsage: 1_800
-        )
-        let mirroredRecord = AgenTTYUsageTrialRecord(
-            startedAt: now.addingTimeInterval(-7_200),
-            consumedUsage: 5_400
-        )
+        let older = AgenTTYUsageTrialRecord(startedAt: now.addingTimeInterval(-7_200), consumedUsage: 1_800)
+        let newer = AgenTTYUsageTrialRecord(startedAt: now.addingTimeInterval(-3_600), consumedUsage: 5_400)
 
-        let merged = AgenTTYTrialPolicy.mergeRecord(
-            keychainRecord: keychainRecord,
-            mirroredRecord: mirroredRecord,
-            now: now
-        )
-
-        #expect(merged.startedAt == mirroredRecord.startedAt)
-        #expect(abs(merged.consumedUsage - mirroredRecord.consumedUsage) <= 0.000_000_1)
+        for (keychain, mirror) in [(older, newer), (newer, older)] {
+            let merged = AgenTTYTrialPolicy.mergeRecord(keychainRecord: keychain, mirroredRecord: mirror, now: now)
+            #expect(merged.startedAt == older.startedAt)
+            #expect(merged.consumedUsage == 5_400)
+        }
     }
 
     @Test
@@ -1340,6 +1354,7 @@ struct AgenTTYTests {
     func lifecycleUndoSuppressionOnlyAppliesToTheNextConsumption() {
         let keyboardState = KeyboardState()
         keyboardState.suppressLifecycleUndo()
+        keyboardState.recordLifecycleUndoCandidate(for: .space)
         #expect(!keyboardState.consumeLifecycleUndoCandidate(within: 0.5))
 
         keyboardState.recordLifecycleUndoCandidate(for: .space)

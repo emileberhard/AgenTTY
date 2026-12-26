@@ -142,7 +142,7 @@ struct AgenTTYHost: Codable, Identifiable, Equatable, Hashable, Sendable {
     let usesTailscaleAddress: Bool
     let port: Int
     let username: String
-    let authentication: AgenTTYHostAuthentication
+    var authentication: AgenTTYHostAuthentication
     let connectionRoutePolicy: AgenTTYHostConnectionRoutePolicy
     let relayHostID: String?
 

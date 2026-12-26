@@ -3,10 +3,11 @@ import UIKit
 
 struct KeyButton: View {
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(ShellIndicatorState.self) private var shellState
 
-    private struct SpacebarSwipePreviewState: Equatable {
+    private struct SpacebarTitle: Equatable {
         let windowID: Int?
-        let progress: CGFloat
+        let text: String
     }
 
     let definition: KeyDefinition
@@ -16,18 +17,9 @@ struct KeyButton: View {
     let keyboardState: KeyboardState
     let inputRouter: TerminalInputRouter
     let renderInput: KeyButtonRenderInput
-    let spacebarTitle: String
-    let activeSpacebarWindowID: Int?
-    let spacebarTitleSlideDirection: ShellIndicatorState.ShellTitleSlideDirection
-    let spacebarSwipePreviewProgress: CGFloat
-    let spacebarSwipeReleaseVelocityX: CGFloat
-    let spacebarShellCards: [ShellIndicatorState.SpacebarShellCard]
-    let onSpacebarShellCardSelect: ((Int) -> Void)?
-    let onSpacebarCharacterLimitChange: ((Int) -> Void)?
 
     @State private var isPressed = false
     @State private var repeatEngine = KeyboardRepeatEngine()
-    @State private var modifierPressStartTime: TimeInterval?
     @State private var modifierLockHintTask: Task<Void, Never>?
     @State private var isModifierLockHintVisible = false
     @State private var isModifierSlideLockArmed = false
@@ -35,13 +27,10 @@ struct KeyButton: View {
     @State private var isSpacebarQuickMenuVisible = false
     @State private var highlightedSpacebarShellWindowID: Int?
     @State private var spacebarShellHoverLocation: CGPoint?
-    @State private var didTriggerSpacebarLongPress = false
     @State private var spacebarLongPressTask: Task<Void, Never>?
-    @State private var lastReportedSpacebarCharacterLimit: Int?
     @State private var modifierSlideChordTarget: KeyboardState.SlideChordTarget?
     @State private var hasEverHoveredChordTarget = false
     @State private var keyFrameInGlobal: CGRect = .zero
-    @State private var cachedDisplayedSpacebarTitle = " "
     @State private var renderedSpacebarTitle = " "
     @State private var renderedSpacebarTitleSlideDistance: CGFloat = 0
     @State private var renderedSpacebarWindowID: Int?
@@ -90,37 +79,11 @@ struct KeyButton: View {
                 interactiveKey
             }
         }
-        .onAppear {
-            reportSpacebarCharacterLimitIfNeeded()
-            synchronizeDisplayedSpacebarTitleCache()
-            synchronizeSpacebarTitleTransitionState(animated: false)
-            refreshRenderedSpacebarTitleSlideDistance()
-        }
-        .onChange(of: width) { _, _ in
-            reportSpacebarCharacterLimitIfNeeded()
-            synchronizeDisplayedSpacebarTitleCache()
-            refreshRenderedSpacebarTitleSlideDistance()
-        }
         .onChange(of: definition) { oldDefinition, newDefinition in
             handleDefinitionChange(from: oldDefinition, to: newDefinition)
         }
         .onChange(of: requiresGlobalFrameTracking) { _, isTracking in
             handleGlobalFrameTrackingChange(isTracking)
-        }
-        .onChange(of: height) { _, _ in
-            reportSpacebarCharacterLimitIfNeeded()
-        }
-        .onChange(of: spacebarTitle) { _, _ in
-            synchronizeDisplayedSpacebarTitleCache()
-        }
-        .onChange(of: renderedSpacebarTitle) { _, _ in
-            refreshRenderedSpacebarTitleSlideDistance()
-        }
-        .onChange(of: spacebarTitleTransitionInputToken) { _, _ in
-            synchronizeSpacebarTitleTransitionState(animated: true)
-        }
-        .onChange(of: spacebarSwipePreviewState) { _, _ in
-            synchronizeSpacebarTitleSwipePreviewState()
         }
         .scaleEffect(buttonScale)
         .zIndex(keyZIndex)
@@ -219,28 +182,10 @@ struct KeyButton: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var spacebarTitleTransitionInputToken: String {
-        guard definition.action == .space else { return "non-space" }
-        let windowIdentifier = activeSpacebarWindowID.map(String.init) ?? "none"
-        let directionIdentifier: String
-        switch spacebarTitleSlideDirection {
-        case .none:
-            directionIdentifier = "none"
-        case .forward:
-            directionIdentifier = "forward"
-        case .backward:
-            directionIdentifier = "backward"
-        }
-        return "\(windowIdentifier)|\(cachedDisplayedSpacebarTitle)|\(directionIdentifier)"
-    }
-
-    private var spacebarSwipePreviewState: SpacebarSwipePreviewState {
-        guard definition.action == .space else {
-            return SpacebarSwipePreviewState(windowID: nil, progress: 0)
-        }
-        return SpacebarSwipePreviewState(
-            windowID: activeSpacebarWindowID,
-            progress: spacebarSwipePreviewProgress
+    private var spacebarTitle: SpacebarTitle {
+        SpacebarTitle(
+            windowID: shellState.activeWindowId,
+            text: shellState.activeShellTitle
         )
     }
 
@@ -260,13 +205,6 @@ struct KeyButton: View {
         return (width * 0.5) + (widestVisibleLine * 0.5) + (Self.spacebarTitleHorizontalPadding * 2) + 20
     }
 
-    private func synchronizeDisplayedSpacebarTitleCache() {
-        guard definition.action == .space else { return }
-        let nextTitle = formattedSpacebarTitle(spacebarTitle)
-        guard nextTitle != cachedDisplayedSpacebarTitle else { return }
-        cachedDisplayedSpacebarTitle = nextTitle
-    }
-
     private func refreshRenderedSpacebarTitleSlideDistance() {
         guard definition.action == .space else { return }
         let nextDistance = spacebarTitleFullSlideDistance(for: renderedSpacebarTitle)
@@ -284,7 +222,7 @@ struct KeyButton: View {
         let fallbackDuration = max(0.09, 0.18 * Double(normalizedRemaining))
 
         let outgoingDirectionSign: CGFloat = outgoingOffset < 0 ? -1 : 1
-        let projectedVelocity = spacebarSwipeReleaseVelocityX * outgoingDirectionSign
+        let projectedVelocity = shellState.activeShellSwipeReleaseVelocityX * outgoingDirectionSign
         guard projectedVelocity > 0, remainingDistance > 0 else {
             return .easeOut(duration: fallbackDuration)
         }
@@ -302,19 +240,15 @@ struct KeyButton: View {
         )
     }
 
-    private func synchronizeSpacebarTitleTransitionState(animated: Bool) {
-        guard definition.action == .space else { return }
-
-        let nextTitle = cachedDisplayedSpacebarTitle
-        let nextWindowID = activeSpacebarWindowID
+    private func synchronizeSpacebarTitle(_ title: SpacebarTitle, animated: Bool) {
+        let nextTitle = formattedSpacebarTitle(title.text)
+        let nextWindowID = title.windowID
         let didChangeTitleIdentity =
             renderedSpacebarTitle != nextTitle || renderedSpacebarWindowID != nextWindowID
-        guard didChangeTitleIdentity else { return }
-
         spacebarTitleAnimationGeneration += 1
         let animationGeneration = spacebarTitleAnimationGeneration
 
-        guard animated, !accessibilityReduceMotion else {
+        guard didChangeTitleIdentity, animated, !accessibilityReduceMotion else {
             renderedSpacebarTitleOffset = 0
             renderedSpacebarTitleVerticalOffset = 0
             renderedSpacebarTitleScale = 1
@@ -324,7 +258,8 @@ struct KeyButton: View {
             return
         }
 
-        guard spacebarTitleSlideDirection != .none else {
+        let direction = shellState.activeShellTitleSlideDirection
+        guard direction != .none else {
             animateSpacebarTitleReplacement(
                 nextTitle: nextTitle,
                 nextWindowID: nextWindowID,
@@ -341,8 +276,8 @@ struct KeyButton: View {
             spacebarTitleFullSlideDistance(for: renderedSpacebarTitle)
         )
         let incomingDistance = spacebarTitleFullSlideDistance(for: nextTitle)
-        let outgoingOffset = spacebarTitleSlideDirection == .forward ? -outgoingDistance : outgoingDistance
-        let incomingOffset = spacebarTitleSlideDirection == .forward ? incomingDistance : -incomingDistance
+        let outgoingOffset = direction == .forward ? -outgoingDistance : outgoingDistance
+        let incomingOffset = direction == .forward ? incomingDistance : -incomingDistance
         let exitAnimation = spacebarTitleExitAnimation(
             currentOffset: renderedSpacebarTitleOffset,
             outgoingOffset: outgoingOffset
@@ -375,7 +310,7 @@ struct KeyButton: View {
         let currentTitleIsEmpty = renderedSpacebarTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let nextTitleIsEmpty = nextTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
-        if currentTitleIsEmpty {
+        func showTitle() {
             renderedSpacebarTitle = nextTitle
             renderedSpacebarWindowID = nextWindowID
             renderedSpacebarTitleOffset = 0
@@ -387,6 +322,10 @@ struct KeyButton: View {
                 renderedSpacebarTitleScale = 1
                 renderedSpacebarTitleOpacity = 1
             }
+        }
+
+        if currentTitleIsEmpty {
+            showTitle()
             return
         }
 
@@ -396,40 +335,8 @@ struct KeyButton: View {
             renderedSpacebarTitleOpacity = 0
         } completion: {
             guard animationGeneration == spacebarTitleAnimationGeneration else { return }
-            renderedSpacebarTitle = nextTitle
-            renderedSpacebarWindowID = nextWindowID
-            renderedSpacebarTitleOffset = 0
-            renderedSpacebarTitleVerticalOffset = nextTitleIsEmpty ? 0 : 2
-            renderedSpacebarTitleScale = nextTitleIsEmpty ? 1 : 0.985
-            renderedSpacebarTitleOpacity = nextTitleIsEmpty ? 1 : 0
-            withAnimation(.smooth(duration: 0.22)) {
-                renderedSpacebarTitleVerticalOffset = 0
-                renderedSpacebarTitleScale = 1
-                renderedSpacebarTitleOpacity = 1
-            }
+            showTitle()
         }
-    }
-
-    private func synchronizeSpacebarTitleSwipePreviewState() {
-        guard definition.action == .space else { return }
-        guard spacebarTitleSlideDirection == .none else { return }
-        guard renderedSpacebarWindowID == activeSpacebarWindowID else { return }
-
-        let clampedProgress = max(min(spacebarSwipePreviewProgress, 1), -1)
-        if clampedProgress == 0 {
-            guard renderedSpacebarTitleOffset != 0 || renderedSpacebarTitleOpacity != 1 else { return }
-            withAnimation(.spring(duration: 0.22, bounce: 0.18)) {
-                renderedSpacebarTitleOffset = 0
-                renderedSpacebarTitleOpacity = 1
-            }
-            return
-        }
-
-        let slideDistance = max(renderedSpacebarTitleSlideDistance, 1)
-        let targetOffset = slideDistance * clampedProgress
-        let targetOpacity = 1 - (1 - 0.7) * Double(abs(clampedProgress))
-        renderedSpacebarTitleOffset = targetOffset
-        renderedSpacebarTitleOpacity = targetOpacity
     }
 
     private func formattedSpacebarTitle(_ rawTitle: String) -> String {
@@ -597,12 +504,8 @@ struct KeyButton: View {
             }
     }
 
-    private var currentCornerRadius: CGFloat {
-        baseCornerRadius
-    }
-
     private var spacebarFillColor: Color {
-        return isPressed ? AppTheme.keySpacePressed : AppTheme.keySpaceIdle
+        return isPressed ? AppTheme.keyCharacterPressed : AppTheme.keyCharacterIdle
     }
 
     private var spacebarVisualOpacity: Double {
@@ -610,10 +513,10 @@ struct KeyButton: View {
     }
 
     private var spacebarBackground: some View {
-        RoundedRectangle(cornerRadius: currentCornerRadius, style: .continuous)
+        RoundedRectangle(cornerRadius: baseCornerRadius, style: .continuous)
             .fill(spacebarFillColor)
             .overlay(
-                RoundedRectangle(cornerRadius: currentCornerRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: baseCornerRadius, style: .continuous)
                     .stroke(AppTheme.keyStroke.opacity(isPressed ? 0.52 : 0.36), lineWidth: 1)
             )
     }
@@ -648,13 +551,32 @@ struct KeyButton: View {
             .overlay(alignment: .bottom) {
                 if isSpacebarQuickMenuVisible {
                     spacebarQuickMenuOverlayContent
-                        .offset(y: -(height + spacebarOverlayGapFromSpacebar))
+                        .offset(y: -(height + SpacebarQuickShellOverlayLayout.gapFromSpacebar))
                         .transition(spacebarOverlayVisibilityTransition)
                 }
             }
             .allowsHitTesting(renderInput.isInputEnabled)
             .onChange(of: renderInput.pressCancellationGeneration) { _, _ in
                 cancelPress()
+            }
+            .onAppear {
+                synchronizeSpacebarTitle(spacebarTitle, animated: false)
+                refreshRenderedSpacebarTitleSlideDistance()
+            }
+            .onChange(of: CGSize(width: width, height: height), initial: true) { previous, size in
+                if previous.width != size.width {
+                    synchronizeSpacebarTitle(spacebarTitle, animated: true)
+                }
+                shellState.reportSpacebarTitleCharacterLimit(
+                    Self.recommendedSpacebarTitleCharacterLimit(width: size.width, height: size.height)
+                )
+                refreshRenderedSpacebarTitleSlideDistance()
+            }
+            .onChange(of: renderedSpacebarTitle) { _, _ in
+                refreshRenderedSpacebarTitleSlideDistance()
+            }
+            .onChange(of: spacebarTitle) { _, title in
+                synchronizeSpacebarTitle(title, animated: true)
             }
             .onChange(of: renderInput.isHostInteractionAvailable) { _, isAvailable in
                 // Losing the host mid-hold must close the switcher instead of
@@ -683,7 +605,7 @@ struct KeyButton: View {
             keyboardState.clearLifecycleUndoCandidate()
             keyboardState.beginPendingSpacePress()
             isPressed = true
-            KeyboardHaptics.keyTap(style: .space)
+            AppHaptics.shared.playKeyTap(style: .space)
         }
 
         if spacebarLongPressTask == nil {
@@ -743,7 +665,7 @@ struct KeyButton: View {
         withAnimation(modifierLockHintAppearAnimation) {
             isModifierLockHintVisible = true
         }
-        KeyboardHaptics.modifierSlideLockActivation()
+        AppHaptics.shared.play(.modifierSlideLockActivation)
     }
 
     private func handleDefinitionChange(from oldDefinition: KeyDefinition, to newDefinition: KeyDefinition) {
@@ -783,8 +705,7 @@ struct KeyButton: View {
 
         keyFrameInGlobal = frame
         synchronizeSlideChordTargetRegistration(for: definition, frame: frame)
-        if definition.action.isChordModifier,
-           let modifier = definition.action.modifierKey,
+        if let modifier = definition.action.modifierKey,
            keyboardState.isModifierHeld(modifier) {
             keyboardState.setModifierSlidePreviewAnchorX(frame.midX)
         }
@@ -815,7 +736,7 @@ struct KeyButton: View {
         }
         if nextTarget != nil {
             hasEverHoveredChordTarget = true
-            KeyboardHaptics.selectionChanged()
+            AppHaptics.shared.play(.selectionChanged)
         }
     }
 
@@ -832,11 +753,6 @@ struct KeyButton: View {
             return
         }
 
-        if didTriggerSpacebarLongPress {
-            didTriggerSpacebarLongPress = false
-            return
-        }
-
         handleSpacebarPrimaryAction()
     }
 
@@ -845,13 +761,11 @@ struct KeyButton: View {
         spacebarLongPressTask = Task.immediate {
             let sleepNanoseconds = UInt64(self.spacebarLongPressDuration * 1_000_000_000)
             try? await Task.sleep(nanoseconds: sleepNanoseconds)
-            await MainActor.run {
-                guard self.isPressed else { return }
-                guard self.keyboardState.isInputEnabled else { return }
-                guard !self.isSpacebarQuickMenuVisible else { return }
+            guard self.isPressed else { return }
+            guard self.keyboardState.isInputEnabled else { return }
+            guard !self.isSpacebarQuickMenuVisible else { return }
 
-                self.presentSpacebarQuickMenuFromLongPress()
-            }
+            self.presentSpacebarQuickMenuFromLongPress()
         }
     }
 
@@ -867,15 +781,13 @@ struct KeyButton: View {
         modifierLockHintTask = Task.immediate {
             let sleepNanoseconds = UInt64(self.modifierLockHintHoldDelay * 1_000_000_000)
             try? await Task.sleep(nanoseconds: sleepNanoseconds)
-            await MainActor.run {
-                guard self.isPressed else { return }
-                guard self.keyboardState.isInputEnabled else { return }
-                guard self.definition.action.isChordModifier else { return }
-                guard !self.isModifierSlideLockArmed else { return }
-                guard !self.isLockedModifier else { return }
-                withAnimation(self.modifierLockHintAppearAnimation) {
-                    self.isModifierLockHintVisible = true
-                }
+            guard self.isPressed else { return }
+            guard self.keyboardState.isInputEnabled else { return }
+            guard self.definition.action.isChordModifier else { return }
+            guard !self.isModifierSlideLockArmed else { return }
+            guard !self.isLockedModifier else { return }
+            withAnimation(self.modifierLockHintAppearAnimation) {
+                self.isModifierLockHintVisible = true
             }
         }
     }
@@ -894,22 +806,12 @@ struct KeyButton: View {
             isSpacebarQuickMenuVisible = false
             highlightedSpacebarShellWindowID = nil
             spacebarShellHoverLocation = nil
-            didTriggerSpacebarLongPress = false
         }
         if animated {
             withAnimation(SpacebarQuickShellOverlayLayout.closeAnimation, updateMenuState)
             return
         }
         updateMenuState()
-    }
-
-    private func reportSpacebarCharacterLimitIfNeeded() {
-        guard definition.action == .space else { return }
-        guard let onSpacebarCharacterLimitChange else { return }
-        let recommendedLimit = Self.recommendedSpacebarTitleCharacterLimit(width: width, height: height)
-        guard lastReportedSpacebarCharacterLimit != recommendedLimit else { return }
-        lastReportedSpacebarCharacterLimit = recommendedLimit
-        onSpacebarCharacterLimitChange(recommendedLimit)
     }
 
     private static func recommendedSpacebarTitleCharacterLimit(width: CGFloat, height: CGFloat) -> Int {
@@ -938,16 +840,15 @@ struct KeyButton: View {
         guard keyboardState.isInputEnabled else { return }
         guard renderInput.isHostInteractionAvailable else { return }
         guard !isSpacebarQuickMenuVisible else { return }
-        guard !spacebarShellCards.isEmpty else { return }
+        guard !shellState.spacebarShellCards.isEmpty else { return }
         keyboardState.clearPendingSpacePress()
         isPressed = false
         withAnimation(SpacebarQuickShellOverlayLayout.openAnimation) {
-            didTriggerSpacebarLongPress = true
             highlightedSpacebarShellWindowID = nil
             spacebarShellHoverLocation = nil
             isSpacebarQuickMenuVisible = true
         }
-        KeyboardHaptics.spacebarQuickMenuPop()
+        AppHaptics.shared.play(.spacebarQuickMenuPop)
     }
 
     private func updateHighlightedSpacebarShellWindowID(for touchLocation: CGPoint) {
@@ -956,17 +857,17 @@ struct KeyButton: View {
         guard nextWindowID != previousWindowID else { return }
         highlightedSpacebarShellWindowID = nextWindowID
         if nextWindowID != nil {
-            KeyboardHaptics.selectionChanged()
+            AppHaptics.shared.play(.selectionChanged)
         }
     }
 
     private func spacebarShellWindowID(at touchLocation: CGPoint) -> Int? {
+        let spacebarShellCards = shellState.spacebarShellCards
         guard !spacebarShellCards.isEmpty else { return nil }
         let frames = SpacebarQuickShellOverlayLayout.cardFrames(
             keyWidth: width,
             shellCount: spacebarShellCards.count
         )
-        guard frames.count == spacebarShellCards.count else { return nil }
 
         for (index, frame) in frames.enumerated() where frame.contains(touchLocation) {
             return spacebarShellCards[index].windowID
@@ -985,10 +886,9 @@ struct KeyButton: View {
     private func commitSpacebarShellSelection(windowID: Int) {
         guard keyboardState.isInputEnabled else { return }
         guard renderInput.isHostInteractionAvailable else { return }
-        guard let onSpacebarShellCardSelect else { return }
         keyboardState.clearLifecycleUndoCandidate()
-        KeyboardHaptics.keyTap(style: .action)
-        onSpacebarShellCardSelect(windowID)
+        AppHaptics.shared.playKeyTap(style: .action)
+        shellState.navigateAndClearUnread(windowID)
     }
 
     private var lockBadge: some View {
@@ -1051,7 +951,7 @@ struct KeyButton: View {
             } else {
                 .dictationStartTouchDown
             }
-            KeyboardHaptics.runFeedbackFirstAction(event) {
+            AppHaptics.shared.play(event) {
                 self.executeAction()
             }
             return
@@ -1062,17 +962,10 @@ struct KeyButton: View {
             keyboardState.beginKeyCallout(id: definition.id, rowIndex: rowIndex)
         }
 
-        if definition.action.isChordModifier {
-            guard let modifier = definition.action.modifierKey else {
-                preconditionFailure("modifier action expected a concrete modifier key")
-            }
+        if let modifier = definition.action.modifierKey {
             keyboardState.clearLifecycleUndoCandidate()
             keyboardState.elevateModifierHintRow(rowIndex)
-            ModifierPressLogic.begin(
-                modifier,
-                keyboardState: keyboardState,
-                pressStartTime: &modifierPressStartTime
-            )
+            keyboardState.beginModifierHold(modifier)
             if keyFrameInGlobal.width > 0, keyFrameInGlobal.height > 0 {
                 keyboardState.setModifierSlidePreviewAnchorX(keyFrameInGlobal.midX)
             } else {
@@ -1083,13 +976,13 @@ struct KeyButton: View {
             isModifierSlideLockArmed = false
             modifierSlideLockVisualProgress = 0
             startModifierLockHintTask()
-            KeyboardHaptics.keyTap(style: .modifier)
+            AppHaptics.shared.playKeyTap(style: .modifier)
             return
         }
 
         flushPendingSpacePressIfNeeded()
         // Keep sensory feedback ordered with touch-down before enqueueing bytes.
-        KeyboardHaptics.keyTap(style: definition.style)
+        AppHaptics.shared.playKeyTap(style: definition.style)
         executeAction()
         keyboardState.recordLifecycleUndoCandidate(for: definition.action)
         startRepeatTimer()
@@ -1103,34 +996,25 @@ struct KeyButton: View {
         stopRepeatTimer()
         defer { resetPressTracking() }
 
-        guard definition.action.isChordModifier else { return }
+        guard let modifier = definition.action.modifierKey else { return }
         keyboardState.clearModifierHintRowElevation(rowIndex)
-        guard let modifier = definition.action.modifierKey else {
-            preconditionFailure("modifier action expected a concrete modifier key")
-        }
         guard !isModifierSlideLockArmed else {
-            _ = keyboardState.endModifierHold(modifier)
+            keyboardState.endModifierHold(modifier)
             keyboardState.lockModifierFromSlideGesture(modifier)
-            KeyboardHaptics.modifierSlideLockConfirmation()
+            AppHaptics.shared.playModifierSlideLockConfirmation()
             return
         }
 
         if let slideChordTarget = modifierSlideChordTarget {
             keyboardState.clearLifecycleUndoCandidate()
-            KeyboardHaptics.keyTap(style: slideChordTarget.style)
+            AppHaptics.shared.playKeyTap(style: slideChordTarget.style)
             inputRouter.handleKeyAction(slideChordTarget.action, keyboardState: keyboardState)
             keyboardState.recordLifecycleUndoCandidate(for: slideChordTarget.action)
-            _ = keyboardState.endModifierHold(modifier)
+            keyboardState.endModifierHold(modifier)
             return
         }
 
-        if ModifierPressLogic.shouldRunTapAction(
-            modifier,
-            keyboardState: keyboardState,
-            pressStartTime: &modifierPressStartTime
-        ) {
-            keyboardState.handleModifierTap(modifier)
-        }
+        keyboardState.releaseModifierForTap(modifier)
     }
 
     private func executeAction() {
@@ -1180,7 +1064,7 @@ struct KeyButton: View {
     private func cancelPress() {
         hideModifierLockHint()
         if let modifier = definition.action.modifierKey {
-            _ = keyboardState.endModifierHold(modifier)
+            keyboardState.endModifierHold(modifier)
             keyboardState.clearModifierHintRowElevation(rowIndex)
         }
 
@@ -1194,7 +1078,6 @@ struct KeyButton: View {
     }
 
     private func resetPressTracking() {
-        modifierPressStartTime = nil
         modifierSlideChordTarget = nil
         hasEverHoveredChordTarget = false
         isModifierSlideLockArmed = false
@@ -1254,7 +1137,7 @@ struct KeyButton: View {
             if renderInput.isDictationCaptureActive {
                 return isPressed ? AppTheme.destructiveKeyPressed : AppTheme.destructiveKey
             }
-            return isPressed ? AppTheme.actionKeyPressed : AppTheme.actionKey
+            return isPressed ? AppTheme.keyModifierPressed : AppTheme.keyModifierIdle
         }
 
         if isLockedModifier {
@@ -1270,20 +1153,14 @@ struct KeyButton: View {
         }
 
         switch definition.style {
-        case .character:
+        case .character, .space:
             return isPressed
                 ? AppTheme.keyCharacterPressed
                 : AppTheme.keyCharacterIdle
-        case .modifier:
+        case .modifier, .action:
             return isPressed
                 ? AppTheme.keyModifierPressed
                 : AppTheme.keyModifierIdle
-        case .action:
-            return isPressed ? AppTheme.actionKeyPressed : AppTheme.actionKey
-        case .space:
-            return isPressed
-                ? AppTheme.keySpacePressed
-                : AppTheme.keySpaceIdle
         }
     }
 
@@ -1382,13 +1259,9 @@ struct KeyButton: View {
                 && keyboardState.isModifierSlideChordSessionActive)
     }
 
-    private var spacebarOverlayGapFromSpacebar: CGFloat {
-        SpacebarQuickShellOverlayLayout.gapFromSpacebar
-    }
-
     private var spacebarQuickMenuOverlayContent: some View {
         SpacebarQuickShellOverlay(
-            shellCards: spacebarShellCards,
+            shellCards: shellState.spacebarShellCards,
             highlightedWindowID: highlightedSpacebarShellWindowID,
             hoverLocation: spacebarShellHoverLocation,
             keyWidth: width
@@ -1401,7 +1274,7 @@ struct KeyButton: View {
                 opacity: 0,
                 scaleX: 1,
                 scaleY: 1,
-                riseOffset: spacebarOverlayHiddenRiseOffset
+                riseOffset: SpacebarQuickShellOverlayLayout.hiddenRiseOffset
             ),
             identity: SpacebarOverlayVisibilityModifier(
                 opacity: 1,
@@ -1410,10 +1283,6 @@ struct KeyButton: View {
                 riseOffset: 0
             )
         )
-    }
-
-    private var spacebarOverlayHiddenRiseOffset: CGFloat {
-        SpacebarQuickShellOverlayLayout.hiddenRiseOffset
     }
 }
 

@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use agentty_notify::ShellTitleHostState;
+use agentty_notify::{AgentProvider, ShellTitleHostState};
 
 static HARNESS_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -168,18 +168,28 @@ fn claude_hooks_record_context_without_notification_configuration() {
             "prompt":"Implement a reliable title scheduler"
         }"#,
     );
-    harness.run_with_stdin(
-        None,
-        r#"{
-            "hook_event_name":"Stop",
-            "session_id":"claude-session",
-            "prompt_id":"prompt-1",
-            "last_assistant_message":"Implemented it with an integration test",
-            "stop_hook_active":false
-        }"#,
-    );
+    let pending = harness.state();
+    assert_eq!(pending.completed_turn_count, 0);
+    assert_eq!(pending.revision, 1);
+    assert_eq!(pending.pending_prompt.unwrap().event_id, "prompt-1");
+
+    let stop = r#"{
+        "hook_event_name":"Stop",
+        "session_id":"claude-session",
+        "prompt_id":"prompt-1",
+        "last_assistant_message":"Implemented it with an integration test",
+        "stop_hook_active":false
+    }"#;
+    harness.run_with_stdin(None, stop);
 
     let state = harness.state();
+    assert_eq!(state.provider, AgentProvider::Claude);
+    assert_eq!(state.revision, 2);
+    assert!(state.pending_prompt.is_none());
+    assert_eq!(
+        state.recent_turns[0].assistant_message,
+        "Implemented it with an integration test"
+    );
     assert_eq!(state.completed_turn_count, 1);
     assert_eq!(
         state.recent_turns[0].prompt,
@@ -190,17 +200,8 @@ fn claude_hooks_record_context_without_notification_configuration() {
     assert_eq!(harness.option("@agentty_title_turn_count"), "1");
     assert_eq!(harness.option("@agentty_title_revision"), "2");
 
-    harness.run_with_stdin(
-        None,
-        r#"{
-            "hook_event_name":"Stop",
-            "session_id":"claude-session",
-            "prompt_id":"prompt-1",
-            "last_assistant_message":"Implemented it with an integration test",
-            "stop_hook_active":false
-        }"#,
-    );
-    assert_eq!(harness.state().completed_turn_count, 1);
+    harness.run_with_stdin(None, stop);
+    assert_eq!(harness.state(), state);
 }
 
 #[test]

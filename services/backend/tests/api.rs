@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -6,13 +6,12 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use rusqlite::OptionalExtension;
 use serde_json::Value;
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempPath};
 use tower::ServiceExt;
 
 use agentty_backend::AppState;
 use agentty_backend::api::build_router;
 use agentty_backend::apns::{ApnsPushRequest, PushSendSuccess, PushSender};
-use agentty_backend::build_info;
 use agentty_backend::config::DictationLimits;
 use agentty_backend::config::{AnalyticsAlertSettings, InternalCaller, InternalClientSettings};
 use agentty_backend::create_test_app;
@@ -157,13 +156,14 @@ async fn healthz_reports_build_metadata() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_json(response).await;
-    let expected = build_info::current_build_info();
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], expected.version);
-    assert_eq!(body["git_sha"], expected.git_sha);
-    match expected.git_tag {
-        Some(tag) => assert_eq!(body["git_tag"], tag),
-        None => assert!(body["git_tag"].is_null()),
+    assert_eq!(body["version"], env!("AGENTTY_BUILD_VERSION"));
+    assert_eq!(body["git_sha"], env!("AGENTTY_GIT_SHA"));
+    let tag = env!("AGENTTY_GIT_TAG");
+    if tag.is_empty() {
+        assert!(body["git_tag"].is_null());
+    } else {
+        assert_eq!(body["git_tag"], tag);
     }
 }
 
@@ -171,38 +171,8 @@ async fn healthz_reports_build_metadata() {
 async fn register_issue_and_notify() {
     let (app, sender) = make_app(vec![]).await;
 
-    let response = app
-        .clone()
-        .oneshot(json_request(
-            "/v1/devices/register",
-            serde_json::json!({
-                "device_id": "device-1",
-                "device_secret": "secret-1",
-                "apns_token": "token-1",
-                "bundle_id": "dev.tuist.agentty.iOS.dev",
-                "push_environment": "development",
-            }),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
-
-    let session_response = app
-        .clone()
-        .oneshot(json_request(
-            "/v1/relay-sessions",
-            serde_json::json!({
-                "device_id": "device-1",
-                "device_secret": "secret-1",
-            }),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(session_response.status(), StatusCode::OK);
-    let session_body = response_json(session_response).await;
-    let relay_token = session_body["relay_token"].as_str().unwrap().to_owned();
+    register_default_device(&app).await;
+    let relay_token = issue_default_session(&app).await;
 
     let notify_response = app
         .oneshot(json_request(
@@ -210,7 +180,7 @@ async fn register_issue_and_notify() {
             serde_json::json!({
                 "attempt_id": "attempt-1",
                 "source": "Codex",
-                "title": "Codex",
+                "title": "Build complete",
                 "body": "done",
                 "tmux_window_id": 42,
             }),
@@ -227,6 +197,13 @@ async fn register_issue_and_notify() {
     assert_eq!(calls[0].attempt_id.as_deref(), Some("attempt-1"));
     assert_eq!(calls[0].source.as_deref(), Some("Codex"));
     assert_eq!(calls[0].tmux_window_id, Some(42));
+    let payload = &calls[0].payload;
+    assert_eq!(payload["aps"]["mutable-content"], 1);
+    assert_eq!(payload["aps"]["alert"]["title"], "Build complete");
+    assert_eq!(payload["aps"]["alert"]["body"], "done");
+    assert_eq!(payload["attempt_id"], "attempt-1");
+    assert_eq!(payload["source"], "Codex");
+    assert_eq!(payload["tmux_window_id"], 42);
 }
 
 #[tokio::test]
@@ -252,7 +229,9 @@ async fn missing_attempt_id_is_generated() {
 
     let calls = sender.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].attempt_id.as_ref().unwrap().len(), 16);
+    let id = calls[0].attempt_id.as_ref().unwrap();
+    assert_eq!(id.len(), 16);
+    assert_eq!(calls[0].payload["attempt_id"], *id);
 }
 
 #[tokio::test]
@@ -293,7 +272,7 @@ async fn public_notify_surfaces_apns_rejection_details() {
 #[tokio::test]
 async fn dictation_transcription_accepts_valid_relay_token() {
     let speech = FakeSpeechUpstream::default();
-    let (app, _, _) = make_app_with_speech(speech.clone(), test_limits()).await;
+    let (app, _, _path) = make_app_with_speech(speech.clone(), test_limits()).await;
 
     ensure_default_device(&app).await;
     let relay_token = issue_default_session(&app).await;
@@ -328,7 +307,7 @@ async fn dictation_transcription_accepts_valid_relay_token() {
 #[tokio::test]
 async fn dictation_transcription_accepts_large_request_body() {
     let speech = FakeSpeechUpstream::default();
-    let (app, _, _) = make_app_with_speech(speech.clone(), test_limits()).await;
+    let (app, _, _path) = make_app_with_speech(speech.clone(), test_limits()).await;
 
     ensure_default_device(&app).await;
     let relay_token = issue_default_session(&app).await;
@@ -357,30 +336,24 @@ async fn dictation_transcription_accepts_large_request_body() {
 
 #[tokio::test]
 async fn identity_less_legacy_token_keeps_the_weekly_device_allowance() {
-    let (app, _, _) = make_app_with_speech(FakeSpeechUpstream::default(), test_limits()).await;
-
+    let speech = FakeSpeechUpstream::default();
+    let (app, database, _path) = make_app_with_speech(speech.clone(), test_limits()).await;
     ensure_production_device(&app, "legacy-device", "legacy-secret").await;
     let relay_token = issue_relay_token(&app, "legacy-device", "legacy-secret").await;
+    database
+        .reserve_dictation(
+            DictationSubject::LegacyDevice("legacy-device".to_owned()),
+            test_limits(),
+            DictationWindows::now(),
+            1_799,
+            1_799,
+        )
+        .await
+        .unwrap()
+        .unwrap();
 
-    for _ in 0..45 {
-        let response = app
-            .clone()
-            .oneshot(json_request(
-                "/v1/dictation/transcriptions",
-                serde_json::json!({
-                    "audio_base64": pcm_wav_base64(40),
-                    "mime_type": "audio/wav",
-                    "file_name": "dictation.wav"
-                }),
-                Some(format!("Bearer {relay_token}")),
-            ))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    let response = app
-        .oneshot(json_request(
+    let request = || {
+        json_request(
             "/v1/dictation/transcriptions",
             serde_json::json!({
                 "audio_base64": pcm_wav_base64(1),
@@ -388,13 +361,17 @@ async fn identity_less_legacy_token_keeps_the_weekly_device_allowance() {
                 "file_name": "dictation.wav"
             }),
             Some(format!("Bearer {relay_token}")),
-        ))
-        .await
-        .unwrap();
+        )
+    };
+    let last = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(last.status(), StatusCode::OK);
+    assert_eq!(response_json(last).await["remaining_seconds_this_week"], 0);
 
+    let response = app.oneshot(request()).await.unwrap();
+    assert_eq!(speech.calls.lock().unwrap().len(), 1);
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     let body = response_json(response).await;
-    assert_eq!(body["detail"], "Weekly dictation limit reached.");
+    assert!(body["detail"].as_str().unwrap().contains("Weekly"));
     assert_eq!(body["remaining_seconds_this_week"], 0);
     assert!(body["quota_resets_at_epoch_seconds"].as_i64().unwrap() > 0);
 }
@@ -417,6 +394,7 @@ async fn internal_alert_accepts_authorized_caller() {
                 "collapse_id": "collapse-1",
                 "mutable_content": false,
                 "custom_data": {
+                    "task": {"status": "done"},
                     "remoteCoder.taskCompletionPayload": "{\"status\":\"done\"}"
                 }
             }),
@@ -436,8 +414,15 @@ async fn internal_alert_accepts_authorized_caller() {
     assert_eq!(calls[0].caller, "remotecoder");
     assert_eq!(calls[0].push_type, PushType::Alert);
     assert_eq!(calls[0].topic, "emileberhard.RemoteCoder");
+    let payload = &calls[0].payload;
+    let aps = &payload["aps"];
+    assert_eq!(aps["alert"]["title"], "RemoteCoder");
+    assert_eq!(aps["alert"]["subtitle"], "session");
+    assert_eq!(aps["sound"], "remote-coder-notification.wav");
+    assert!(aps.get("mutable-content").is_none());
+    assert_eq!(payload["task"], serde_json::json!({"status": "done"}));
     assert_eq!(
-        calls[0].payload["remoteCoder.taskCompletionPayload"],
+        payload["remoteCoder.taskCompletionPayload"],
         "{\"status\":\"done\"}"
     );
 }
@@ -494,41 +479,57 @@ async fn internal_live_activity_requires_allowed_push_type() {
 async fn internal_live_activity_derives_topic_and_returns_json() {
     let (app, sender) = make_app(default_internal_clients()).await;
 
-    let response = app
-        .oneshot(json_request(
-            "/v1/internal/live-activity",
-            serde_json::json!({
-                "bundle_id": "emileberhard.RemoteCoder",
-                "push_environment": "production",
-                "device_token": "device-token-1",
-                "event": "end",
-                "timestamp": 10,
-                "content_state": {
-                    "activeTaskCount": 0
-                },
-                "dismissal_date": 10
-            }),
-            Some("Bearer token-remotecoder".to_owned()),
-        ))
-        .await
-        .unwrap();
+    for (event, timestamp, count) in [("update", 10, 1), ("end", 30, 0)] {
+        let mut request = serde_json::json!({
+            "bundle_id": "emileberhard.RemoteCoder",
+            "push_environment": "production",
+            "device_token": "device-token-1",
+            "event": event,
+            "timestamp": timestamp,
+            "content_state": {"activeTaskCount": count},
+        });
+        if event == "update" {
+            request["stale_date"] = 20.into();
+            request["alert"] =
+                serde_json::json!({"title": "Active task", "body": "One task running"});
+        } else {
+            request["dismissal_date"] = 31.into();
+        }
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                "/v1/internal/live-activity",
+                request,
+                Some("Bearer token-remotecoder".to_owned()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["push_type"], "liveactivity");
+        assert_eq!(
+            body["topic"],
+            "emileberhard.RemoteCoder.push-type.liveactivity"
+        );
 
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = response_json(response).await;
-    assert_eq!(body["push_type"], "liveactivity");
-    assert_eq!(
-        body["topic"],
-        "emileberhard.RemoteCoder.push-type.liveactivity"
-    );
-
-    let calls = sender.calls.lock().unwrap();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].caller, "remotecoder");
-    assert_eq!(calls[0].push_type, PushType::LiveActivity);
-    assert_eq!(
-        calls[0].topic,
-        "emileberhard.RemoteCoder.push-type.liveactivity"
-    );
+        let calls = sender.calls.lock().unwrap();
+        let push = calls.last().unwrap();
+        assert_eq!(push.caller, "remotecoder");
+        assert_eq!(push.push_type, PushType::LiveActivity);
+        assert_eq!(body["topic"], push.topic);
+        let aps = &push.payload["aps"];
+        assert_eq!(aps["event"], event);
+        assert_eq!(aps["timestamp"], timestamp);
+        assert_eq!(aps["content-state"]["activeTaskCount"], count);
+        if event == "update" {
+            assert_eq!(aps["stale-date"], 20);
+            assert_eq!(aps["alert"]["title"], "Active task");
+        } else {
+            assert_eq!(aps["dismissal-date"], 31);
+            assert!(aps.get("alert").is_none());
+        }
+    }
+    assert_eq!(sender.calls.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -574,8 +575,37 @@ async fn internal_location_derives_topic_and_preserves_command() {
 }
 
 #[tokio::test]
-async fn internal_voip_sends_only_call_identity_without_store_and_forward() {
+async fn exhausted_public_budget_rejects_speech_but_delivers_authorized_voip() {
     let (app, sender) = make_app(default_internal_clients()).await;
+    let request = |path: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .body(Body::empty())
+            .unwrap()
+    };
+    for _ in 0..600 {
+        let response = app
+            .clone()
+            .oneshot(request("/v1/ssh-relay-sessions"))
+            .await
+            .unwrap();
+        assert_ne!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+    let busy = app
+        .clone()
+        .oneshot(request(agentty_backend::api::DICTATION_STREAM_PATH))
+        .await
+        .unwrap();
+    assert_eq!(busy.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(busy.headers()["x-speech-relay-rejection"], "busy");
+    let anonymous = app
+        .clone()
+        .oneshot(request("/v1/internal/voip"))
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), StatusCode::TOO_MANY_REQUESTS);
+
     let response = app
         .oneshot(json_request(
             "/v1/internal/voip",
@@ -719,73 +749,38 @@ async fn invalid_device_credentials_are_rejected() {
 }
 
 #[tokio::test]
-async fn invalid_relay_token_is_rejected() {
+async fn notify_rejects_invalid_empty_and_double_prefixed_tokens() {
     let (app, _) = make_app(vec![]).await;
-
-    let response = app
-        .oneshot(json_request(
-            "/v1/notify",
-            serde_json::json!({
-                "attempt_id": "attempt-2",
-                "source": "Claude Code",
-                "title": "Claude Code",
-                "body": "done",
-            }),
-            Some("Bearer invalid".to_owned()),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn repeated_bearer_prefix_is_rejected() {
-    let (app, _) = make_app(vec![]).await;
-
     register_default_device(&app).await;
     let relay_token = issue_default_session(&app).await;
-
-    let response = app
-        .oneshot(json_request(
-            "/v1/notify",
-            serde_json::json!({
-                "attempt_id": "attempt-2",
-                "source": "Claude Code",
-                "title": "Claude Code",
-                "body": "done",
-            }),
-            Some(format!("Bearer Bearer {relay_token}")),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn empty_bearer_token_is_rejected() {
-    let (app, _) = make_app(vec![]).await;
-
-    register_default_device(&app).await;
-
-    let response = app
-        .oneshot(json_request(
-            "/v1/notify",
-            serde_json::json!({
-                "attempt_id": "attempt-3",
-                "source": "Claude Code",
-                "title": "Claude Code",
-                "body": "done",
-            }),
-            Some("Bearer ".to_owned()),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    for (authorization, cause) in [
+        ("Bearer invalid".to_owned(), "Invalid"),
+        ("Bearer ".to_owned(), "Missing"),
+        (format!("Bearer Bearer {relay_token}"), "Invalid"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                "/v1/notify",
+                serde_json::json!({
+                    "attempt_id": "attempt-2",
+                    "source": "Claude Code",
+                    "title": "Claude Code",
+                    "body": "done",
+                }),
+                Some(authorization),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = response_json(response).await;
+        assert!(body["detail"].as_str().unwrap().contains(cause));
+    }
 }
 
 #[tokio::test]
 async fn pairing_session_create_claim_complete_and_fetch_status() {
-    let (app, _, _) = make_app_with_db_path(vec![]).await;
+    let (app, _) = make_app(vec![]).await;
 
     register_default_device(&app).await;
 
@@ -1002,7 +997,7 @@ async fn pairing_session_create_claim_complete_and_fetch_status() {
 
 #[tokio::test]
 async fn pairing_session_status_returns_full_completion_payload_for_hardened_clients() {
-    let (app, _, _) = make_app_with_db_path(vec![]).await;
+    let (app, _) = make_app(vec![]).await;
 
     let create_response = app
         .clone()
@@ -1089,7 +1084,7 @@ async fn pairing_session_status_returns_full_completion_payload_for_hardened_cli
 
 #[tokio::test]
 async fn register_device_rejects_secret_mismatch_without_overwriting_existing_device() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     register_default_device(&app).await;
 
@@ -1150,7 +1145,7 @@ async fn register_device_rejects_secret_mismatch_without_overwriting_existing_de
 
 #[tokio::test]
 async fn pairing_session_claim_rejects_invalid_device_credentials() {
-    let (app, _, _) = make_app_with_db_path(vec![]).await;
+    let (app, _) = make_app(vec![]).await;
 
     let create_response = app
         .clone()
@@ -1185,7 +1180,7 @@ async fn pairing_session_claim_rejects_invalid_device_credentials() {
 
 #[tokio::test]
 async fn pairing_session_status_rejects_invalid_device_credentials() {
-    let (app, _, _) = make_app_with_db_path(vec![]).await;
+    let (app, _) = make_app(vec![]).await;
 
     register_default_device(&app).await;
     let create_body = response_json(
@@ -1217,7 +1212,7 @@ async fn pairing_session_status_rejects_invalid_device_credentials() {
 
 #[tokio::test]
 async fn pairing_session_complete_with_error_marks_failed() {
-    let (app, _, _) = make_app_with_db_path(vec![]).await;
+    let (app, _) = make_app(vec![]).await;
 
     register_default_device(&app).await;
     let create_body = response_json(
@@ -1273,7 +1268,7 @@ async fn pairing_session_complete_with_error_marks_failed() {
 
 #[tokio::test]
 async fn pairing_session_expired_session_cannot_be_claimed_and_reports_expired() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     register_default_device(&app).await;
     let create_body = response_json(
@@ -1349,7 +1344,7 @@ async fn pairing_session_expired_session_cannot_be_claimed_and_reports_expired()
 
 #[tokio::test]
 async fn analytics_ingest_persists_hashed_users_and_updates_views() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -1357,18 +1352,11 @@ async fn analytics_ingest_persists_hashed_users_and_updates_views() {
         .clone()
         .oneshot(json_request(
             "/v1/analytics/events",
-            serde_json::json!({
-                "device_id": "device-1",
-                "device_secret": "secret-1",
-                "app_transaction_id": "app-transaction-1",
-                "original_purchase_date_epoch_seconds": 1_715_000_000_i64,
-                "bundle_id": "dev.tuist.agentty.iOS",
-                "app_transaction_environment": "production",
-                "app_version": "1.2.3",
-                "build_number": "45",
-                "flavor": "main",
-                "platform": "ios",
-                "events": [
+            analytics_ingest_body(
+                "device-1",
+                "secret-1",
+                "app-transaction-1",
+                serde_json::json!([
                     {
                         "event_id": "event-1",
                         "event_type": "access_state_snapshot",
@@ -1396,8 +1384,8 @@ async fn analytics_ingest_persists_hashed_users_and_updates_views() {
                             "disconnect_reason": "network_error"
                         }
                     }
-                ]
-            }),
+                ]),
+            ),
             None,
         ))
         .await
@@ -1450,7 +1438,7 @@ async fn analytics_ingest_persists_hashed_users_and_updates_views() {
 
 #[tokio::test]
 async fn analytics_ingest_accepts_nested_app_session_payload_with_legacy_default_version() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -1504,13 +1492,14 @@ async fn analytics_ingest_accepts_nested_app_session_payload_with_legacy_default
         )
         .unwrap();
 
-    assert!(payload_json.contains("\"access_state\""));
-    assert!(payload_json.contains("\"session\""));
+    let payload: Value = serde_json::from_str(&payload_json).unwrap();
+    assert_eq!(payload["session"]["id"], "app-session-1");
+    assert_eq!(payload["access_state"]["has_lifetime_access"], false);
 }
 
 #[tokio::test]
 async fn analytics_ingest_accepts_flat_app_session_payload_when_marked_v2() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -1560,13 +1549,14 @@ async fn analytics_ingest_accepts_flat_app_session_payload_when_marked_v2() {
         )
         .unwrap();
 
-    assert!(payload_json.contains("\"access_state\""));
-    assert!(payload_json.contains("\"session\""));
+    let payload: Value = serde_json::from_str(&payload_json).unwrap();
+    assert_eq!(payload["session"]["id"], "app-session-2");
+    assert_eq!(payload["access_state"]["has_lifetime_access"], true);
 }
 
 #[tokio::test]
 async fn analytics_ingest_persists_device_context_and_richer_summary_views() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -1758,7 +1748,7 @@ async fn analytics_ingest_persists_device_context_and_richer_summary_views() {
 
 #[tokio::test]
 async fn analytics_ingest_moves_sensitive_fields_out_of_payload_json() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -1918,7 +1908,7 @@ async fn analytics_ingest_moves_sensitive_fields_out_of_payload_json() {
 
 #[tokio::test]
 async fn analytics_ingest_accepts_v2_payloads_and_persists_canonical_nested_json() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -2078,7 +2068,7 @@ async fn analytics_ingest_accepts_v2_payloads_and_persists_canonical_nested_json
 
 #[tokio::test]
 async fn analytics_ingest_accepts_mixed_v1_and_v2_batches() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -2169,7 +2159,7 @@ async fn analytics_ingest_accepts_mixed_v1_and_v2_batches() {
 
 #[tokio::test]
 async fn analytics_blocked_user_views_surface_automatic_setup_blockers() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -2214,7 +2204,7 @@ async fn analytics_blocked_user_views_surface_automatic_setup_blockers() {
 
 #[tokio::test]
 async fn analytics_blocked_user_views_surface_verification_failed_automatic_setup_blockers() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -2306,22 +2296,7 @@ async fn analytics_alerts_send_once_for_external_blocked_issues_and_respect_cool
     })
     .await;
 
-    let destination_response = app
-        .clone()
-        .oneshot(json_request(
-            "/v1/devices/register",
-            serde_json::json!({
-                "device_id": "alert-device-1",
-                "device_secret": "alert-secret-1",
-                "apns_token": "alert-token-1",
-                "bundle_id": "dev.tuist.agentty.iOS.dev",
-                "push_environment": "development",
-            }),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(destination_response.status(), StatusCode::NO_CONTENT);
+    register_alert_destination(&app).await;
 
     ensure_default_device(&app).await;
 
@@ -2378,6 +2353,59 @@ async fn analytics_alerts_send_once_for_external_blocked_issues_and_respect_cool
 }
 
 #[tokio::test]
+async fn analytics_alerts_report_a_short_rsa_key_and_the_users_other_blockers() {
+    let (app, sender, _path) = make_app_with_analytics_alerts(AnalyticsAlertSettings {
+        destination_device_id: Some("alert-device-1".to_owned()),
+        cooldown_seconds: 86_400,
+        internal_device_ids: Vec::new(),
+        internal_user_key_hashes: Vec::new(),
+    })
+    .await;
+    register_alert_destination(&app).await;
+    ensure_default_device(&app).await;
+
+    let mut events = automatic_pairing_blocker_events("flow-rsa-1", "rsa-run-1", 1_715_300_000_i64);
+    events.push(serde_json::json!({
+        "event_id": "short-rsa-key",
+        "event_type": "key_material_event",
+        "occurred_at_epoch_seconds": 1_715_300_050_i64,
+        "payload": {
+            "operation": "import",
+            "stage": "failed",
+            "failure_reason": "rsa_unsupported"
+        }
+    }));
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            "/v1/analytics/events",
+            analytics_ingest_body("device-1", "secret-1", "app-transaction-rsa-user", events),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let calls = sender.calls.lock().unwrap();
+    let mut issue_kinds: Vec<_> = calls
+        .iter()
+        .map(|call| {
+            call.payload["agentty.analytics"]["issue_kind"]
+                .as_str()
+                .unwrap()
+        })
+        .collect();
+    issue_kinds.sort_unstable();
+    assert_eq!(
+        issue_kinds,
+        [
+            "automatic_reachability_failure_after_pairing",
+            "rsa_key_below_minimum_size"
+        ]
+    );
+}
+
+#[tokio::test]
 async fn analytics_alerts_skip_internal_source_devices() {
     let (app, sender, database_path) = make_app_with_analytics_alerts(AnalyticsAlertSettings {
         destination_device_id: Some("alert-device-1".to_owned()),
@@ -2387,22 +2415,7 @@ async fn analytics_alerts_skip_internal_source_devices() {
     })
     .await;
 
-    let destination_response = app
-        .clone()
-        .oneshot(json_request(
-            "/v1/devices/register",
-            serde_json::json!({
-                "device_id": "alert-device-1",
-                "device_secret": "alert-secret-1",
-                "apns_token": "alert-token-1",
-                "bundle_id": "dev.tuist.agentty.iOS.dev",
-                "push_environment": "development",
-            }),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(destination_response.status(), StatusCode::NO_CONTENT);
+    register_alert_destination(&app).await;
 
     ensure_default_device(&app).await;
 
@@ -2437,63 +2450,8 @@ async fn analytics_alerts_skip_internal_source_devices() {
 }
 
 #[tokio::test]
-async fn analytics_ingest_rejects_invalid_host_setup_payloads() {
-    let (app, _) = make_app(vec![]).await;
-
-    ensure_default_device(&app).await;
-
-    let response = app
-        .clone()
-        .oneshot(json_request(
-            "/v1/analytics/events",
-            serde_json::json!({
-                "device_id": "device-1",
-                "device_secret": "secret-1",
-                "app_transaction_id": "app-transaction-invalid-host-setup",
-                "original_purchase_date_epoch_seconds": 1_715_000_000_i64,
-                "bundle_id": MAIN_BUNDLE_ID,
-                "app_transaction_environment": "production",
-                "app_version": "1.2.3",
-                "build_number": "45",
-                "flavor": "main",
-                "platform": "ios",
-                "events": [
-                    {
-                        "event_id": "invalid-host-setup",
-                        "event_type": "host_setup_flow_event",
-                        "occurred_at_epoch_seconds": 1_715_000_010_i64,
-                        "payload": {
-                            "method": "manual",
-                            "stage": "save_succeeded",
-                            "is_edit": false,
-                            "uses_tailscale_address": false,
-                            "saved_host_count": -1,
-                            "error_category": "reachability",
-                            "error_message": "raw dns error for dev-host",
-                            "detected_username": "developer",
-                            "selected_candidate_kind": "single_label",
-                            "selected_candidate_source": "hostname",
-                            "selected_candidate_rank": 1,
-                            "selected_candidate_value": "dev-host",
-                            "candidate_values": ["dev-host", "100.64.0.1"],
-                            "candidate_count": 2,
-                            "high_confidence_candidate_count": 1,
-                            "all_low_confidence_candidates": false
-                        }
-                    }
-                ]
-            }),
-            None,
-        ))
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
 async fn analytics_ingest_records_invalid_payload_failures_in_sqlite() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -2501,18 +2459,11 @@ async fn analytics_ingest_records_invalid_payload_failures_in_sqlite() {
         .clone()
         .oneshot(json_request(
             "/v1/analytics/events",
-            serde_json::json!({
-                "device_id": "device-1",
-                "device_secret": "secret-1",
-                "app_transaction_id": "app-transaction-invalid-host-setup-recorded",
-                "original_purchase_date_epoch_seconds": 1_715_000_000_i64,
-                "bundle_id": MAIN_BUNDLE_ID,
-                "app_transaction_environment": "production",
-                "app_version": "1.2.3",
-                "build_number": "45",
-                "flavor": "main",
-                "platform": "ios",
-                "events": [
+            analytics_ingest_body(
+                "device-1",
+                "secret-1",
+                "app-transaction-invalid-host-setup-recorded",
+                serde_json::json!([
                     {
                         "event_id": "invalid-host-setup-recorded",
                         "event_type": "host_setup_flow_event",
@@ -2522,11 +2473,21 @@ async fn analytics_ingest_records_invalid_payload_failures_in_sqlite() {
                             "stage": "save_succeeded",
                             "is_edit": false,
                             "uses_tailscale_address": false,
-                            "saved_host_count": -1
+                            "saved_host_count": -1,
+                            "detected_username": "developer",
+                            "detected_username_source": "whoami_command",
+                            "error_category": "reachability",
+                            "error_message": "raw dns error",
+                            "selected_candidate_kind": "single_label",
+                            "selected_candidate_source": "hostname",
+                            "selected_candidate_rank": 1,
+                            "selected_candidate_value": "dev-host",
+                            "candidate_values": ["dev-host", "100.64.0.1"],
+                            "candidate_count": 2
                         }
                     }
-                ]
-            }),
+                ]),
+            ),
             None,
         ))
         .await
@@ -2609,7 +2570,12 @@ async fn analytics_ingest_records_invalid_payload_failures_in_sqlite() {
     assert_eq!(payload_version, Some(1));
 
     let redacted_payload_shape_json = redacted_payload_shape_json.unwrap();
-    assert!(redacted_payload_shape_json.contains("\"saved_host_count\":-1"));
+    let shape: Value = serde_json::from_str(&redacted_payload_shape_json).unwrap();
+    assert_eq!(shape["host"]["saved_host_count"], -1);
+    assert_eq!(shape["detected_username"]["source"], "whoami_command");
+    assert_eq!(shape["error"]["category"], "reachability");
+    assert_eq!(shape["candidates"]["count"], 2);
+    assert_eq!(shape["candidates"]["selected"]["rank"], 1);
     assert!(!redacted_payload_shape_json.contains("raw dns error"));
     assert!(!redacted_payload_shape_json.contains("developer"));
     assert!(!redacted_payload_shape_json.contains("dev-host"));
@@ -2696,11 +2662,14 @@ async fn analytics_ingest_rejects_unknown_payload_version() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = response_json(response).await;
+    assert_eq!(body["event_id"], "host-setup-unsupported-version");
+    assert!(body["detail"].as_str().unwrap().contains("payload_version"));
 }
 
 #[tokio::test]
 async fn relay_session_issue_accepts_mixed_case_uuid_device_ids() {
-    let (app, _, _) = make_app_with_db_path(vec![]).await;
+    let (app, _) = make_app(vec![]).await;
 
     ensure_production_device(&app, MIXED_CASE_DEVICE_ID_UPPER, "secret-uuid").await;
 
@@ -2721,72 +2690,8 @@ async fn relay_session_issue_accepts_mixed_case_uuid_device_ids() {
 }
 
 #[tokio::test]
-async fn analytics_ingest_accepts_mixed_case_uuid_device_ids() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
-
-    ensure_production_device(&app, MIXED_CASE_DEVICE_ID_UPPER, "secret-uuid").await;
-
-    let response = app
-        .clone()
-        .oneshot(json_request(
-            "/v1/analytics/events",
-            serde_json::json!({
-                "device_id": MIXED_CASE_DEVICE_ID_LOWER,
-                "device_secret": "secret-uuid",
-                "app_transaction_id": "app-transaction-mixed-case",
-                "original_purchase_date_epoch_seconds": 1_715_000_000_i64,
-                "bundle_id": MAIN_BUNDLE_ID,
-                "app_transaction_environment": "production",
-                "app_version": "1.2.3",
-                "build_number": "45",
-                "flavor": "main",
-                "platform": "ios",
-                "events": [
-                    {
-                        "event_id": "event-mixed-case",
-                        "event_type": "app_session_completed",
-                        "occurred_at_epoch_seconds": 1_715_000_010_i64,
-                        "payload": {
-                            "app_session_id": "app-session-mixed-case-1",
-                            "duration_seconds": 12,
-                            "has_finished_initial_access_load": true,
-                            "has_lifetime_access": false,
-                            "trial_expired": false,
-                            "trial_consumed_usage_seconds": 12.0,
-                            "trial_remaining_usage_seconds": 17_988.0,
-                            "interactive_content_allowed": true,
-                            "gate_blocking": false
-                        }
-                    }
-                ]
-            }),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
-
-    let connection = rusqlite::Connection::open(&database_path).unwrap();
-    let stored_device_id: String = connection
-        .query_row(
-            "SELECT device_id FROM devices WHERE device_id = ?",
-            [MIXED_CASE_DEVICE_ID_LOWER],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(stored_device_id, MIXED_CASE_DEVICE_ID_LOWER);
-
-    let event_count: i64 = connection
-        .query_row("SELECT COUNT(*) FROM analytics_events", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(event_count, 1);
-}
-
-#[tokio::test]
 async fn real_http_analytics_ingest_accepts_mixed_case_uuid_device_ids() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -2848,6 +2753,10 @@ async fn real_http_analytics_ingest_accepts_mixed_case_uuid_device_ids() {
     let _ = server.await;
 
     let connection = rusqlite::Connection::open(&database_path).unwrap();
+    let stored_device_id: String = connection
+        .query_row("SELECT device_id FROM devices", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(stored_device_id, MIXED_CASE_DEVICE_ID_LOWER);
     let event_count: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM analytics_events WHERE event_id = ?",
@@ -2860,9 +2769,8 @@ async fn real_http_analytics_ingest_accepts_mixed_case_uuid_device_ids() {
 
 #[tokio::test]
 async fn reopening_database_prunes_expired_pairing_with_unconsumed_bootstrap() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("backend.sqlite3");
-    let database = Database::open(path.clone()).await.unwrap();
+    let path = temporary_database_path();
+    let database = Database::open(path.to_path_buf()).await.unwrap();
     database
         .ensure_device_identity(
             "device".to_owned(),
@@ -2902,7 +2810,7 @@ async fn reopening_database_prunes_expired_pairing_with_unconsumed_bootstrap() {
         "UPDATE pairing_sessions SET status = 'failed', expires_at_epoch_seconds = unixepoch() - 86401 WHERE session_id = ?",
         [&sessions[0]],
     ).unwrap();
-    let database = Database::open(path).await.unwrap();
+    let database = Database::open(path.to_path_buf()).await.unwrap();
     for table in ["pairing_sessions", "connector_bootstrap_tokens"] {
         let retained: Vec<String> = connection
             .prepare(&format!("SELECT session_id FROM {table}"))
@@ -2928,12 +2836,8 @@ async fn reopening_database_prunes_expired_pairing_with_unconsumed_bootstrap() {
 
 #[tokio::test]
 async fn reopening_database_normalizes_legacy_device_ids_across_tables() {
-    let database_path = NamedTempFile::new()
-        .unwrap()
-        .into_temp_path()
-        .keep()
-        .unwrap();
-    let database = Database::open(database_path.clone()).await.unwrap();
+    let database_path = temporary_database_path();
+    let database = Database::open(database_path.to_path_buf()).await.unwrap();
 
     assert!(
         database
@@ -3060,7 +2964,7 @@ async fn reopening_database_normalizes_legacy_device_ids_across_tables() {
         .unwrap();
     drop(connection);
 
-    let migrated_database = Database::open(database_path.clone()).await.unwrap();
+    let migrated_database = Database::open(database_path.to_path_buf()).await.unwrap();
     assert!(
         migrated_database
             .issue_relay_session(
@@ -3141,12 +3045,8 @@ async fn reopening_database_normalizes_legacy_device_ids_across_tables() {
 
 #[tokio::test]
 async fn reopening_database_rejects_orphaned_device_references() {
-    let database_path = NamedTempFile::new()
-        .unwrap()
-        .into_temp_path()
-        .keep()
-        .unwrap();
-    let database = Database::open(database_path.clone()).await.unwrap();
+    let database_path = temporary_database_path();
+    let database = Database::open(database_path.to_path_buf()).await.unwrap();
     drop(database);
 
     let connection = rusqlite::Connection::open(&database_path).unwrap();
@@ -3174,7 +3074,7 @@ async fn reopening_database_rejects_orphaned_device_references() {
         .unwrap();
     drop(connection);
 
-    let error = match Database::open(database_path).await {
+    let error = match Database::open(database_path.to_path_buf()).await {
         Ok(_) => panic!("expected orphaned relay session to fail integrity checks"),
         Err(error) => error,
     };
@@ -3184,12 +3084,8 @@ async fn reopening_database_rejects_orphaned_device_references() {
 
 #[tokio::test]
 async fn reopening_database_rejects_case_colliding_dictation_rows() {
-    let database_path = NamedTempFile::new()
-        .unwrap()
-        .into_temp_path()
-        .keep()
-        .unwrap();
-    let database = Database::open(database_path.clone()).await.unwrap();
+    let database_path = temporary_database_path();
+    let database = Database::open(database_path.to_path_buf()).await.unwrap();
 
     assert!(
         database
@@ -3242,7 +3138,7 @@ async fn reopening_database_rejects_case_colliding_dictation_rows() {
         .unwrap();
     drop(connection);
 
-    let error = match Database::open(database_path).await {
+    let error = match Database::open(database_path.to_path_buf()).await {
         Ok(_) => panic!("expected case-colliding dictation rows to fail normalization"),
         Err(error) => error,
     };
@@ -3252,7 +3148,7 @@ async fn reopening_database_rejects_case_colliding_dictation_rows() {
 
 #[tokio::test]
 async fn analytics_ingest_is_idempotent_and_links_multiple_devices_to_one_user() {
-    let (app, _, database_path) = make_app_with_db_path(vec![]).await;
+    let (app, _, database_path) = make_app_with_db_path().await;
 
     ensure_default_device(&app).await;
 
@@ -3272,18 +3168,11 @@ async fn analytics_ingest_is_idempotent_and_links_multiple_devices_to_one_user()
         .unwrap();
     assert_eq!(device_two_response.status(), StatusCode::NO_CONTENT);
 
-    let first_ingest = serde_json::json!({
-        "device_id": "device-1",
-        "device_secret": "secret-1",
-        "app_transaction_id": "shared-user-transaction",
-        "original_purchase_date_epoch_seconds": 1_715_000_000_i64,
-        "bundle_id": "dev.tuist.agentty.iOS",
-        "app_transaction_environment": "production",
-        "app_version": "1.2.3",
-        "build_number": "45",
-        "flavor": "main",
-        "platform": "ios",
-        "events": [
+    let first_ingest = analytics_ingest_body(
+        "device-1",
+        "secret-1",
+        "shared-user-transaction",
+        serde_json::json!([
             {
                 "event_id": "shared-event-1",
                 "event_type": "app_session_completed",
@@ -3300,8 +3189,8 @@ async fn analytics_ingest_is_idempotent_and_links_multiple_devices_to_one_user()
                     "gate_blocking": false
                 }
             }
-        ]
-    });
+        ]),
+    );
 
     let response = app
         .clone()
@@ -3325,18 +3214,11 @@ async fn analytics_ingest_is_idempotent_and_links_multiple_devices_to_one_user()
         .clone()
         .oneshot(json_request(
             "/v1/analytics/events",
-            serde_json::json!({
-                "device_id": "device-2",
-                "device_secret": "secret-2",
-                "app_transaction_id": "shared-user-transaction",
-                "original_purchase_date_epoch_seconds": 1_715_000_000_i64,
-                "bundle_id": "dev.tuist.agentty.iOS",
-                "app_transaction_environment": "production",
-                "app_version": "1.2.3",
-                "build_number": "45",
-                "flavor": "main",
-                "platform": "ios",
-                "events": [
+            analytics_ingest_body(
+                "device-2",
+                "secret-2",
+                "shared-user-transaction",
+                serde_json::json!([
                     {
                         "event_id": "shared-event-2",
                         "event_type": "purchase_flow_event",
@@ -3346,8 +3228,8 @@ async fn analytics_ingest_is_idempotent_and_links_multiple_devices_to_one_user()
                             "state": "success"
                         }
                     }
-                ]
-            }),
+                ]),
+            ),
             None,
         ))
         .await
@@ -3386,18 +3268,11 @@ async fn analytics_ingest_rejects_non_production_devices_and_invalid_credentials
         .clone()
         .oneshot(json_request(
             "/v1/analytics/events",
-            serde_json::json!({
-                "device_id": "device-1",
-                "device_secret": "secret-1",
-                "app_transaction_id": "app-transaction-1",
-                "original_purchase_date_epoch_seconds": 1_715_000_000_i64,
-                "bundle_id": "dev.tuist.agentty.iOS",
-                "app_transaction_environment": "production",
-                "app_version": "1.2.3",
-                "build_number": "45",
-                "flavor": "main",
-                "platform": "ios",
-                "events": [
+            analytics_ingest_body(
+                "device-1",
+                "secret-1",
+                "app-transaction-1",
+                serde_json::json!([
                     {
                         "event_id": "event-1",
                         "event_type": "access_state_snapshot",
@@ -3413,8 +3288,8 @@ async fn analytics_ingest_rejects_non_production_devices_and_invalid_credentials
                             "gate_blocking": false
                         }
                     }
-                ]
-            }),
+                ]),
+            ),
             None,
         ))
         .await
@@ -3426,18 +3301,11 @@ async fn analytics_ingest_rejects_non_production_devices_and_invalid_credentials
         .clone()
         .oneshot(json_request(
             "/v1/analytics/events",
-            serde_json::json!({
-                "device_id": "device-1",
-                "device_secret": "wrong-secret",
-                "app_transaction_id": "app-transaction-1",
-                "original_purchase_date_epoch_seconds": 1_715_000_000_i64,
-                "bundle_id": "dev.tuist.agentty.iOS",
-                "app_transaction_environment": "production",
-                "app_version": "1.2.3",
-                "build_number": "45",
-                "flavor": "main",
-                "platform": "ios",
-                "events": [
+            analytics_ingest_body(
+                "device-1",
+                "wrong-secret",
+                "app-transaction-1",
+                serde_json::json!([
                     {
                         "event_id": "event-2",
                         "event_type": "purchase_flow_event",
@@ -3447,8 +3315,8 @@ async fn analytics_ingest_rejects_non_production_devices_and_invalid_credentials
                             "state": "failed"
                         }
                     }
-                ]
-            }),
+                ]),
+            ),
             None,
         ))
         .await
@@ -3457,20 +3325,16 @@ async fn analytics_ingest_rejects_non_production_devices_and_invalid_credentials
 }
 
 async fn make_app(internal_clients: Vec<InternalClientSettings>) -> (axum::Router, FakePushSender) {
-    let (app, sender, _) = make_app_with_db_path(internal_clients).await;
-    (app, sender)
+    let database = Database::open(":memory:".into()).await.unwrap();
+    app_with_database(database, internal_clients)
 }
 
 async fn make_app_with_speech(
     speech: FakeSpeechUpstream,
     limits: DictationLimits,
-) -> (axum::Router, Database, PathBuf) {
-    let database_path = NamedTempFile::new()
-        .unwrap()
-        .into_temp_path()
-        .keep()
-        .unwrap();
-    let database = Database::open(database_path.clone()).await.unwrap();
+) -> (axum::Router, Database, TempPath) {
+    let database_path = temporary_database_path();
+    let database = Database::open(database_path.to_path_buf()).await.unwrap();
     let app = create_test_app(
         database.clone(),
         Arc::new(FakePushSender::default()),
@@ -3481,15 +3345,17 @@ async fn make_app_with_speech(
     (app, database, database_path)
 }
 
-async fn make_app_with_db_path(
+async fn make_app_with_db_path() -> (axum::Router, FakePushSender, TempPath) {
+    let database_path = temporary_database_path();
+    let database = Database::open(database_path.to_path_buf()).await.unwrap();
+    let (app, sender) = app_with_database(database, vec![]);
+    (app, sender, database_path)
+}
+
+fn app_with_database(
+    database: Database,
     internal_clients: Vec<InternalClientSettings>,
-) -> (axum::Router, FakePushSender, PathBuf) {
-    let database_path = NamedTempFile::new()
-        .unwrap()
-        .into_temp_path()
-        .keep()
-        .unwrap();
-    let database = Database::open(database_path.clone()).await.unwrap();
+) -> (axum::Router, FakePushSender) {
     let sender = FakePushSender::default();
     (
         create_test_app(
@@ -3500,19 +3366,14 @@ async fn make_app_with_db_path(
             test_limits(),
         ),
         sender,
-        database_path,
     )
 }
 
 async fn make_app_with_analytics_alerts(
     analytics_alerts: AnalyticsAlertSettings,
-) -> (axum::Router, FakePushSender, PathBuf) {
-    let database_path = NamedTempFile::new()
-        .unwrap()
-        .into_temp_path()
-        .keep()
-        .unwrap();
-    let database = Database::open(database_path.clone()).await.unwrap();
+) -> (axum::Router, FakePushSender, TempPath) {
+    let database_path = temporary_database_path();
+    let database = Database::open(database_path.to_path_buf()).await.unwrap();
     let sender = FakePushSender::default();
 
     let app = build_router(AppState {
@@ -3525,7 +3386,7 @@ async fn make_app_with_analytics_alerts(
         internal_clients: Arc::new(Vec::new()),
         analytics_alerts: Arc::new(analytics_alerts),
         relay_broker: RelayBroker::default(),
-        relay_tokens: Arc::new(RelayTokenManager::for_test("https://agentty-notify.test").unwrap()),
+        relay_tokens: Arc::new(RelayTokenManager::new("https://agentty-notify.test").unwrap()),
     });
 
     (app, sender, database_path)
@@ -3608,6 +3469,10 @@ fn json_request(path: &str, body: Value, authorization: Option<String>) -> Reque
     builder.body(Body::from(body.to_string())).unwrap()
 }
 
+fn temporary_database_path() -> TempPath {
+    NamedTempFile::new().unwrap().into_temp_path()
+}
+
 async fn response_json(response: axum::response::Response) -> Value {
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
@@ -3615,12 +3480,32 @@ async fn response_json(response: axum::response::Response) -> Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
+async fn register_alert_destination(app: &axum::Router) {
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            "/v1/devices/register",
+            serde_json::json!({
+                "device_id": "alert-device-1",
+                "device_secret": "alert-secret-1",
+                "apns_token": "alert-token-1",
+                "bundle_id": "dev.tuist.agentty.iOS.dev",
+                "push_environment": "development",
+            }),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+}
+
 fn analytics_ingest_body(
     device_id: &str,
     device_secret: &str,
     app_transaction_id: &str,
-    events: Vec<Value>,
+    events: impl Into<Value>,
 ) -> Value {
+    let events: Value = events.into();
     serde_json::json!({
         "device_id": device_id,
         "device_secret": device_secret,
@@ -3704,32 +3589,9 @@ fn automatic_pairing_blocker_events(
 fn pcm_wav_base64(seconds: u32) -> String {
     use base64::Engine;
 
-    let sample_rate = 16_000_u32;
-    let channels = 1_u16;
-    let bits_per_sample = 16_u16;
-    let bytes_per_sample = u32::from(bits_per_sample / 8);
-    let data_bytes = sample_rate * seconds * u32::from(channels) * bytes_per_sample;
-    let block_align = channels * (bits_per_sample / 8);
-    let byte_rate = sample_rate * u32::from(block_align);
-    let chunk_size = 36 + data_bytes;
-
-    let mut wav = Vec::new();
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&chunk_size.to_le_bytes());
-    wav.extend_from_slice(b"WAVE");
-    wav.extend_from_slice(b"fmt ");
-    wav.extend_from_slice(&16_u32.to_le_bytes());
-    wav.extend_from_slice(&1_u16.to_le_bytes());
-    wav.extend_from_slice(&channels.to_le_bytes());
-    wav.extend_from_slice(&sample_rate.to_le_bytes());
-    wav.extend_from_slice(&byte_rate.to_le_bytes());
-    wav.extend_from_slice(&block_align.to_le_bytes());
-    wav.extend_from_slice(&bits_per_sample.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_bytes.to_le_bytes());
-    wav.resize(wav.len() + data_bytes as usize, 0);
-
-    base64::engine::general_purpose::STANDARD.encode(wav)
+    let data_bytes = seconds * 32_000;
+    base64::engine::general_purpose::STANDARD
+        .encode(stream_wav(Some(data_bytes), data_bytes as usize))
 }
 
 fn default_internal_clients() -> Vec<InternalClientSettings> {
@@ -3748,7 +3610,7 @@ fn default_internal_clients() -> Vec<InternalClientSettings> {
 #[tokio::test]
 async fn notification_scope_cannot_spend_dictation() {
     let speech = FakeSpeechUpstream::default();
-    let (app, _, _) = make_app_with_speech(speech.clone(), test_limits()).await;
+    let (app, _, _path) = make_app_with_speech(speech.clone(), test_limits()).await;
     ensure_default_device(&app).await;
     let response = app.clone().oneshot(json_request("/v1/relay-sessions", serde_json::json!({"device_id":"device-1", "device_secret":"secret-1", "scope":"notify"}), None)).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -3763,7 +3625,7 @@ async fn notification_scope_cannot_spend_dictation() {
 
 #[tokio::test]
 async fn unauthenticated_invalid_analytics_never_creates_durable_diagnostics() {
-    let (app, _, path) = make_app_with_db_path(vec![]).await;
+    let (app, _, path) = make_app_with_db_path().await;
     let response = app
         .oneshot(json_request(
             "/v1/analytics/events",
@@ -3796,12 +3658,8 @@ async fn unauthenticated_invalid_analytics_never_creates_durable_diagnostics() {
 
 #[tokio::test]
 async fn ledger_and_operator_budgets_survive_new_devices_and_restarts() {
-    let path = NamedTempFile::new()
-        .unwrap()
-        .into_temp_path()
-        .keep()
-        .unwrap();
-    let database = Database::open(path.clone()).await.unwrap();
+    let path = temporary_database_path();
+    let database = Database::open(path.to_path_buf()).await.unwrap();
     for device in ["device-a", "device-b"] {
         assert!(
             database
@@ -3840,7 +3698,7 @@ async fn ledger_and_operator_budgets_survive_new_devices_and_restarts() {
             .is_ok()
     );
     drop(database);
-    let database = Database::open(path).await.unwrap();
+    let database = Database::open(path.to_path_buf()).await.unwrap();
     let quota = database
         .reserve_dictation(
             account("verified-identity"),
@@ -3912,12 +3770,7 @@ async fn ledger_and_operator_budgets_survive_new_devices_and_restarts() {
 #[tokio::test]
 async fn host_identity_alone_cannot_replace_a_connector_but_host_possession_can() {
     use agentty_backend::models::PairingPlatform;
-    let path = NamedTempFile::new()
-        .unwrap()
-        .into_temp_path()
-        .keep()
-        .unwrap();
-    let database = Database::open(path).await.unwrap();
+    let database = Database::open(":memory:".into()).await.unwrap();
     for device in ["owner", "new-phone"] {
         database
             .ensure_device_identity(
@@ -4058,39 +3911,16 @@ async fn host_identity_alone_cannot_replace_a_connector_but_host_possession_can(
 }
 
 #[tokio::test]
-async fn public_request_budget_leaves_companion_contracts_available() {
-    let (app, _) = make_app(default_internal_clients()).await;
+async fn pairing_session_creation_is_limited_after_sixty_requests() {
+    let (app, _) = make_app(vec![]).await;
+    let request = || json_request("/v1/pairing-sessions", serde_json::json!({}), None);
     for _ in 0..60 {
-        let response = app
-            .clone()
-            .oneshot(json_request(
-                "/v1/pairing-sessions",
-                serde_json::json!({}),
-                None,
-            ))
-            .await
-            .unwrap();
+        let response = app.clone().oneshot(request()).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
     }
-    let response = app
-        .clone()
-        .oneshot(json_request(
-            "/v1/pairing-sessions",
-            serde_json::json!({}),
-            None,
-        ))
-        .await
-        .unwrap();
+    let response = app.oneshot(request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    let response = app
-        .oneshot(json_request(
-            "/v1/internal/voip",
-            serde_json::json!({}),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_ne!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response_json(response).await["code"], "relay_request_limit");
 }
 
 fn test_limits() -> DictationLimits {
@@ -4116,12 +3946,7 @@ fn test_limits() -> DictationLimits {
 
 #[tokio::test]
 async fn legacy_onboarding_remains_available_until_operator_enables_verified_admission() {
-    let path = NamedTempFile::new()
-        .unwrap()
-        .into_temp_path()
-        .keep()
-        .unwrap();
-    let database = Database::open(path).await.unwrap();
+    let database = Database::open(":memory:".into()).await.unwrap();
     let legacy = create_test_app(
         database.clone(),
         Arc::new(FakePushSender::default()),
@@ -4154,13 +3979,9 @@ async fn legacy_onboarding_remains_available_until_operator_enables_verified_adm
 
 #[tokio::test]
 async fn concurrent_connections_cannot_double_spend_a_dictation_allowance() {
-    let path = NamedTempFile::new()
-        .unwrap()
-        .into_temp_path()
-        .keep()
-        .unwrap();
-    let first = Database::open(path.clone()).await.unwrap();
-    let second = Database::open(path).await.unwrap();
+    let path = temporary_database_path();
+    let first = Database::open(path.to_path_buf()).await.unwrap();
+    let second = Database::open(path.to_path_buf()).await.unwrap();
     let windows = DictationWindows::at(1_790_000_000);
     let subject = DictationSubject::Ledger {
         hash: "same-verified-account".to_owned(),
@@ -4181,12 +4002,8 @@ async fn concurrent_connections_cannot_double_spend_a_dictation_allowance() {
 
 #[tokio::test]
 async fn daily_operator_spend_is_shared_and_not_refunded_with_the_personal_quota() {
-    let path = NamedTempFile::new()
-        .unwrap()
-        .into_temp_path()
-        .keep()
-        .unwrap();
-    let first = Database::open(path.clone()).await.unwrap();
+    let path = temporary_database_path();
+    let first = Database::open(path.to_path_buf()).await.unwrap();
     let limits = DictationLimits {
         daily_seconds: 100,
         ..Default::default()
@@ -4207,7 +4024,7 @@ async fn daily_operator_spend_is_shared_and_not_refunded_with_the_personal_quota
         .release_dictation(account("first"), windows, 80, 0)
         .await
         .unwrap();
-    let second = Database::open(path).await.unwrap();
+    let second = Database::open(path.to_path_buf()).await.unwrap();
     assert!(
         second
             .reserve_dictation(account("second"), limits.clone(), windows, 21, 21)
@@ -4227,12 +4044,7 @@ async fn daily_operator_spend_is_shared_and_not_refunded_with_the_personal_quota
 
 #[tokio::test]
 async fn strict_admission_allows_an_existing_legacy_device_to_present_its_store_proof() {
-    let path = NamedTempFile::new()
-        .unwrap()
-        .into_temp_path()
-        .keep()
-        .unwrap();
-    let database = Database::open(path).await.unwrap();
+    let database = Database::open(":memory:".into()).await.unwrap();
     database
         .ensure_device_identity(
             "old-device".to_owned(),
@@ -4263,12 +4075,7 @@ async fn strict_admission_allows_an_existing_legacy_device_to_present_its_store_
 
 #[tokio::test]
 async fn a_trusted_device_id_without_the_matching_credential_stays_in_the_legacy_pool() {
-    let path = NamedTempFile::new()
-        .unwrap()
-        .into_temp_path()
-        .keep()
-        .unwrap();
-    let database = Database::open(path).await.unwrap();
+    let database = Database::open(":memory:".into()).await.unwrap();
     let speech = FakeSpeechUpstream::default();
     let app = create_test_app(
         database,
@@ -4387,7 +4194,7 @@ async fn dictation_token(
         .relay_token
 }
 
-fn monthly_usage(path: &PathBuf, identity: &str) -> i64 {
+fn monthly_usage(path: &Path, identity: &str) -> i64 {
     rusqlite::Connection::open(path)
         .unwrap()
         .query_row(
@@ -4398,7 +4205,7 @@ fn monthly_usage(path: &PathBuf, identity: &str) -> i64 {
         .unwrap()
 }
 
-fn operator_daily_usage(path: &PathBuf) -> i64 {
+fn operator_daily_usage(path: &Path) -> i64 {
     rusqlite::Connection::open(path)
         .unwrap()
         .query_row(
@@ -4458,7 +4265,7 @@ async fn progressive_relay_forwards_a_canonical_upload_and_charges_actual_second
 }
 
 #[tokio::test]
-async fn progressive_relay_rejects_requests_it_cannot_meter_before_spending() {
+async fn progressive_relay_charges_only_audio_reserved_before_rejection() {
     let speech = FakeSpeechUpstream::default();
     let (app, database, path) = make_app_with_speech(speech.clone(), test_limits()).await;
     let token = dictation_token(
@@ -4479,13 +4286,14 @@ async fn progressive_relay_rejects_requests_it_cannot_meter_before_spending() {
     let mut stereo = stream_wav(None, 32_000);
     stereo[22] = 2;
 
-    for (definition, audio) in [
-        (other_model, wav.clone()),
-        (with_prompt, wav.clone()),
-        (mai_definition(), short_batch),
-        (mai_definition(), stereo),
-        (mai_definition(), stream_wav(None, 32_001)),
+    for (definition, audio, charged) in [
+        (other_model, wav.clone(), 0),
+        (with_prompt, wav, 0),
+        (mai_definition(), short_batch, 1),
+        (mai_definition(), stereo, 0),
+        (mai_definition(), stream_wav(None, 32_001), 2),
     ] {
+        let before = monthly_usage(&path, "account-a");
         let response = app
             .clone()
             .oneshot(stream_request(
@@ -4496,9 +4304,9 @@ async fn progressive_relay_rejects_requests_it_cannot_meter_before_spending() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(rejection_kind(&response), Some("invalid_request"));
+        assert_eq!(monthly_usage(&path, "account-a") - before, charged);
     }
     assert!(speech.calls.lock().unwrap().is_empty());
-    assert_eq!(monthly_usage(&path, "account-a"), 1 + 2);
 }
 
 #[tokio::test]
@@ -4615,7 +4423,7 @@ async fn progressive_relay_refunds_the_user_only_when_the_upstream_fails() {
 #[tokio::test]
 async fn progressive_relay_allows_one_active_stream_per_allowance() {
     let speech = FakeSpeechUpstream::default();
-    let (app, database, _) = make_app_with_speech(speech.clone(), test_limits()).await;
+    let (app, database, _path) = make_app_with_speech(speech.clone(), test_limits()).await;
     let token = dictation_token(
         &app,
         &database,
@@ -4679,7 +4487,7 @@ async fn progressive_relay_allows_one_active_stream_per_allowance() {
 #[tokio::test]
 async fn progressive_relay_admits_only_dictation_tokens_and_trusted_legacy_devices() {
     let speech = FakeSpeechUpstream::default();
-    let (app, _, _) = make_app_with_speech(speech.clone(), test_limits()).await;
+    let (app, _, _path) = make_app_with_speech(speech.clone(), test_limits()).await;
     let audio = stream_wav(None, 32_000);
     ensure_default_device(&app).await;
     ensure_production_device(&app, "legacy-device", "legacy-secret").await;

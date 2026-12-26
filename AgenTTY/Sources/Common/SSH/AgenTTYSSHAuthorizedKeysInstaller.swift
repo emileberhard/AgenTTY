@@ -1,14 +1,14 @@
 import Foundation
 
 nonisolated enum AgenTTYAuthorizedKeyLine {
-    static let maximumCommentLength = 80
+    private static let maximumCommentLength = 80
 
     static func make(publicKey: String, keyName: String) -> String {
         let keyFields = publicKey.split(whereSeparator: \.isWhitespace).prefix(2).joined(separator: " ")
         return "\(keyFields) \(comment(forKeyName: keyName))"
     }
 
-    static func comment(forKeyName keyName: String) -> String {
+    private static func comment(forKeyName keyName: String) -> String {
         let name = AgenTTYDisplayText.sanitized(keyName, maximumLength: maximumCommentLength)
         let comment: String
         if name.isEmpty {

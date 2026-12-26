@@ -88,6 +88,6 @@ final class KeyboardRepeatEngine {
         }
 
         lastHapticTime = now
-        KeyboardHaptics.keyRepeat()
+        AppHaptics.shared.play(.keyRepeat)
     }
 }

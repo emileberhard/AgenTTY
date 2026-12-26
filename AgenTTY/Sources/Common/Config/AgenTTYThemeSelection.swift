@@ -40,16 +40,7 @@ enum AgenTTYThemeSelection {
     ]
 
     static func persistedThemeName() -> String {
-        persistedThemeName(from: AgenTTYSharedDefaults.store)
-    }
-
-    private static func persistedThemeName(from userDefaults: UserDefaults) -> String {
-        guard let stored = userDefaults.string(forKey: storageKey) else {
-            return defaultThemeName
-        }
-        if curatedThemes.contains(where: { $0.name == stored }) {
-            return stored
-        }
-        return defaultThemeName
+        let stored = AgenTTYSharedDefaults.store.string(forKey: storageKey)
+        return curatedThemes.first { $0.name == stored }?.name ?? defaultThemeName
     }
 }

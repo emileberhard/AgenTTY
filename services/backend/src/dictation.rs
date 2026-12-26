@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::config::{DictationLimits, Settings};
+use crate::storage::current_epoch_seconds;
 
 pub const AZURE_SPEECH_API_VERSION: &str = "2025-10-15";
 pub const STREAM_SAMPLE_RATE: u32 = 16_000;
@@ -466,15 +467,6 @@ fn parse_wav_duration_seconds(audio: &[u8]) -> Result<i64> {
     Ok(seconds)
 }
 
-fn current_epoch_seconds() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(duration) => duration.as_secs() as i64,
-        Err(_) => 0,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,7 +511,7 @@ mod tests {
     }
     #[test]
     fn rejects_forged_or_ambiguous_pcm_headers() {
-        let valid = sample_wav(16_000 * 2 * 60, 16_000, 1, 16);
+        let valid = sample_wav(2, 16_000, 1, 16);
         let mut forged_rate = valid.clone();
         forged_rate[28..32].copy_from_slice(&u32::MAX.to_le_bytes());
         let mut wrong_align = valid.clone();
@@ -532,18 +524,19 @@ mod tests {
         duplicate_data[4..8].copy_from_slice(&size.to_le_bytes());
         let mut truncated = valid.clone();
         truncated.pop();
-        for audio in [
-            forged_rate,
-            wrong_align,
-            unknown_encoding,
-            duplicate_data,
-            truncated,
+        for (audio, reason) in [
+            (forged_rate, "PCM"),
+            (wrong_align, "PCM"),
+            (unknown_encoding, "PCM"),
+            (duplicate_data, "duplicate wav data"),
+            (truncated, "RIFF length"),
         ] {
             let encoded = base64::engine::general_purpose::STANDARD.encode(audio);
-            assert!(parse_audio_payload(&encoded, "audio/wav").is_err());
+            let error = parse_audio_payload(&encoded, "audio/wav").unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
         }
         let encoded = base64::engine::general_purpose::STANDARD.encode(valid);
-        assert_eq!(parse_audio_payload(&encoded, "audio/wav").unwrap().1, 60);
+        assert_eq!(parse_audio_payload(&encoded, "audio/wav").unwrap().1, 1);
     }
 
     #[test]
@@ -568,24 +561,31 @@ mod tests {
     fn definitions_are_limited_to_mai_transcription_options() {
         let speechkit = br#"{"enhancedMode":{"enabled":true,"model":"MAI-Transcribe-2","modelOptions":{"transcribeStyle":"clean"}},"phraseList":{"phrases":["tmux","kubectl"]},"locales":["sv"]}"#;
         let parsed = Definition::parse(speechkit).unwrap();
-        assert_eq!(serde_json::to_vec(&parsed).unwrap(), speechkit.to_vec());
-        for rejected in [
-            &br#"{"enhancedMode":{"enabled":true,"model":"MAI-Transcribe-2"},"diarization":{"enabled":true}}"#[..],
-            br#"{"enhancedMode":{"enabled":true,"model":"other"}}"#,
-            br#"{"enhancedMode":{"enabled":true,"model":"MAI-Transcribe-2","task":"translate"}}"#,
-            br#"{"enhancedMode":{"enabled":true,"model":"MAI-Transcribe-2","modelOptions":{"timestamps":"word"}}}"#,
-            br#"{"enhancedMode":{"enabled":true,"model":"MAI-Transcribe-2"},"locales":["en","sv"]}"#,
-            br#"{"enhancedMode":{"enabled":false,"model":"MAI-Transcribe-2"}}"#,
+        assert_eq!(
+            serde_json::to_value(parsed).unwrap(),
+            serde_json::from_slice::<serde_json::Value>(speechkit).unwrap()
+        );
+        for (rejected, reason) in [
+            (&br#"{"enhancedMode":{"enabled":true,"model":"MAI-Transcribe-2"},"diarization":{"enabled":true}}"#[..], "diarization"),
+            (br#"{"enhancedMode":{"enabled":true,"model":"other"}}"#, "model"),
+            (br#"{"enhancedMode":{"enabled":true,"model":"MAI-Transcribe-2","task":"translate"}}"#, "task"),
+            (br#"{"enhancedMode":{"enabled":true,"model":"MAI-Transcribe-2","modelOptions":{"timestamps":"word"}}}"#, "timestamps"),
+            (br#"{"enhancedMode":{"enabled":true,"model":"MAI-Transcribe-2"},"locales":["en","sv"]}"#, "locale"),
+            (br#"{"enhancedMode":{"enabled":false,"model":"MAI-Transcribe-2"}}"#, "model"),
         ] {
-            assert!(Definition::parse(rejected).is_err());
+            let error = Definition::parse(rejected).unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
         }
         let too_many = serde_json::json!({"enhancedMode":{"enabled":true,"model":"MAI-Transcribe-2"},"phraseList":{"phrases":vec!["a"; 51]}});
-        assert!(Definition::parse(&serde_json::to_vec(&too_many).unwrap()).is_err());
+        let error = Definition::parse(&serde_json::to_vec(&too_many).unwrap()).unwrap_err();
+        assert!(error.to_string().contains("phrase list"));
     }
 
     #[test]
     fn stream_headers_accept_only_open_or_exact_16k_mono_pcm() {
-        let open = open_stream_wav_header();
+        let mut open = sample_wav(0, 16_000, 1, 16);
+        open[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        open[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(
             parse_stream_wav_header(&open).unwrap(),
             StreamWavLength::Open
@@ -600,10 +600,16 @@ mod tests {
             sample_wav(64_000, 16_000, 2, 16),
             sample_wav(64_000, 16_000, 1, 8),
         ] {
-            assert!(parse_stream_wav_header(&wrong[..44]).is_err());
+            let error = parse_stream_wav_header(&wrong[..44]).unwrap_err();
+            assert!(error.to_string().contains("format"));
         }
-        let mut mixed = open.to_vec();
+        let mut mixed = open;
         mixed[40..44].copy_from_slice(&100_u32.to_le_bytes());
-        assert!(parse_stream_wav_header(&mixed).is_err());
+        assert!(
+            parse_stream_wav_header(&mixed)
+                .unwrap_err()
+                .to_string()
+                .contains("length")
+        );
     }
 }

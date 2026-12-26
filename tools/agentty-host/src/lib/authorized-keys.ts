@@ -1,38 +1,33 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type {
-  FileSystemLike,
-  InstallAuthorizedKeyResult,
-} from "./types.js";
 import { isCodeError } from "./error-utils.js";
 
 interface InstallAuthorizedKeyOptions {
-  readonly fsImpl?: FileSystemLike | undefined;
   readonly homeDirectory?: string | undefined;
 }
 
 export async function installAuthorizedKey(
   publicKey: string,
-  { fsImpl = fs, homeDirectory = os.homedir() }: InstallAuthorizedKeyOptions = {}
-): Promise<InstallAuthorizedKeyResult> {
+  { homeDirectory = os.homedir() }: InstallAuthorizedKeyOptions = {}
+): Promise<{ alreadyPresent: boolean }> {
   const normalizedPublicKey = normalizePublicKey(publicKey);
   const keyBlob = extractKeyBlob(normalizedPublicKey);
 
   const sshDirectory = path.join(homeDirectory, ".ssh");
   const authorizedKeysPath = path.join(sshDirectory, "authorized_keys");
 
-  await fsImpl.mkdir(sshDirectory, { recursive: true, mode: 0o700 });
-  await fsImpl.chmod(sshDirectory, 0o700);
+  await fs.mkdir(sshDirectory, { recursive: true, mode: 0o700 });
+  await fs.chmod(sshDirectory, 0o700);
 
   let existingContents = "";
   try {
-    existingContents = await fsImpl.readFile(authorizedKeysPath, "utf8");
+    existingContents = await fs.readFile(authorizedKeysPath, "utf8");
   } catch (error) {
     if (!isCodeError(error, "ENOENT")) {
       throw error;
     }
-    await fsImpl.writeFile(authorizedKeysPath, "", { mode: 0o600 });
+    await fs.writeFile(authorizedKeysPath, "", { mode: 0o600 });
   }
 
   const alreadyPresent = existingContents
@@ -50,22 +45,19 @@ export async function installAuthorizedKey(
   if (!alreadyPresent) {
     const separator =
       existingContents.length === 0 || existingContents.endsWith("\n") ? "" : "\n";
-    await fsImpl.appendFile(
+    await fs.appendFile(
       authorizedKeysPath,
       `${separator}${normalizedPublicKey}\n`,
       "utf8"
     );
   }
 
-  await fsImpl.chmod(authorizedKeysPath, 0o600);
+  await fs.chmod(authorizedKeysPath, 0o600);
 
-  return {
-    authorizedKeysPath,
-    alreadyPresent,
-  };
+  return { alreadyPresent };
 }
 
-export function normalizePublicKey(publicKey: string): string {
+function normalizePublicKey(publicKey: string): string {
   const trimmed = publicKey.trim();
   if (!trimmed) {
     throw new Error("Pairing response did not include a public key.");
@@ -88,7 +80,7 @@ export function normalizePublicKey(publicKey: string): string {
   return normalizedLine;
 }
 
-export function extractKeyBlob(publicKeyLine: string): string {
+function extractKeyBlob(publicKeyLine: string): string {
   const parts = publicKeyLine.trim().split(/\s+/u);
   if (parts.length < 2) {
     throw new Error("Invalid OpenSSH public key.");

@@ -229,7 +229,7 @@ async fn run_control_connection(
             };
         }
     };
-    let (websocket, _) = match connect_async(request)
+    let (mut websocket, _) = match connect_async(request)
         .await
         .context("failed to connect connector control websocket")
     {
@@ -243,7 +243,12 @@ async fn run_control_connection(
     };
 
     let connected_at = Instant::now();
-    let result = run_control_websocket(websocket, config.ssh_port).await;
+    let result = run_control_websocket_with_keepalive(
+        &mut websocket,
+        config.ssh_port,
+        CONTROL_WEBSOCKET_KEEPALIVE_INTERVAL,
+    )
+    .await;
     ControlConnectionAttempt {
         result,
         connected_duration: Some(connected_at.elapsed()),
@@ -259,21 +264,6 @@ fn reconnect_delay_after_failure(
     } else {
         current_delay_seconds
     }
-}
-
-async fn run_control_websocket<S>(
-    mut websocket: tokio_tungstenite::WebSocketStream<S>,
-    ssh_port: u16,
-) -> Result<()>
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    run_control_websocket_with_keepalive(
-        &mut websocket,
-        ssh_port,
-        CONTROL_WEBSOCKET_KEEPALIVE_INTERVAL,
-    )
-    .await
 }
 
 async fn run_control_websocket_with_keepalive<S>(
@@ -502,7 +492,6 @@ async fn shutdown_signal() {
         let _ = signal::ctrl_c().await;
     };
 
-    #[cfg(unix)]
     let terminate = async {
         use tokio::signal::unix::{SignalKind, signal};
 
@@ -513,9 +502,6 @@ async fn shutdown_signal() {
             Err(_) => std::future::pending::<()>().await,
         }
     };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
 
     tokio::select! {
         _ = ctrl_c => {}
@@ -528,14 +514,12 @@ mod tests {
     use super::*;
 
     use tokio::net::TcpListener;
-    use tokio::sync::oneshot;
     use tokio_tungstenite::accept_async;
 
     #[tokio::test]
     async fn control_websocket_replies_to_ping_frames() -> Result<()> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let address = listener.local_addr()?;
-        let (pong_tx, pong_rx) = oneshot::channel();
 
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await?;
@@ -548,9 +532,7 @@ mod tests {
                 .await
                 .context("timed out waiting for connector pong")?;
             match next_message {
-                Some(Ok(Message::Pong(payload))) if payload.as_ref() == b"keepalive" => {
-                    let _ = pong_tx.send(());
-                }
+                Some(Ok(Message::Pong(payload))) if payload.as_ref() == b"keepalive" => {}
                 other => bail!("expected pong keepalive response, got {other:?}"),
             }
 
@@ -562,11 +544,8 @@ mod tests {
         let client_result =
             run_control_websocket_with_keepalive(&mut websocket, 22, Duration::from_secs(60)).await;
 
-        assert!(client_result.is_err());
-        pong_rx
-            .await
-            .context("server did not receive connector pong response")?;
         server.await.context("server task panicked")??;
+        assert!(client_result.unwrap_err().to_string().contains("closed"));
         Ok(())
     }
 
@@ -574,7 +553,6 @@ mod tests {
     async fn control_websocket_sends_keepalive_ping_frames() -> Result<()> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let address = listener.local_addr()?;
-        let (ping_tx, ping_rx) = oneshot::channel();
 
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await?;
@@ -584,9 +562,7 @@ mod tests {
                 .await
                 .context("timed out waiting for connector keepalive ping")?;
             match next_message {
-                Some(Ok(Message::Ping(payload))) if payload.is_empty() => {
-                    let _ = ping_tx.send(());
-                }
+                Some(Ok(Message::Ping(payload))) if payload.is_empty() => {}
                 other => bail!("expected empty keepalive ping, got {other:?}"),
             }
 
@@ -599,11 +575,8 @@ mod tests {
             run_control_websocket_with_keepalive(&mut websocket, 22, Duration::from_millis(25))
                 .await;
 
-        assert!(client_result.is_err());
-        ping_rx
-            .await
-            .context("server did not receive connector keepalive ping")?;
         server.await.context("server task panicked")??;
+        assert!(client_result.unwrap_err().to_string().contains("closed"));
         Ok(())
     }
 

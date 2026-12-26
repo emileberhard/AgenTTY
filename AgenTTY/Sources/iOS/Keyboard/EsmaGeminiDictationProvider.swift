@@ -2,27 +2,19 @@ import Foundation
 import SpeechKit
 
 nonisolated struct EsmaGeminiDictationProvider: TranscriptionProvider {
-    enum ThinkingLevel: String, Sendable {
-        case low = "LOW"
-        case medium = "MEDIUM"
-        case high = "HIGH"
-    }
-
     let id = "gemini-dictation"
     let maximumAudioByteCount = 14_250_000
 
     private let router: LLMRouter
     private let model: String
-    private let thinkingLevel: ThinkingLevel
 
     private var endpoint: URL {
         router.origin.appending(path: "vendors/google/v1beta/models/\(model):generateContent")
     }
 
-    init(router: LLMRouter, model: String, thinkingLevel: ThinkingLevel) {
+    init(router: LLMRouter, model: String) {
         self.router = router
         self.model = model
-        self.thinkingLevel = thinkingLevel
     }
 
     @concurrent
@@ -37,7 +29,7 @@ nonisolated struct EsmaGeminiDictationProvider: TranscriptionProvider {
             ],
             systemInstruction: systemInstruction.map { .init(parts: [.text($0)]) },
             generationConfig: .init(
-                thinkingConfig: .init(thinkingLevel: thinkingLevel.rawValue)
+                thinkingConfig: .init(thinkingLevel: "LOW")
             )
         )
 
@@ -73,23 +65,21 @@ nonisolated struct EsmaGeminiDictationProvider: TranscriptionProvider {
     }
 
     nonisolated
-    private func decodePromptPayload(from rawInstructions: String?) -> PromptPayload? {
+    private func decodePromptPayload(from rawInstructions: String?) -> DictationPromptPayload? {
         guard let rawInstructions, !rawInstructions.isEmpty else { return nil }
         guard let data = rawInstructions.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode(PromptPayload.self, from: data)
+        return try? JSONDecoder().decode(DictationPromptPayload.self, from: data)
     }
 
     nonisolated
     private func systemInstructionText(
         for request: TranscriptionRequest,
-        promptPayload: PromptPayload?
+        promptPayload: DictationPromptPayload?
     ) -> String? {
         var sections: [String] = []
 
         if let systemInstruction = promptPayload?.systemInstruction {
             sections.append(systemInstruction)
-        } else if let rawInstructions = request.instructions, !rawInstructions.isEmpty {
-            sections.append(rawInstructions)
         }
 
         if !request.languageHints.isEmpty {
@@ -109,7 +99,7 @@ nonisolated struct EsmaGeminiDictationProvider: TranscriptionProvider {
     nonisolated
     private func contentParts(
         for request: TranscriptionRequest,
-        promptPayload: PromptPayload?
+        promptPayload: DictationPromptPayload?
     ) -> [Part] {
         var parts: [Part] = []
 
@@ -164,11 +154,6 @@ private nonisolated enum Part: Encodable {
         let mimeType: String
         let data: String
     }
-}
-
-private nonisolated struct PromptPayload: Decodable {
-    let systemInstruction: String
-    let terminalContextMessage: String?
 }
 
 private nonisolated struct GenerateContentResponse: Decodable {

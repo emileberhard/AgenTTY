@@ -2,12 +2,11 @@ import Foundation
 import GhosttyKit
 import UIKit
 
-enum TerminalSurfaceViewIOSCallbacks {
-    nonisolated static func handlePtyInput(
-        userdata: UnsafeMutableRawPointer?,
-        data: UnsafePointer<CChar>?,
-        len: UInt
-    ) {
+nonisolated func ghosttySurfacePtyInputCallback(
+    _ userdata: UnsafeMutableRawPointer?,
+    _ data: UnsafePointer<CChar>?,
+    _ len: UInt
+) {
         guard let userdata = unsafe userdata, let data = unsafe data, len > 0 else { return }
 
         // Retain before hopping actors so userdata stays alive until MainActor consumption.
@@ -25,15 +24,6 @@ enum TerminalSurfaceViewIOSCallbacks {
             view.handlePtyInputFromGhosttyCallback(bytes)
         }
     }
-}
-
-nonisolated func ghosttySurfacePtyInputCallback(
-    _ userdata: UnsafeMutableRawPointer?,
-    _ data: UnsafePointer<CChar>?,
-    _ len: UInt
-) {
-    unsafe TerminalSurfaceViewIOSCallbacks.handlePtyInput(userdata: userdata, data: data, len: len)
-}
 
 struct QuantizationSignature: Equatable {
     let requestedWidthPx: Int
@@ -48,9 +38,18 @@ struct QuantizationSignature: Equatable {
     let requestedRemainderHeightPx: Int
 }
 
-struct CanonicalShellStateSignature: Equatable {
+struct ShellSelection: Equatable {
     let windowIds: [Int]
     let activePosition: Int
+
+    init(windowIds: [Int], activePosition: Int) {
+        self.windowIds = windowIds
+        self.activePosition = max(0, min(activePosition, windowIds.count - 1))
+    }
+
+    var activeWindowID: Int? {
+        windowIds.isEmpty ? nil : windowIds[activePosition]
+    }
 }
 
 struct SurfaceGeometry: Equatable {

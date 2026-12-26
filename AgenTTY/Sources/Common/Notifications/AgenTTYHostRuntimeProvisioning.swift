@@ -74,9 +74,56 @@ enum AgenTTYRemoteHostPlatform: String, Sendable {
     }
 }
 
-private enum AgenTTYHostRuntimeAssetGroup: String, Sendable {
+private nonisolated struct AgenTTYRemoteFileRequirement: Sendable {
+    let remotePath: String
+    let executable: Bool
+}
+
+private nonisolated struct AgenTTYHostRuntimeAssetSpec: Sendable {
+    let bundleRelativePath: String
+    let remotePath: String
+    let executable: Bool
+
+    var wrappedCommand: AgenTTYWrappedCommand? {
+        AgenTTYWrappedCommand.allCases.first { $0.wrapperRemotePath == remotePath }
+    }
+}
+
+private nonisolated enum AgenTTYWrappedCommand: String, CaseIterable, Sendable {
+    case claude
+    case codex
+
+    var wrapperRemotePath: String {
+        switch self {
+        case .claude:
+            AgenTTYHostRuntime.claudeWrapperRemotePath
+        case .codex:
+            AgenTTYHostRuntime.codexWrapperRemotePath
+        }
+    }
+
+    var realpathRemotePath: String {
+        switch self {
+        case .claude:
+            AgenTTYHostRuntime.claudeRealpathRemotePath
+        case .codex:
+            AgenTTYHostRuntime.codexRealpathRemotePath
+        }
+    }
+}
+
+private nonisolated enum AgenTTYHostRuntimeAssetGroup: String, Sendable {
     case runtime
     case notifications
+
+    var logLabel: String {
+        switch self {
+        case .runtime:
+            "host runtime"
+        case .notifications:
+            "host agent integration"
+        }
+    }
 
     var versionRemotePath: String {
         switch self {
@@ -86,83 +133,116 @@ private enum AgenTTYHostRuntimeAssetGroup: String, Sendable {
             AgenTTYHostRuntime.notificationAssetsVersionRemotePath
         }
     }
-}
 
-private struct AgenTTYHostRuntimeBundleAssetSpec: Sendable, Hashable {
-    let bundleRelativePath: String
-    let remotePath: String
-    let executable: Bool
-
-    var displayName: String {
-        URL(fileURLWithPath: bundleRelativePath).lastPathComponent
-    }
-
-    var isCommandManagedWrapper: Bool {
-        switch remotePath {
-        case AgenTTYHostRuntime.claudeWrapperRemotePath, AgenTTYHostRuntime.codexWrapperRemotePath:
-            true
-        default:
-            false
+    var specs: [AgenTTYHostRuntimeAssetSpec] {
+        switch self {
+        case .runtime:
+            Self.runtimeSpecs
+        case .notifications:
+            Self.notificationSpecs
         }
     }
 
-    var shouldVerifyPresence: Bool {
-        !isCommandManagedWrapper
-    }
-
-    var shouldUploadWithStaticAssets: Bool {
-        !isCommandManagedWrapper
-    }
-
-    var remoteRequirement: AgenTTYRemoteFileRequirement? {
-        guard shouldVerifyPresence else {
-            return nil
+    var presenceRequirements: [AgenTTYRemoteFileRequirement] {
+        specs.filter { $0.wrappedCommand == nil }.map {
+            AgenTTYRemoteFileRequirement(remotePath: $0.remotePath, executable: $0.executable)
         }
-        return AgenTTYRemoteFileRequirement(
-            remotePath: remotePath,
-            executable: executable
-        )
     }
+
+    private static let runtimeSpecs = [
+        AgenTTYHostRuntimeAssetSpec(
+            bundleRelativePath: "ThirdPartyNotices.txt",
+            remotePath: "\(AgenTTYHostRuntime.rootRemotePath)/share/THIRD-PARTY-NOTICES.txt",
+            executable: false
+        ),
+        AgenTTYHostRuntimeAssetSpec(
+            bundleRelativePath: "notifications/agentty-log.sh",
+            remotePath: AgenTTYHostRuntime.logHelperRemotePath,
+            executable: false
+        ),
+        AgenTTYHostRuntimeAssetSpec(
+            bundleRelativePath: "notifications/agentty-bootstrap.sh",
+            remotePath: AgenTTYHostRuntime.bootstrapScriptRemotePath,
+            executable: true
+        ),
+        AgenTTYHostRuntimeAssetSpec(
+            bundleRelativePath: "notifications/agentty-shell.sh",
+            remotePath: AgenTTYHostRuntime.shellWrapperRemotePath,
+            executable: true
+        ),
+        AgenTTYHostRuntimeAssetSpec(
+            bundleRelativePath: "notifications/agentty-manifest.sh",
+            remotePath: AgenTTYHostRuntime.manifestHelperRemotePath,
+            executable: true
+        ),
+        AgenTTYHostRuntimeAssetSpec(
+            bundleRelativePath: "notifications/tmux-wrapper.sh",
+            remotePath: AgenTTYHostRuntime.tmuxWrapperRemotePath,
+            executable: true
+        ),
+        AgenTTYHostRuntimeAssetSpec(
+            bundleRelativePath: "notifications/shell/zsh/.zshenv",
+            remotePath: "$HOME/.agentty/config/shell/zsh/.zshenv",
+            executable: false
+        ),
+        AgenTTYHostRuntimeAssetSpec(
+            bundleRelativePath: "notifications/shell/zsh/.zshrc",
+            remotePath: "$HOME/.agentty/config/shell/zsh/.zshrc",
+            executable: false
+        ),
+        AgenTTYHostRuntimeAssetSpec(
+            bundleRelativePath: "notifications/shell/bashrc",
+            remotePath: "$HOME/.agentty/config/shell/bashrc",
+            executable: false
+        ),
+    ]
+
+    private static let notificationSpecs = [
+        AgenTTYHostRuntimeAssetSpec(
+            bundleRelativePath: "notifications/agentty-notify.sh",
+            remotePath: AgenTTYHostRuntime.notifyWrapperRemotePath,
+            executable: true
+        ),
+        AgenTTYHostRuntimeAssetSpec(
+            bundleRelativePath: "notifications/claude-wrapper.sh",
+            remotePath: AgenTTYHostRuntime.claudeWrapperRemotePath,
+            executable: true
+        ),
+        AgenTTYHostRuntimeAssetSpec(
+            bundleRelativePath: "notifications/codex-wrapper.sh",
+            remotePath: AgenTTYHostRuntime.codexWrapperRemotePath,
+            executable: true
+        ),
+        AgenTTYHostRuntimeAssetSpec(
+            bundleRelativePath: "notifications/claude-settings.json",
+            remotePath: AgenTTYHostRuntime.claudeSettingsRemotePath,
+            executable: false
+        ),
+    ]
 }
 
-private struct AgenTTYLoadedHostRuntimeAsset: Sendable {
-    let spec: AgenTTYHostRuntimeBundleAssetSpec
+private nonisolated struct AgenTTYLoadedHostRuntimeAsset: Sendable {
+    let spec: AgenTTYHostRuntimeAssetSpec
     let data: Data
 }
 
-private struct AgenTTYLoadedHostRuntimeAssets: Sendable {
-    let hostPlatform: AgenTTYRemoteHostPlatform
+private nonisolated struct AgenTTYLoadedHostRuntimeAssets: Sendable {
     let group: AgenTTYHostRuntimeAssetGroup
     let assets: [AgenTTYLoadedHostRuntimeAsset]
     let version: String
-
-    func asset(remotePath: String) -> AgenTTYLoadedHostRuntimeAsset? {
-        assets.first(where: { $0.spec.remotePath == remotePath })
-    }
 }
 
-private struct AgenTTYInstalledHostRuntimeAssetsMetadata: Sendable {
-    let version: String?
+private struct AgenTTYInstalledHostRuntime: Sendable {
     let hostPlatform: AgenTTYRemoteHostPlatform?
-}
-
-private struct AgenTTYInstalledHostRuntimeBinaryMetadata: Sendable {
-    let runtimeVersion: String?
-    let hostPlatform: AgenTTYRemoteHostPlatform?
-}
-
-private struct AgenTTYRemoteFileRequirement: Sendable {
-    let remotePath: String
-    let executable: Bool
-}
-
-private struct AgenTTYResolvedHostRuntimeCommands: Sendable {
+    let assetsVersions: [AgenTTYHostRuntimeAssetGroup: String]
+    let presentAssetGroups: Set<AgenTTYHostRuntimeAssetGroup>
+    let payloadVersion: String?
+    let isPayloadIntact: Bool
+    let presentWrappers: Set<AgenTTYWrappedCommand>
     let shellPath: String?
-    let claudePath: String?
-    let codexPath: String?
-    let installedShellPath: String?
-    let installedClaudePath: String?
-    let installedCodexPath: String?
+    let recordedShellPath: String?
+    let commandPaths: [AgenTTYWrappedCommand: String]
+    let recordedCommandPaths: [AgenTTYWrappedCommand: String]
 }
 
 private struct AgenTTYRemoteNotifyConfig: Encodable, Sendable {
@@ -178,150 +258,33 @@ private struct AgenTTYRemoteNotifyConfig: Encodable, Sendable {
 }
 
 private actor AgenTTYHostRuntimeBundleCache {
-    private static let runtimeStaticAssetSpecs = [
-        AgenTTYHostRuntimeBundleAssetSpec(
-            bundleRelativePath: "ThirdPartyNotices.txt",
-            remotePath: "\(AgenTTYHostRuntime.rootRemotePath)/share/THIRD-PARTY-NOTICES.txt",
-            executable: false
-        ),
-        AgenTTYHostRuntimeBundleAssetSpec(
-            bundleRelativePath: "notifications/agentty-log.sh",
-            remotePath: AgenTTYHostRuntime.logHelperRemotePath,
-            executable: false
-        ),
-        AgenTTYHostRuntimeBundleAssetSpec(
-            bundleRelativePath: "notifications/agentty-bootstrap.sh",
-            remotePath: AgenTTYHostRuntime.bootstrapScriptRemotePath,
-            executable: true
-        ),
-        AgenTTYHostRuntimeBundleAssetSpec(
-            bundleRelativePath: "notifications/agentty-shell.sh",
-            remotePath: AgenTTYHostRuntime.shellWrapperRemotePath,
-            executable: true
-        ),
-        AgenTTYHostRuntimeBundleAssetSpec(
-            bundleRelativePath: "notifications/agentty-manifest.sh",
-            remotePath: AgenTTYHostRuntime.manifestHelperRemotePath,
-            executable: true
-        ),
-        AgenTTYHostRuntimeBundleAssetSpec(
-            bundleRelativePath: "notifications/tmux-wrapper.sh",
-            remotePath: AgenTTYHostRuntime.tmuxWrapperRemotePath,
-            executable: true
-        ),
-        AgenTTYHostRuntimeBundleAssetSpec(
-            bundleRelativePath: "notifications/shell/zsh/.zshenv",
-            remotePath: "$HOME/.agentty/config/shell/zsh/.zshenv",
-            executable: false
-        ),
-        AgenTTYHostRuntimeBundleAssetSpec(
-            bundleRelativePath: "notifications/shell/zsh/.zshrc",
-            remotePath: "$HOME/.agentty/config/shell/zsh/.zshrc",
-            executable: false
-        ),
-        AgenTTYHostRuntimeBundleAssetSpec(
-            bundleRelativePath: "notifications/shell/bashrc",
-            remotePath: "$HOME/.agentty/config/shell/bashrc",
-            executable: false
-        ),
-    ]
+    private var cachedAssets: [AgenTTYHostRuntimeAssetGroup: AgenTTYLoadedHostRuntimeAssets] = [:]
 
-    private static let notificationStaticAssetSpecs = [
-        AgenTTYHostRuntimeBundleAssetSpec(
-            bundleRelativePath: "notifications/agentty-notify.sh",
-            remotePath: AgenTTYHostRuntime.notifyWrapperRemotePath,
-            executable: true
-        ),
-        AgenTTYHostRuntimeBundleAssetSpec(
-            bundleRelativePath: "notifications/claude-wrapper.sh",
-            remotePath: AgenTTYHostRuntime.claudeWrapperRemotePath,
-            executable: true
-        ),
-        AgenTTYHostRuntimeBundleAssetSpec(
-            bundleRelativePath: "notifications/codex-wrapper.sh",
-            remotePath: AgenTTYHostRuntime.codexWrapperRemotePath,
-            executable: true
-        ),
-        AgenTTYHostRuntimeBundleAssetSpec(
-            bundleRelativePath: "notifications/claude-settings.json",
-            remotePath: AgenTTYHostRuntime.claudeSettingsRemotePath,
-            executable: false
-        ),
-    ]
-
-    private var cachedAssets: [AgenTTYRemoteHostPlatform: [AgenTTYHostRuntimeAssetGroup: AgenTTYLoadedHostRuntimeAssets]] = [:]
-
-    func loadedAssets(
-        for hostPlatform: AgenTTYRemoteHostPlatform,
-        group: AgenTTYHostRuntimeAssetGroup
-    ) throws -> AgenTTYLoadedHostRuntimeAssets {
-        if let cachedGroupAssets = cachedAssets[hostPlatform]?[group] {
-            return cachedGroupAssets
+    func loadedAssets(for group: AgenTTYHostRuntimeAssetGroup) throws -> AgenTTYLoadedHostRuntimeAssets {
+        if let cached = cachedAssets[group] {
+            return cached
         }
 
-        let loadedAssets = try Self.loadAssets(for: hostPlatform, group: group)
-        var cachedGroupAssets = cachedAssets[hostPlatform] ?? [:]
-        cachedGroupAssets[group] = loadedAssets
-        cachedAssets[hostPlatform] = cachedGroupAssets
-        return loadedAssets
-    }
-
-    private static func loadAssets(
-        for hostPlatform: AgenTTYRemoteHostPlatform,
-        group: AgenTTYHostRuntimeAssetGroup
-    ) throws -> AgenTTYLoadedHostRuntimeAssets {
-        let specs = assetSpecs(for: hostPlatform, group: group)
         var hasher = SHA256()
-        var loadedAssets: [AgenTTYLoadedHostRuntimeAsset] = []
-        loadedAssets.reserveCapacity(specs.count)
-
-        for spec in specs {
-            let data = try assetData(for: spec)
-            loadedAssets.append(AgenTTYLoadedHostRuntimeAsset(spec: spec, data: data))
+        let assets = try group.specs.map { spec in
+            let data = try Self.assetData(for: spec)
             hasher.update(data: Data(spec.bundleRelativePath.utf8))
             hasher.update(data: Data(spec.remotePath.utf8))
             hasher.update(data: Data(spec.executable ? [1] : [0]))
             hasher.update(data: data)
+            return AgenTTYLoadedHostRuntimeAsset(spec: spec, data: data)
         }
-
-        let version = hasher.finalize().map {
-            let value = String($0, radix: 16)
-            return value.count < 2 ? "0" + value : value
-        }.joined()
-
-        return AgenTTYLoadedHostRuntimeAssets(
-            hostPlatform: hostPlatform,
+        let loadedAssets = AgenTTYLoadedHostRuntimeAssets(
             group: group,
-            assets: loadedAssets,
-            version: version
+            assets: assets,
+            version: hasher.finalize().lowercaseHexString
         )
-    }
-
-    @MainActor
-    static var runtimeStaticRemoteRequirements: [AgenTTYRemoteFileRequirement] {
-        runtimeStaticAssetSpecs.compactMap { $0.remoteRequirement }
-    }
-
-    @MainActor
-    static var notificationStaticRemoteRequirements: [AgenTTYRemoteFileRequirement] {
-        notificationStaticAssetSpecs.compactMap { $0.remoteRequirement }
-    }
-
-    private static func assetSpecs(
-        for hostPlatform: AgenTTYRemoteHostPlatform,
-        group: AgenTTYHostRuntimeAssetGroup
-    ) -> [AgenTTYHostRuntimeBundleAssetSpec] {
-        _ = hostPlatform
-        switch group {
-        case .runtime:
-            return runtimeStaticAssetSpecs
-        case .notifications:
-            return notificationStaticAssetSpecs
-        }
+        cachedAssets[group] = loadedAssets
+        return loadedAssets
     }
 
     private static func assetData(
-        for spec: AgenTTYHostRuntimeBundleAssetSpec
+        for spec: AgenTTYHostRuntimeAssetSpec
     ) throws -> Data {
         guard let resourceURL = Bundle.main.resourceURL else {
             throw AgenTTYHostRuntimeProvisionError.missingAsset(spec.bundleRelativePath)
@@ -359,203 +322,74 @@ enum AgenTTYHostRuntimeProvisioner {
 
     /// Prepares the base host runtime before the shell channel opens.
     ///
-    /// The common already-provisioned reconnect collapses to a single SSH round
-    /// trip: one gather script returns all installed metadata, presence checks,
-    /// and command realpaths, and performs the idempotent housekeeping writes
-    /// inline. Any gap in the gathered facts falls back to the original
-    /// step-by-step provisioning path, which uploads whatever is missing.
+    /// One SSH round trip reports everything already installed and performs the
+    /// idempotent housekeeping writes; only what is missing or stale is uploaded.
     static func prepareBaseRuntime(ssh: SSHClientSession) async throws {
         let preparationStartedAt = DispatchTime.now().uptimeNanoseconds
-        let gatheredFacts = try await gatherHostRuntimeFacts(ssh: ssh)
+        let installed = try await inspectInstalledRuntime(ssh: ssh)
         EsmaLog.terminal.info(
-            "host runtime facts resolved fast_path=\(gatheredFacts != nil) elapsed_ms=\(EsmaDiagnostics.elapsedMilliseconds(since: preparationStartedAt))"
+            "host runtime inspected elapsed_ms=\(EsmaDiagnostics.elapsedMilliseconds(since: preparationStartedAt))"
         )
 
-        let installedStaticMetadata: AgenTTYInstalledHostRuntimeAssetsMetadata
-        if let gatheredFacts {
-            installedStaticMetadata = gatheredFacts.staticMetadata
+        let hostPlatform = if let installedPlatform = installed.hostPlatform {
+            installedPlatform
         } else {
-            installedStaticMetadata = try await installedStaticAssetsMetadata(
-                ssh: ssh,
-                group: .runtime
-            )
+            try await AgenTTYRemoteHostPlatform.detect(ssh: ssh)
         }
-        let hostPlatform = try await resolveHostPlatform(
-            ssh: ssh,
-            installedMetadata: installedStaticMetadata
-        )
-        let loadedRuntimeAssets = try await bundleCache.loadedAssets(
-            for: hostPlatform,
-            group: .runtime
+        let runtimeAssets = try await bundleCache.loadedAssets(for: .runtime)
+        _ = try await syncAssetsIfNeeded(runtimeAssets, installed: installed, hostPlatform: hostPlatform, ssh: ssh)
+        let agentAssets = try await bundleCache.loadedAssets(for: .notifications)
+        let agentAssetsWereCurrent = try await syncAssetsIfNeeded(
+            agentAssets,
+            installed: installed,
+            hostPlatform: hostPlatform,
+            ssh: ssh
         )
 
-        let staticAssetsKnownCurrent = gatheredFacts?.staticAssetsPresent == true
-            && installedStaticMetadata.version == loadedRuntimeAssets.version
-            && installedStaticMetadata.hostPlatform == hostPlatform
-        if staticAssetsKnownCurrent {
-            EsmaLog.terminal.info("host runtime static assets verified current via fast path")
+        if installed.isPayloadIntact,
+           installed.hostPlatform != nil,
+           let payloadVersion = installed.payloadVersion,
+           payloadVersion == AgenTTYBuildFlavor.current().expectedHostRuntimeVersionHint {
+            EsmaLog.terminal.info("host runtime payload verified current")
         } else {
-            _ = try await syncStaticAssetsIfNeeded(
-                logLabel: "host runtime",
-                loadedAssets: loadedRuntimeAssets,
-                installedMetadata: installedStaticMetadata,
-                ssh: ssh
-            ) { loadedAssets in
-                try await uploadStaticAssets(loadedAssets, ssh: ssh)
-            }
+            try await syncRuntimePayloadIfNeeded(hostPlatform: hostPlatform, installed: installed, ssh: ssh)
         }
 
-        let installedAgentAssetsMetadata: AgenTTYInstalledHostRuntimeAssetsMetadata
-        if let gatheredFacts {
-            installedAgentAssetsMetadata = gatheredFacts.agentAssetsMetadata
-        } else {
-            installedAgentAssetsMetadata = try await installedStaticAssetsMetadata(
-                ssh: ssh,
-                group: .notifications
-            )
-        }
-        let loadedAgentAssets = try await bundleCache.loadedAssets(
-            for: hostPlatform,
-            group: .notifications
-        )
-        let agentAssetsKnownCurrent = gatheredFacts?.agentAssetsPresent == true
-            && installedAgentAssetsMetadata.version == loadedAgentAssets.version
-            && installedAgentAssetsMetadata.hostPlatform == hostPlatform
-        let agentStaticAssetsCurrent: Bool
-        if agentAssetsKnownCurrent {
-            agentStaticAssetsCurrent = true
-            EsmaLog.terminal.info("host agent integration assets verified current via fast path")
-        } else {
-            agentStaticAssetsCurrent = try await syncStaticAssetsIfNeeded(
-                logLabel: "host agent integration",
-                loadedAssets: loadedAgentAssets,
-                installedMetadata: installedAgentAssetsMetadata,
-                ssh: ssh
-            ) { loadedAssets in
-                try await uploadStaticAgentAssets(loadedAssets, ssh: ssh)
-            }
-        }
-
-        let installedBinaryMetadata: AgenTTYInstalledHostRuntimeBinaryMetadata
-        if let gatheredFacts {
-            installedBinaryMetadata = gatheredFacts.binaryMetadata
-        } else {
-            installedBinaryMetadata = try await installedBinaryRuntimeMetadata(ssh: ssh)
-        }
-        let expectedRuntimeVersionHint = AgenTTYBuildFlavor.current().expectedHostRuntimeVersionHint
-        let binaryPayloadKnownCurrent = gatheredFacts?.binaryPayloadPresent == true
-            && gatheredFacts?.managedTerminfoPresent == true
-            && gatheredFacts?.runtimePayloadIntegrityValid == true
-            && expectedRuntimeVersionHint != nil
-            && installedBinaryMetadata.runtimeVersion == expectedRuntimeVersionHint
-            && installedBinaryMetadata.hostPlatform == hostPlatform
-        if binaryPayloadKnownCurrent {
-            EsmaLog.terminal.info("host runtime payload verified current via fast path")
-        } else {
-            try await syncRuntimePayloadIfNeeded(
-                hostPlatform: hostPlatform,
-                installedMetadata: installedBinaryMetadata,
-                ssh: ssh
-            )
-        }
-
-        if gatheredFacts == nil {
+        let shellPath = installed.shellPath ?? "/bin/sh"
+        if installed.recordedShellPath != shellPath {
             try await writeRemoteFile(
-                Data(AgenTTYHostRuntime.tmuxSessionName.utf8),
-                remotePath: AgenTTYHostRuntime.tmuxSessionNameRemotePath,
-                ssh: ssh
-            )
-        }
-
-        let resolvedCommands: AgenTTYResolvedHostRuntimeCommands?
-        do {
-            let commands: AgenTTYResolvedHostRuntimeCommands
-            if let gatheredFacts {
-                commands = gatheredFacts.commands
-            } else {
-                commands = try await resolveHostRuntimeCommands(ssh: ssh)
-            }
-            let shellPath = commands.shellPath ?? "/bin/sh"
-            if commands.installedShellPath != shellPath {
-                try await writeRemoteFile(
-                    Data(shellPath.utf8),
-                    remotePath: AgenTTYHostRuntime.shellRealpathRemotePath,
-                    ssh: ssh
-                )
-                EsmaLog.terminal.info(
-                    "host runtime wrote shell realpath=\(shellPath, privacy: .public)"
-                )
-            }
-            resolvedCommands = commands
-        } catch {
-            let fallbackShellPath = "/bin/sh"
-            try await writeRemoteFile(
-                Data(fallbackShellPath.utf8),
+                Data(shellPath.utf8),
                 remotePath: AgenTTYHostRuntime.shellRealpathRemotePath,
                 ssh: ssh
             )
-            EsmaLog.terminal.error(
-                "host runtime command resolution failed; using fallback shell error=\(String(describing: error), privacy: .public)"
-            )
-            resolvedCommands = nil
+            EsmaLog.terminal.info("host runtime wrote shell realpath=\(shellPath, privacy: .public)")
         }
 
-        if let commands = resolvedCommands {
-            do {
-                _ = try await syncCommandWrapper(
-                commandName: "claude",
-                resolvedPath: commands.claudePath,
-                installedPath: commands.installedClaudePath,
-                wrapperRemotePath: AgenTTYHostRuntime.claudeWrapperRemotePath,
-                realpathRemotePath: AgenTTYHostRuntime.claudeRealpathRemotePath,
-                asset: loadedAgentAssets.asset(remotePath: AgenTTYHostRuntime.claudeWrapperRemotePath),
-                staticAssetsCurrent: agentStaticAssetsCurrent,
-                ssh: ssh
-            )
-
-                let codexInstalled = try await syncCommandWrapper(
-                commandName: "codex",
-                resolvedPath: commands.codexPath,
-                installedPath: commands.installedCodexPath,
-                wrapperRemotePath: AgenTTYHostRuntime.codexWrapperRemotePath,
-                realpathRemotePath: AgenTTYHostRuntime.codexRealpathRemotePath,
-                asset: loadedAgentAssets.asset(remotePath: AgenTTYHostRuntime.codexWrapperRemotePath),
-                staticAssetsCurrent: agentStaticAssetsCurrent,
-                ssh: ssh
-            )
-                if codexInstalled {
-                    _ = try await ssh.runCommand(
-                        "\(AgenTTYHostRuntime.notifyBinaryRemotePath) preserve-codex-notify"
-                    ).get()
-                } else {
-                    try await removeRemoteFiles(
-                        [AgenTTYHostRuntime.codexOriginalNotifyRemotePath],
-                        ssh: ssh
-                    )
-                }
-            } catch {
-                EsmaLog.terminal.error(
-                    "host agent integration setup failed error=\(String(describing: error), privacy: .public)"
+        do {
+            for asset in agentAssets.assets {
+                guard let command = asset.spec.wrappedCommand else { continue }
+                try await syncWrapper(
+                    for: command,
+                    data: asset.data,
+                    installed: installed,
+                    isCurrent: agentAssetsWereCurrent && installed.presentWrappers.contains(command),
+                    ssh: ssh
                 )
             }
-        }
-
-        if gatheredFacts == nil {
-            try await removeLegacyRemoteFiles(ssh: ssh)
+            if installed.commandPaths[.codex] != nil {
+                _ = try await ssh.runCommand(
+                    "\(AgenTTYHostRuntime.notifyBinaryRemotePath) preserve-codex-notify"
+                ).get()
+            } else {
+                try await removeRemoteFiles([AgenTTYHostRuntime.codexOriginalNotifyRemotePath], ssh: ssh)
+            }
+        } catch {
+            EsmaLog.terminal.error(
+                "host agent integration setup failed error=\(String(describing: error), privacy: .public)"
+            )
         }
         EsmaLog.terminal.info(
             "host runtime preparation complete elapsed_ms=\(EsmaDiagnostics.elapsedMilliseconds(since: preparationStartedAt))"
-        )
-    }
-
-    static func resolveHostPlatform(ssh: SSHClientSession) async throws -> AgenTTYRemoteHostPlatform {
-        let installedMetadata = try await installedStaticAssetsMetadata(
-            ssh: ssh,
-            group: .runtime
-        )
-        return try await resolveHostPlatform(
-            ssh: ssh,
-            installedMetadata: installedMetadata
         )
     }
 
@@ -564,7 +398,7 @@ enum AgenTTYHostRuntimeProvisioner {
     /// replacing the connector while using its relay would sever that session.
     static func refreshRelayConnectorIfNeeded(ssh: SSHClientSession) async throws -> Bool {
         try Task.checkCancellation()
-        let hostPlatform = try await resolveHostPlatform(ssh: ssh)
+        let hostPlatform = try await AgenTTYRemoteHostPlatform.detect(ssh: ssh)
         guard let artifact = try await artifactStore.hostConnectorReference(
             for: hostPlatform,
             buildFlavor: .current()
@@ -694,204 +528,156 @@ enum AgenTTYHostRuntimeProvisioner {
         """
     }
 
-    private struct AgenTTYGatheredHostRuntimeFacts {
-        let staticMetadata: AgenTTYInstalledHostRuntimeAssetsMetadata
-        let agentAssetsMetadata: AgenTTYInstalledHostRuntimeAssetsMetadata
-        let binaryMetadata: AgenTTYInstalledHostRuntimeBinaryMetadata
-        let staticAssetsPresent: Bool
-        let agentAssetsPresent: Bool
-        let binaryPayloadPresent: Bool
-        let managedTerminfoPresent: Bool
-        let runtimePayloadIntegrityValid: Bool
-        let commands: AgenTTYResolvedHostRuntimeCommands
-    }
-
-    /// One combined remote script that returns every fact the provisioning
-    /// steps would otherwise query through separate exec round trips, and
-    /// performs the unconditional idempotent housekeeping (tmux session-name
-    /// contract, legacy file cleanup) inline. Returns nil when the script
-    /// failed or returned incomplete output, in which case callers use the
-    /// original step-by-step path.
-    private static func gatherHostRuntimeFacts(
+    /// Reports every installed fact provisioning depends on in one remote
+    /// script, which also performs the unconditional idempotent housekeeping
+    /// (tmux session-name contract, legacy file cleanup).
+    private static func inspectInstalledRuntime(
         ssh: SSHClientSession
-    ) async throws -> AgenTTYGatheredHostRuntimeFacts? {
-        let staticRequirements = AgenTTYHostRuntimeBundleCache.runtimeStaticRemoteRequirements
-        let agentRequirements = AgenTTYHostRuntimeBundleCache.notificationStaticRemoteRequirements
-        let binaryRequirements = [
-            AgenTTYRemoteFileRequirement(
-                remotePath: AgenTTYHostRuntime.tmuxBinaryRemotePath,
-                executable: true
-            ),
-            AgenTTYRemoteFileRequirement(
-                remotePath: AgenTTYHostRuntime.notifyBinaryRemotePath,
-                executable: true
-            ),
-        ]
-        let terminfoEntryNames = requiredManagedTerminfoEntryNames
-
-        let staticChecks = presenceCheckScript(for: staticRequirements, keyPrefix: "static")
-        let agentChecks = presenceCheckScript(for: agentRequirements, keyPrefix: "agent")
-        let binaryChecks = presenceCheckScript(for: binaryRequirements, keyPrefix: "bin")
-        let terminfoChecks = terminfoEntryNames.enumerated().map { index, entryName in
+    ) async throws -> AgenTTYInstalledHostRuntime {
+        let assetGroups: [AgenTTYHostRuntimeAssetGroup] = [.runtime, .notifications]
+        let payloadRequirements = [
+            AgenTTYHostRuntime.tmuxBinaryRemotePath,
+            AgenTTYHostRuntime.notifyBinaryRemotePath,
+        ].map { AgenTTYRemoteFileRequirement(remotePath: $0, executable: true) }
+        let wrapperRequirements = AgenTTYWrappedCommand.allCases.map {
+            AgenTTYRemoteFileRequirement(remotePath: $0.wrapperRemotePath, executable: true)
+        }
+        let presenceChecks = (
+            assetGroups.map { presenceCheckScript(for: $0.presenceRequirements, keyPrefix: $0.rawValue) }
+                + [
+                    presenceCheckScript(for: payloadRequirements, keyPrefix: "payload"),
+                    presenceCheckScript(for: wrapperRequirements, keyPrefix: "wrapper"),
+                ]
+        ).joined(separator: "\n")
+        let terminfoChecks = requiredManagedTerminfoEntryNames.enumerated().map { index, entryName in
             """
             if [ -d "\(AgenTTYHostRuntime.terminfoRootRemotePath)" ] && \
             find "\(AgenTTYHostRuntime.terminfoRootRemotePath)" -type f -name "\(entryName)" -print -quit | grep -q .; then
-              printf 'ti_\(index)=ok\\n'
+              printf 'terminfo_\(index)=ok\\n'
             else
-              printf 'ti_\(index)=missing\\n'
+              printf 'terminfo_\(index)=missing\\n'
             fi
             """
         }.joined(separator: "\n")
-        let runtimeIntegrityCheck = runtimePayloadIntegrityCheckScript(
+        let integrityCheck = runtimePayloadIntegrityCheckScript(
             successCommand: "printf 'payload_integrity=ok\\n'",
             failureCommand: "printf 'payload_integrity=invalid\\n'"
         )
-
         let sessionNamePath = AgenTTYHostRuntime.tmuxSessionNameRemotePath
         let sessionNameLiteral = SSHClientSession.shellSingleQuoted(AgenTTYHostRuntime.tmuxSessionName)
         let legacyPaths = AgenTTYHostRuntime.legacyRemotePaths.joined(separator: " ")
 
-        let command = """
+        let output = try await ssh.runCommand("""
         set +e
         umask 077
-        printf 'static_version=%s\\n' "$(cat "\(AgenTTYHostRuntime.runtimeAssetsVersionRemotePath)" 2>/dev/null || true)"
-        printf 'agent_assets_version=%s\\n' "$(cat "\(AgenTTYHostRuntime.notificationAssetsVersionRemotePath)" 2>/dev/null || true)"
-        printf 'runtime_version=%s\\n' "$(cat "\(AgenTTYHostRuntime.binaryRuntimeVersionRemotePath)" 2>/dev/null || true)"
+        printf 'runtime_version=%s\\n' "$(cat "\(AgenTTYHostRuntime.runtimeAssetsVersionRemotePath)" 2>/dev/null || true)"
+        printf 'notifications_version=%s\\n' "$(cat "\(AgenTTYHostRuntime.notificationAssetsVersionRemotePath)" 2>/dev/null || true)"
+        printf 'payload_version=%s\\n' "$(cat "\(AgenTTYHostRuntime.binaryRuntimeVersionRemotePath)" 2>/dev/null || true)"
         printf 'platform=%s\\n' "$(cat "\(AgenTTYHostRuntime.hostPlatformRemotePath)" 2>/dev/null || true)"
-        \(staticChecks)
-        \(agentChecks)
-        \(binaryChecks)
+        \(presenceChecks)
         \(terminfoChecks)
-        \(runtimeIntegrityCheck)
-        AGENTTY_BIN="$HOME/.agentty/bin"
-
-        resolve_real() {
-          command_name="$1"
-          filtered_path=''
-          old_ifs="$IFS"
-          IFS=':'
-          for entry in $PATH; do
-            if [ "$entry" = "$AGENTTY_BIN" ]; then
-              continue
-            fi
-            if [ -z "$filtered_path" ]; then
-              filtered_path="$entry"
-            else
-              filtered_path="$filtered_path:$entry"
-            fi
-          done
-          IFS="$old_ifs"
-
-          if [ -n "$filtered_path" ]; then
-            PATH="$filtered_path" command -v "$command_name" || true
-          fi
-        }
-
-        shell_path="${SHELL:-}"
-        if [ -z "$shell_path" ]; then
-          shell_path="$(command -v zsh || command -v bash || command -v sh || true)"
-        fi
-
-        printf 'shell=%s\\n' "$shell_path"
-        printf 'claude=%s\\n' "$(resolve_real claude)"
-        printf 'codex=%s\\n' "$(resolve_real codex)"
-        printf 'installed_shell=%s\\n' "$(cat "\(AgenTTYHostRuntime.shellRealpathRemotePath)" 2>/dev/null || true)"
-        printf 'installed_claude=%s\\n' "$(cat "\(AgenTTYHostRuntime.claudeRealpathRemotePath)" 2>/dev/null || true)"
-        printf 'installed_codex=%s\\n' "$(cat "\(AgenTTYHostRuntime.codexRealpathRemotePath)" 2>/dev/null || true)"
+        \(integrityCheck)
+        \(commandLookupScript)
         if mkdir -p "$HOME/.agentty/config" \
-          && printf %s \(sessionNameLiteral) > "\(sessionNamePath).part" \
-          && mv "\(sessionNamePath).part" "\(sessionNamePath)" \
+          && printf %s \(sessionNameLiteral) > "\(sessionNamePath).part.$$" \
+          && mv "\(sessionNamePath).part.$$" "\(sessionNamePath)" \
           && chmod 600 "\(sessionNamePath)"; then
           rm -f \(legacyPaths)
           printf 'housekeeping=done\\n'
         else
           printf 'housekeeping=failed\\n'
         fi
-        """
-
-        guard case .success(let output) = try await ssh.runCommand(command).answered() else {
-            EsmaLog.terminal.notice("host runtime fact gathering failed; using full provisioning path")
-            return nil
-        }
-
-        var values: [String: String] = [:]
-        for rawLine in output.split(whereSeparator: \.isNewline) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            let parts = line.split(separator: "=", maxSplits: 1)
-            guard parts.count == 2 else { continue }
-            values[String(parts[0])] = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
+        """).get()
+        let values = parseKeyValues(output)
 
         guard values["housekeeping"] == "done" else {
-            EsmaLog.terminal.notice(
-                "host runtime fact gathering housekeeping incomplete; using full provisioning path"
-            )
-            return nil
+            throw AgenTTYHostRuntimeProvisionError.remoteWriteFailed(sessionNamePath)
         }
-        let parsedRuntimePayloadIntegrity = values["payload_integrity"].map { value in
-            value == "ok"
-        }
-        guard
-            let staticAssetsPresent = allChecksPassed(
-                in: values,
-                keyPrefix: "static",
-                expectedCount: staticRequirements.count
-            ),
-            let agentAssetsPresent = allChecksPassed(
-                in: values,
-                keyPrefix: "agent",
-                expectedCount: agentRequirements.count
-            ),
-            let binaryPayloadPresent = allChecksPassed(
-                in: values,
-                keyPrefix: "bin",
-                expectedCount: binaryRequirements.count
-            ),
-            let managedTerminfoPresent = allChecksPassed(
-                in: values,
-                keyPrefix: "ti",
-                expectedCount: terminfoEntryNames.count
-            ),
-            let runtimePayloadIntegrityValid = parsedRuntimePayloadIntegrity
-        else {
-            EsmaLog.terminal.notice(
-                "host runtime fact gathering returned incomplete checks; using full provisioning path"
-            )
-            return nil
+        guard values["payload_integrity"] != nil else {
+            throw AgenTTYHostRuntimeProvisionError.remoteCommandFailed("Host runtime inspection was incomplete.")
         }
 
-        let hostPlatform = values["platform"].flatMap { AgenTTYRemoteHostPlatform(rawValue: $0) }
-        let nonEmpty: (String?) -> String? = { value in
-            value.flatMap { $0.isEmpty ? nil : $0 }
+        func allPresent(_ keyPrefix: String, count: Int) -> Bool {
+            (0..<count).allSatisfy { values["\(keyPrefix)_\($0)"] == "ok" }
         }
-
-        return AgenTTYGatheredHostRuntimeFacts(
-            staticMetadata: AgenTTYInstalledHostRuntimeAssetsMetadata(
-                version: nonEmpty(values["static_version"]),
-                hostPlatform: hostPlatform
-            ),
-            agentAssetsMetadata: AgenTTYInstalledHostRuntimeAssetsMetadata(
-                version: nonEmpty(values["agent_assets_version"]),
-                hostPlatform: hostPlatform
-            ),
-            binaryMetadata: AgenTTYInstalledHostRuntimeBinaryMetadata(
-                runtimeVersion: nonEmpty(values["runtime_version"]),
-                hostPlatform: hostPlatform
-            ),
-            staticAssetsPresent: staticAssetsPresent,
-            agentAssetsPresent: agentAssetsPresent,
-            binaryPayloadPresent: binaryPayloadPresent,
-            managedTerminfoPresent: managedTerminfoPresent,
-            runtimePayloadIntegrityValid: runtimePayloadIntegrityValid,
-            commands: AgenTTYResolvedHostRuntimeCommands(
-                shellPath: nonEmpty(values["shell"]),
-                claudePath: nonEmpty(values["claude"]),
-                codexPath: nonEmpty(values["codex"]),
-                installedShellPath: nonEmpty(values["installed_shell"]),
-                installedClaudePath: nonEmpty(values["installed_claude"]),
-                installedCodexPath: nonEmpty(values["installed_codex"])
-            )
+        return AgenTTYInstalledHostRuntime(
+            hostPlatform: values["platform"].flatMap(AgenTTYRemoteHostPlatform.init(rawValue:)),
+            assetsVersions: Dictionary(uniqueKeysWithValues: assetGroups.compactMap { group in
+                values["\(group.rawValue)_version"].map { (group, $0) }
+            }),
+            presentAssetGroups: Set(assetGroups.filter {
+                allPresent($0.rawValue, count: $0.presenceRequirements.count)
+            }),
+            payloadVersion: values["payload_version"],
+            isPayloadIntact: values["payload_integrity"] == "ok"
+                && allPresent("payload", count: payloadRequirements.count)
+                && allPresent("terminfo", count: requiredManagedTerminfoEntryNames.count),
+            presentWrappers: Set(AgenTTYWrappedCommand.allCases.enumerated().compactMap { index, command in
+                values["wrapper_\(index)"] == "ok" ? command : nil
+            }),
+            shellPath: values["shell"],
+            recordedShellPath: values["installed_shell"],
+            commandPaths: commandPaths(in: values, keyPrefix: ""),
+            recordedCommandPaths: commandPaths(in: values, keyPrefix: "installed_")
         )
+    }
+
+    private static func commandPaths(
+        in values: [String: String],
+        keyPrefix: String
+    ) -> [AgenTTYWrappedCommand: String] {
+        Dictionary(uniqueKeysWithValues: AgenTTYWrappedCommand.allCases.compactMap { command in
+            values["\(keyPrefix)\(command.rawValue)"].map { (command, $0) }
+        })
+    }
+
+    private static let commandLookupScript = """
+    AGENTTY_BIN="$HOME/.agentty/bin"
+
+    resolve_real() {
+      command_name="$1"
+      filtered_path=''
+      old_ifs="$IFS"
+      IFS=':'
+      for entry in $PATH; do
+        if [ "$entry" = "$AGENTTY_BIN" ]; then
+          continue
+        fi
+        if [ -z "$filtered_path" ]; then
+          filtered_path="$entry"
+        else
+          filtered_path="$filtered_path:$entry"
+        fi
+      done
+      IFS="$old_ifs"
+
+      if [ -n "$filtered_path" ]; then
+        PATH="$filtered_path" command -v "$command_name" || true
+      fi
+    }
+
+    shell_path="${SHELL:-}"
+    if [ -z "$shell_path" ]; then
+      shell_path="$(command -v zsh || command -v bash || command -v sh || true)"
+    fi
+
+    printf 'shell=%s\\n' "$shell_path"
+    printf 'claude=%s\\n' "$(resolve_real claude)"
+    printf 'codex=%s\\n' "$(resolve_real codex)"
+    printf 'installed_shell=%s\\n' "$(cat "\(AgenTTYHostRuntime.shellRealpathRemotePath)" 2>/dev/null || true)"
+    printf 'installed_claude=%s\\n' "$(cat "\(AgenTTYHostRuntime.claudeRealpathRemotePath)" 2>/dev/null || true)"
+    printf 'installed_codex=%s\\n' "$(cat "\(AgenTTYHostRuntime.codexRealpathRemotePath)" 2>/dev/null || true)"
+    """
+
+    private static func parseKeyValues(_ output: String) -> [String: String] {
+        var values: [String: String] = [:]
+        for line in output.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: "=", maxSplits: 1)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard parts.count == 2, !parts[1].isEmpty else { continue }
+            values[parts[0]] = parts[1]
+        }
+        return values
     }
 
     private static func presenceCheckScript(
@@ -908,26 +694,6 @@ enum AgenTTYHostRuntimeProvisioner {
             fi
             """
         }.joined(separator: "\n")
-    }
-
-    /// Returns true when every `<prefix>_N` key reported ok, false when any
-    /// reported missing, and nil when the output did not contain all expected
-    /// keys (treated as a gathering failure by callers).
-    private static func allChecksPassed(
-        in values: [String: String],
-        keyPrefix: String,
-        expectedCount: Int
-    ) -> Bool? {
-        var passedCount = 0
-        for index in 0..<expectedCount {
-            guard let status = values["\(keyPrefix)_\(index)"] else {
-                return nil
-            }
-            if status == "ok" {
-                passedCount += 1
-            }
-        }
-        return passedCount == expectedCount
     }
 
     static func writeRemoteFile(
@@ -977,117 +743,49 @@ enum AgenTTYHostRuntimeProvisioner {
         _ = try await ssh.runCommand(command).get()
     }
 
-    static func removeLegacyRemoteFiles(
+    fileprivate static func resolveCommandPaths(
         ssh: SSHClientSession
-    ) async throws {
-        try await removeRemoteFiles(AgenTTYHostRuntime.legacyRemotePaths, ssh: ssh)
+    ) async throws -> [AgenTTYWrappedCommand: String] {
+        let output = try await ssh.runCommand("set -e\n\(commandLookupScript)").get()
+        return commandPaths(in: parseKeyValues(output), keyPrefix: "")
     }
 
-    fileprivate static func resolveHostRuntimeCommands(
+    private static func syncAssetsIfNeeded(
+        _ loadedAssets: AgenTTYLoadedHostRuntimeAssets,
+        installed: AgenTTYInstalledHostRuntime,
+        hostPlatform: AgenTTYRemoteHostPlatform,
         ssh: SSHClientSession
-    ) async throws -> AgenTTYResolvedHostRuntimeCommands {
-        let command = """
-        set -e
-        AGENTTY_BIN="$HOME/.agentty/bin"
-        SHELL_REALPATH_FILE="$HOME/.agentty/state/shell-realpath"
-        CLAUDE_REALPATH_FILE="$HOME/.agentty/state/claude-realpath"
-        CODEX_REALPATH_FILE="$HOME/.agentty/state/codex-realpath"
-
-        resolve_real() {
-          command_name="$1"
-          filtered_path=''
-          old_ifs="$IFS"
-          IFS=':'
-          for entry in $PATH; do
-            if [ "$entry" = "$AGENTTY_BIN" ]; then
-              continue
-            fi
-            if [ -z "$filtered_path" ]; then
-              filtered_path="$entry"
-            else
-              filtered_path="$filtered_path:$entry"
-            fi
-          done
-          IFS="$old_ifs"
-
-          if [ -n "$filtered_path" ]; then
-            PATH="$filtered_path" command -v "$command_name" || true
-          fi
-        }
-
-        shell_path="${SHELL:-}"
-        if [ -z "$shell_path" ]; then
-          shell_path="$(command -v zsh || command -v bash || command -v sh || true)"
-        fi
-
-        printf 'shell=%s\\n' "$shell_path"
-        printf 'claude=%s\\n' "$(resolve_real claude)"
-        printf 'codex=%s\\n' "$(resolve_real codex)"
-        printf 'installed_shell=%s\\n' "$(cat "$SHELL_REALPATH_FILE" 2>/dev/null || true)"
-        printf 'installed_claude=%s\\n' "$(cat "$CLAUDE_REALPATH_FILE" 2>/dev/null || true)"
-        printf 'installed_codex=%s\\n' "$(cat "$CODEX_REALPATH_FILE" 2>/dev/null || true)"
-        """
-        let trimmedOutput = try await ssh.runCommand(command).get()
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        var values: [String: String] = [:]
-        for rawLine in trimmedOutput.split(whereSeparator: \.isNewline) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            let parts = line.split(separator: "=", maxSplits: 1)
-            guard parts.count == 2 else { continue }
-            values[String(parts[0])] = String(parts[1]).trimmingCharacters(
-                in: .whitespacesAndNewlines
-            )
-        }
-
-        return AgenTTYResolvedHostRuntimeCommands(
-            shellPath: values["shell"].flatMap { $0.isEmpty ? nil : $0 },
-            claudePath: values["claude"].flatMap { $0.isEmpty ? nil : $0 },
-            codexPath: values["codex"].flatMap { $0.isEmpty ? nil : $0 },
-            installedShellPath: values["installed_shell"].flatMap { $0.isEmpty ? nil : $0 },
-            installedClaudePath: values["installed_claude"].flatMap { $0.isEmpty ? nil : $0 },
-            installedCodexPath: values["installed_codex"].flatMap { $0.isEmpty ? nil : $0 }
-        )
-    }
-
-    private static func syncStaticAssetsIfNeeded(
-        logLabel: String,
-        loadedAssets: AgenTTYLoadedHostRuntimeAssets,
-        installedMetadata: AgenTTYInstalledHostRuntimeAssetsMetadata,
-        ssh: SSHClientSession,
-        uploader: (AgenTTYLoadedHostRuntimeAssets) async throws -> Void
     ) async throws -> Bool {
-        let assetsVersionMatchesInstalled = loadedAssets.version == installedMetadata.version
-        let assetsPlatformMatchesInstalled = loadedAssets.hostPlatform == installedMetadata.hostPlatform
-        let metadataMatchesInstalled = assetsVersionMatchesInstalled && assetsPlatformMatchesInstalled
-        let remoteAssetsPresent = metadataMatchesInstalled
-            ? try await remoteFilesMatchRequirements(
-                loadedAssets.assets.compactMap { $0.spec.remoteRequirement },
-                ssh: ssh,
-                logLabel: logLabel
-            )
-            : false
-        let staticAssetsCurrent =
-            metadataMatchesInstalled &&
-            remoteAssetsPresent
-
-        EsmaLog.terminal.info(
-            "\(logLabel, privacy: .public) provision start platform=\(loadedAssets.hostPlatform.rawValue, privacy: .public) installed_assets_version=\(installedMetadata.version ?? "none", privacy: .public) target_assets_version=\(loadedAssets.version, privacy: .public)"
-        )
-
-        if staticAssetsCurrent {
-            EsmaLog.terminal.info("\(logLabel, privacy: .public) static assets already current")
+        let group = loadedAssets.group
+        let installedVersion = installed.assetsVersions[group]
+        if installedVersion == loadedAssets.version,
+           installed.hostPlatform == hostPlatform,
+           installed.presentAssetGroups.contains(group) {
+            EsmaLog.terminal.info("\(group.logLabel, privacy: .public) static assets already current")
             return true
         }
 
-        try await uploader(loadedAssets)
+        EsmaLog.terminal.info(
+            "\(group.logLabel, privacy: .public) provision start platform=\(hostPlatform.rawValue, privacy: .public) installed_assets_version=\(installedVersion ?? "none", privacy: .public) target_assets_version=\(loadedAssets.version, privacy: .public)"
+        )
+        for asset in loadedAssets.assets where asset.spec.wrappedCommand == nil {
+            EsmaLog.terminal.info(
+                "host runtime upload asset=\(asset.spec.remotePath, privacy: .public) bytes=\(asset.data.count)"
+            )
+            try await writeRemoteFile(
+                asset.data,
+                remotePath: asset.spec.remotePath,
+                executable: asset.spec.executable,
+                ssh: ssh
+            )
+        }
         try await writeRemoteFile(
             Data(loadedAssets.version.utf8),
-            remotePath: loadedAssets.group.versionRemotePath,
+            remotePath: group.versionRemotePath,
             ssh: ssh
         )
         try await writeRemoteFile(
-            Data(loadedAssets.hostPlatform.rawValue.utf8),
+            Data(hostPlatform.rawValue.utf8),
             remotePath: AgenTTYHostRuntime.hostPlatformRemotePath,
             ssh: ssh
         )
@@ -1096,7 +794,7 @@ enum AgenTTYHostRuntimeProvisioner {
 
     private static func syncRuntimePayloadIfNeeded(
         hostPlatform: AgenTTYRemoteHostPlatform,
-        installedMetadata: AgenTTYInstalledHostRuntimeBinaryMetadata,
+        installed: AgenTTYInstalledHostRuntime,
         ssh: SSHClientSession
     ) async throws {
         let buildFlavor = AgenTTYBuildFlavor.current()
@@ -1106,8 +804,8 @@ enum AgenTTYHostRuntimeProvisioner {
         )
         let integrityManifest = runtimePayloadIntegrityManifest(for: resolvedArtifacts)
         let resolvedMetadataMatchesInstalled =
-            installedMetadata.runtimeVersion == resolvedArtifacts.runtimeVersion &&
-            installedMetadata.hostPlatform == hostPlatform
+            installed.payloadVersion == resolvedArtifacts.runtimeVersion &&
+            installed.hostPlatform == hostPlatform
         if resolvedMetadataMatchesInstalled,
            try await remoteRuntimePayloadMatches(
                integrityManifest: integrityManifest,
@@ -1223,257 +921,32 @@ enum AgenTTYHostRuntimeProvisioner {
     }
 
     private static func sha256Hex(_ data: Data) -> String {
-        SHA256.hash(data: data).map { byte in
-            let value = String(byte, radix: 16)
-            return value.count == 1 ? "0" + value : value
-        }.joined()
+        SHA256.hash(data: data).lowercaseHexString
     }
 
-    private static func resolveHostPlatform(
-        ssh: SSHClientSession,
-        installedMetadata: AgenTTYInstalledHostRuntimeAssetsMetadata
-    ) async throws -> AgenTTYRemoteHostPlatform {
-        if let hostPlatform = installedMetadata.hostPlatform {
-            return hostPlatform
-        }
-        return try await AgenTTYRemoteHostPlatform.detect(ssh: ssh)
-    }
-
-    private static func uploadStaticAssets(
-        _ loadedAssets: AgenTTYLoadedHostRuntimeAssets,
+    private static func syncWrapper(
+        for command: AgenTTYWrappedCommand,
+        data: Data,
+        installed: AgenTTYInstalledHostRuntime,
+        isCurrent: Bool,
         ssh: SSHClientSession
     ) async throws {
-        for asset in loadedAssets.assets {
+        guard let commandPath = installed.commandPaths[command] else {
+            try await removeRemoteFiles([command.wrapperRemotePath, command.realpathRemotePath], ssh: ssh)
             EsmaLog.terminal.info(
-                "host runtime upload asset=\(asset.spec.remotePath, privacy: .public) bytes=\(asset.data.count)"
+                "host agent integration unavailable command=\(command.rawValue, privacy: .public)"
             )
-            try await writeRemoteFile(
-                asset.data,
-                remotePath: asset.spec.remotePath,
-                executable: asset.spec.executable,
-                ssh: ssh
-            )
-        }
-    }
-
-    private static func uploadStaticAgentAssets(
-        _ loadedAssets: AgenTTYLoadedHostRuntimeAssets,
-        ssh: SSHClientSession
-    ) async throws {
-        for asset in loadedAssets.assets where asset.spec.shouldUploadWithStaticAssets {
-            try await writeRemoteFile(
-                asset.data,
-                remotePath: asset.spec.remotePath,
-                executable: asset.spec.executable,
-                ssh: ssh
-            )
-        }
-    }
-
-    private static func syncCommandWrapper(
-        commandName: String,
-        resolvedPath: String?,
-        installedPath: String?,
-        wrapperRemotePath: String,
-        realpathRemotePath: String,
-        asset: AgenTTYLoadedHostRuntimeAsset?,
-        staticAssetsCurrent: Bool,
-        ssh: SSHClientSession
-    ) async throws -> Bool {
-        guard let resolvedPath,
-              !resolvedPath.isEmpty,
-              let asset else {
-            try await removeRemoteFiles(
-                [wrapperRemotePath, realpathRemotePath],
-                ssh: ssh
-            )
-            EsmaLog.terminal.info(
-                "host agent integration unavailable command=\(commandName, privacy: .public)"
-            )
-            return false
+            return
         }
 
-        if installedPath != resolvedPath {
-            try await writeRemoteFile(
-                Data(resolvedPath.utf8),
-                remotePath: realpathRemotePath,
-                ssh: ssh
-            )
+        if installed.recordedCommandPaths[command] != commandPath {
+            try await writeRemoteFile(Data(commandPath.utf8), remotePath: command.realpathRemotePath, ssh: ssh)
         }
-        let wrapperPresent = staticAssetsCurrent
-            ? try await remoteFilesMatchRequirements(
-                [
-                    AgenTTYRemoteFileRequirement(
-                        remotePath: wrapperRemotePath,
-                        executable: true
-                    )
-                ],
-                ssh: ssh,
-                logLabel: "host agent integration wrapper command=\(commandName)"
-            )
-            : false
-        if !staticAssetsCurrent || !wrapperPresent {
-            try await writeRemoteFile(
-                asset.data,
-                remotePath: wrapperRemotePath,
-                executable: true,
-                ssh: ssh
-            )
+        if !isCurrent {
+            try await writeRemoteFile(data, remotePath: command.wrapperRemotePath, executable: true, ssh: ssh)
         }
         EsmaLog.terminal.info(
-            "host agent integration ready command=\(commandName, privacy: .public) realpath=\(resolvedPath, privacy: .public)"
-        )
-        return true
-    }
-
-    private static func remoteFilesMatchRequirements(
-        _ requirements: [AgenTTYRemoteFileRequirement],
-        ssh: SSHClientSession,
-        logLabel: String
-    ) async throws -> Bool {
-        guard !requirements.isEmpty else {
-            return true
-        }
-
-        let checks = requirements.enumerated().map { index, requirement in
-            let testOperator = requirement.executable ? "-x" : "-f"
-            return """
-            if [ \(testOperator) "\(requirement.remotePath)" ]; then
-              printf 'check_\(index)=ok\\n'
-            else
-              printf 'check_\(index)=missing\\n'
-            fi
-            """
-        }.joined(separator: "\n")
-
-        let command = """
-        set +e
-        \(checks)
-        """
-        let output: String
-        switch try await ssh.runCommand(command).answered() {
-        case .success(let value):
-            output = value
-        case .failure(let failure):
-            EsmaLog.terminal.error(
-                "\(logLabel, privacy: .public) presence probe failed error=\(failure.localizedDescription, privacy: .public)"
-            )
-            return false
-        }
-
-        var statuses: [Int: String] = [:]
-        var missingPaths: [String] = []
-        for rawLine in output.split(whereSeparator: \.isNewline) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            let parts = line.split(separator: "=", maxSplits: 1)
-            guard parts.count == 2 else {
-                continue
-            }
-
-            let key = String(parts[0])
-            let status = String(parts[1])
-            guard let index = Int(key.replacingOccurrences(of: "check_", with: "")),
-                  requirements.indices.contains(index) else {
-                continue
-            }
-            statuses[index] = status
-            if status == "missing" {
-                missingPaths.append(requirements[index].remotePath)
-            }
-        }
-
-        guard statuses.count == requirements.count else {
-            EsmaLog.terminal.error(
-                "\(logLabel, privacy: .public) presence probe returned incomplete output expected=\(requirements.count) observed=\(statuses.count)"
-            )
-            return false
-        }
-
-        guard missingPaths.isEmpty else {
-            EsmaLog.terminal.notice(
-                "\(logLabel, privacy: .public) drift detected missing_paths=\(missingPaths.joined(separator: ","), privacy: .public)"
-            )
-            return false
-        }
-        return true
-    }
-
-    private static func installedStaticAssetsMetadata(
-        ssh: SSHClientSession,
-        group: AgenTTYHostRuntimeAssetGroup
-    ) async throws -> AgenTTYInstalledHostRuntimeAssetsMetadata {
-        let command = """
-        printf 'version='
-        cat \(group.versionRemotePath) 2>/dev/null || true
-        printf '\\nplatform='
-        cat \(AgenTTYHostRuntime.hostPlatformRemotePath) 2>/dev/null || true
-        """
-        let output = try await ssh.runCommand(command).get()
-
-        var installedVersion: String?
-        var installedHostPlatform: AgenTTYRemoteHostPlatform?
-
-        for rawLine in output.split(whereSeparator: \.isNewline) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            let parts = line.split(separator: "=", maxSplits: 1)
-            guard parts.count == 2 else { continue }
-
-            let key = String(parts[0])
-            let value = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !value.isEmpty else { continue }
-
-            switch key {
-            case "version":
-                installedVersion = value
-            case "platform":
-                installedHostPlatform = AgenTTYRemoteHostPlatform(rawValue: value)
-            default:
-                continue
-            }
-        }
-
-        return AgenTTYInstalledHostRuntimeAssetsMetadata(
-            version: installedVersion,
-            hostPlatform: installedHostPlatform
-        )
-    }
-
-    private static func installedBinaryRuntimeMetadata(
-        ssh: SSHClientSession
-    ) async throws -> AgenTTYInstalledHostRuntimeBinaryMetadata {
-        let command = """
-        printf 'runtime_version='
-        cat \(AgenTTYHostRuntime.binaryRuntimeVersionRemotePath) 2>/dev/null || true
-        printf '\\nplatform='
-        cat \(AgenTTYHostRuntime.hostPlatformRemotePath) 2>/dev/null || true
-        """
-        let output = try await ssh.runCommand(command).get()
-
-        var installedRuntimeVersion: String?
-        var installedHostPlatform: AgenTTYRemoteHostPlatform?
-
-        for rawLine in output.split(whereSeparator: \.isNewline) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            let parts = line.split(separator: "=", maxSplits: 1)
-            guard parts.count == 2 else { continue }
-
-            let key = String(parts[0])
-            let value = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !value.isEmpty else { continue }
-
-            switch key {
-            case "runtime_version":
-                installedRuntimeVersion = value
-            case "platform":
-                installedHostPlatform = AgenTTYRemoteHostPlatform(rawValue: value)
-            default:
-                continue
-            }
-        }
-
-        return AgenTTYInstalledHostRuntimeBinaryMetadata(
-            runtimeVersion: installedRuntimeVersion,
-            hostPlatform: installedHostPlatform
+            "host agent integration ready command=\(command.rawValue, privacy: .public) realpath=\(commandPath, privacy: .public)"
         )
     }
 }
@@ -1492,13 +965,10 @@ enum AgenTTYNotificationHostProvisioner {
             "notifications host wrote notify.json expires_at=\(relaySession.expiresAtEpochSeconds)"
         )
 
-        let resolvedCommands = try await AgenTTYHostRuntimeProvisioner.resolveHostRuntimeCommands(
-            ssh: ssh
-        )
-
+        let commandPaths = try await AgenTTYHostRuntimeProvisioner.resolveCommandPaths(ssh: ssh)
         return AgenTTYNotificationProvisionResult(
-            claudeInstalled: resolvedCommands.claudePath != nil,
-            codexInstalled: resolvedCommands.codexPath != nil
+            claudeInstalled: commandPaths[.claude] != nil,
+            codexInstalled: commandPaths[.codex] != nil
         )
     }
 

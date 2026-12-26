@@ -5,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::models::{AnalyticsValidationError, InternalRequestValidationError, TimestampField};
+use crate::models::{AnalyticsValidationError, InternalRequestValidationError};
 
 #[derive(Debug, Error)]
 pub enum PushSendError {
@@ -178,78 +178,13 @@ impl From<PushSendError> for ApiError {
 
 impl From<InternalRequestValidationError> for ApiError {
     fn from(error: InternalRequestValidationError) -> Self {
-        match error {
-            InternalRequestValidationError::InvalidCallIdentity => {
-                Self::bad_request("call_id and host_id must be UUIDs.")
-            }
-            InternalRequestValidationError::ReservedApsPayloadKey => {
-                Self::bad_request("custom_data may not contain reserved key aps.")
-            }
-            InternalRequestValidationError::NonPositiveTimestamp(field) => match field {
-                TimestampField::ExpiresAt => Self::bad_request("expires_at must be positive."),
-                TimestampField::Expiration => Self::bad_request("expiration must be positive."),
-                TimestampField::Timestamp => Self::bad_request("timestamp must be positive."),
-                TimestampField::StaleDate => Self::bad_request("stale_date must be positive."),
-                TimestampField::DismissalDate => {
-                    Self::bad_request("dismissal_date must be positive.")
-                }
-            },
-            InternalRequestValidationError::ContentStateMustBeObject => {
-                Self::bad_request("content_state must be a JSON object.")
-            }
-        }
+        Self::bad_request(format!("{error}."))
     }
 }
 
 impl From<AnalyticsValidationError> for ApiError {
     fn from(error: AnalyticsValidationError) -> Self {
-        match error {
-            AnalyticsValidationError::EmptyEventBatch => {
-                Self::bad_request("Analytics batch must contain at least one event.")
-            }
-            AnalyticsValidationError::NonPositiveOriginalPurchaseDate => {
-                Self::bad_request("original_purchase_date_epoch_seconds must be positive.")
-            }
-            AnalyticsValidationError::UnsupportedBundle => {
-                Self::bad_request("Analytics ingestion requires the main production bundle.")
-            }
-            AnalyticsValidationError::UnsupportedFlavor => {
-                Self::bad_request("Analytics ingestion requires the main flavor.")
-            }
-            AnalyticsValidationError::NonPositiveEventTimestamp => {
-                Self::bad_request("Analytics event timestamps must be positive.")
-            }
-            AnalyticsValidationError::UnsupportedPayloadVersion(_) => {
-                Self::bad_request("Analytics payload_version is unsupported.")
-            }
-            AnalyticsValidationError::PayloadMustBeObject => {
-                Self::bad_request("Analytics event payloads must be JSON objects.")
-            }
-            AnalyticsValidationError::InvalidAccessStatePayload => {
-                Self::bad_request("Analytics access-state payload is invalid.")
-            }
-            AnalyticsValidationError::InvalidAppSessionPayload => {
-                Self::bad_request("Analytics app-session payload is invalid.")
-            }
-            AnalyticsValidationError::InvalidAccessStateSnapshotPayload => {
-                Self::bad_request("Analytics access-state snapshot payload is invalid.")
-            }
-            AnalyticsValidationError::InvalidSshSessionPayload => {
-                Self::bad_request("Analytics SSH session payload is invalid.")
-            }
-            AnalyticsValidationError::InvalidPurchaseFlowPayload => {
-                Self::bad_request("Analytics purchase-flow payload is invalid.")
-            }
-            AnalyticsValidationError::InvalidHostSetupPayload { .. } => {
-                Self::bad_request("Analytics host-setup payload is invalid.")
-            }
-            AnalyticsValidationError::InvalidPaywallPayload => {
-                Self::bad_request("Analytics paywall payload is invalid.")
-            }
-            AnalyticsValidationError::InvalidKeyMaterialPayload => {
-                Self::bad_request("Analytics key-material payload is invalid.")
-            }
-        }
+        Self::bad_request(error.to_string())
     }
 }
 

@@ -42,14 +42,16 @@ struct ShortcutCommandTests {
             reuseRightmostWorkingDirectory: false
         )
 
-        #expect(script.contains("MAX_SHELL_COUNT=1"))
-        #expect(script.contains("already has the maximum number of shells"))
+        #expect(script.contains("MAX_SHELL_COUNT=1\n"))
+        #expect(script.contains(#"-ge "$MAX_SHELL_COUNT""#))
     }
 
     @Test
     func foregroundCommandsRemainOrderedUntilCompleted() async throws {
         let flavor = AgenTTYBuildFlavor.dev
-        let defaults = UserDefaults(suiteName: "ShortcutCommandTests-\(UUID().uuidString)")!
+        let suite = "ShortcutCommandTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         let materialStore = AgenTTYSSHKeyMaterialStore(flavor: flavor)
         let context = AgenTTYShortcutExecutionContext(
             hostStore: AgenTTYHostStore(userDefaults: defaults, flavor: flavor),
@@ -60,25 +62,25 @@ struct ShortcutCommandTests {
         )
         let hostID = UUID()
 
-        let firstTask = Task { @MainActor in
+        let firstTask = Task.immediate { @MainActor in
             try await context.enqueueForegroundCommand("first", hostID: hostID)
         }
-        await Task.yield()
-        let firstID = context.pendingForegroundCommand?.id
-        let secondTask = Task { @MainActor in
+        let secondTask = Task.immediate { @MainActor in
             try await context.enqueueForegroundCommand("second", hostID: hostID)
         }
-        await Task.yield()
+        defer {
+            firstTask.cancel()
+            secondTask.cancel()
+        }
 
-        #expect(context.pendingForegroundCommand?.command == "first")
-        if let firstID {
-            context.completeForegroundCommand(id: firstID, succeeded: true)
-        }
+        let first = try #require(context.pendingForegroundCommand)
+        try #require(first.command == "first")
+        context.completeForegroundCommand(id: first.id, succeeded: true)
+        let second = try #require(context.pendingForegroundCommand)
+        try #require(second.command == "second")
+        context.completeForegroundCommand(id: second.id, succeeded: true)
+        #expect(context.pendingForegroundCommand == nil)
         try await firstTask.value
-        #expect(context.pendingForegroundCommand?.command == "second")
-        if let secondID = context.pendingForegroundCommand?.id {
-            context.completeForegroundCommand(id: secondID, succeeded: true)
-        }
         try await secondTask.value
     }
 }

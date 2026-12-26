@@ -27,7 +27,7 @@
       "kind": "remote",
       "repository": "https://github.com/emileberhard/SpeechKit.git",
       "version": {
-        "version": "0.12.0",
+        "version": "0.17.1",
       },
     }, {
       "kind": "remote",
@@ -36,17 +36,8 @@
         "revision": "ee3fd9f859d446c4f35ff768d9d79da864ae5e97",
       },
     }, {
-      "kind": "remote",
-      "repository": "https://github.com/getsentry/sentry-cocoa.git",
-      "version": {
-        "version": "9.36.1",
-      },
-    }, {
-      "kind": "remote",
-      "repository": "https://github.com/huggingface/AnyLanguageModel.git",
-      "version": {
-        "version": "1.1.0",
-      },
+      "kind": "local",
+      "path": "Packages/Sentry",
     },
   ],
   "files": [
@@ -158,6 +149,7 @@
                 { "path": "ChaCha20Poly1305TransportTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "ContractFixtureTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "DictationErrorPresentationTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
+                { "path": "DictationInterruptionTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "DictationLibraryPolicyTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "DictationLibraryPublicationTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "HardwareKeyMappingTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
@@ -172,7 +164,6 @@
                 { "path": "SSHKeyImportRSATests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "SSHTransportProtectionTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
                 { "path": "TerminalConnectionLifecycleTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
-                { "path": "TopStatusChromeLifecycleTests.swift", "target-membership": [ "AgenTTY-iOS-Tests/compile-sources" ] },
               ],
             },
           ],
@@ -247,9 +238,6 @@
       ],
       "package-product-members": [
         {
-          "product-name": "AnyLanguageModel",
-          "build-phase": { "build-phase": "frameworks" },
-        }, {
           "product-name": "Crypto",
           "build-phase": { "build-phase": "frameworks" },
         }, {
@@ -333,9 +321,6 @@
       ],
       "package-product-members": [
         {
-          "product-name": "AnyLanguageModel",
-          "build-phase": { "build-phase": "frameworks" },
-        }, {
           "product-name": "Crypto",
           "build-phase": { "build-phase": "frameworks" },
         }, {
@@ -465,9 +450,6 @@
       ],
       "package-product-members": [
         {
-          "product-name": "AnyLanguageModel",
-          "build-phase": { "build-phase": "frameworks" },
-        }, {
           "product-name": "Crypto",
           "build-phase": { "build-phase": "frameworks" },
         }, {

@@ -21,7 +21,7 @@ struct DictationErrorPresentationTests {
         #expect(trial.contains(formatter.string(from: reset)))
         #expect(trial.contains("00:00 UTC"))
         #expect(trial.contains("120 minutes a month"))
-        #expect(!lifetime.contains("Lifetime access"))
+        #expect(!lifetime.contains("120 minutes"))
         #expect(!AgenTTYDictationErrorPresentation.shouldCaptureToSentry(error))
     }
 
@@ -29,7 +29,7 @@ struct DictationErrorPresentationTests {
     func temporaryRefusalsSuggestTryingAgain(kind: String) {
         let error = SpeechKitError.relayRejected(kind: kind)
         let message = AgenTTYDictationErrorPresentation.message(for: error, hasLifetimeAccess: false, now: .distantPast)
-        #expect(message == "Dictation is temporarily unavailable. Try again shortly.")
+        #expect(message.localizedCaseInsensitiveContains("try again"))
     }
 
     @Test

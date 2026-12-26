@@ -98,22 +98,6 @@ nonisolated struct Poly1305 {
     mutating func update(_ bytes: [UInt8]) {
         var index = bytes.startIndex
 
-        // Top up a partially filled block first.
-        if partialBlockCount > 0 {
-            let wanted = min(Poly1305.blockByteCount - partialBlockCount, bytes.count)
-            for offset in 0..<wanted {
-                partialBlock[partialBlockCount + offset] = bytes[index + offset]
-            }
-            partialBlockCount += wanted
-            index += wanted
-
-            // Still short of a block, which means `bytes` is exhausted.
-            guard partialBlockCount == Poly1305.blockByteCount else { return }
-
-            accumulate(partialBlock, at: 0, isFinalBlock: false)
-            partialBlockCount = 0
-        }
-
         // Whole blocks are consumed straight out of the caller's array.
         while bytes.endIndex - index >= Poly1305.blockByteCount {
             accumulate(bytes, at: index, isFinalBlock: false)

@@ -2,11 +2,6 @@ import Foundation
 import Testing
 @testable import AgenTTY_iOS
 
-func analyticsJSONObject<T: Encodable>(_ value: T) throws -> [String: Any] {
-    let encoded = try AgenTTYAnalyticsCodec.makeEncoder().encode(value)
-    return try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-}
-
 func requestBodyData(from request: URLRequest) -> Data? {
     if let httpBody = request.httpBody {
         return httpBody
@@ -36,11 +31,6 @@ func requestBodyData(from request: URLRequest) -> Data? {
     return data
 }
 
-func jsonObject(from request: URLRequest) throws -> [String: Any] {
-    let body = try #require(requestBodyData(from: request))
-    return try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
-}
-
 func makeJSONResponse(
     url: URL,
     statusCode: Int,
@@ -65,11 +55,11 @@ func makeRequestHandlerURLSession(
     return URLSession(configuration: sessionConfiguration)
 }
 
-final class AnalyticsClientTestTransport: @unchecked Sendable {
+final class ClientTestTransport: @unchecked Sendable {
     typealias Handler = @Sendable (
         URLRequest,
         Data?,
-        AnalyticsClientTestTransport
+        ClientTestTransport
     ) throws -> (HTTPURLResponse, Data)
 
     private let lock = NSLock()
@@ -126,61 +116,6 @@ final class AnalyticsClientTestTransport: @unchecked Sendable {
             headerFields: nil
         )!
         return (response, Data())
-    }
-}
-
-final class PairingClientTestTransport: @unchecked Sendable {
-    typealias Handler = @Sendable (
-        URLRequest,
-        PairingClientTestTransport
-    ) throws -> (HTTPURLResponse, Data)
-
-    private let lock = NSLock()
-    private let handler: Handler
-    private var claimAttemptCountStorage = 0
-    private var ensureDeviceIdentityCallCountStorage = 0
-    private var requestsStorage: [URLRequest] = []
-
-    init(handler: @escaping Handler) {
-        self.handler = handler
-    }
-
-    var claimAttemptCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return claimAttemptCountStorage
-    }
-
-    var ensureDeviceIdentityCallCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return ensureDeviceIdentityCallCountStorage
-    }
-
-    var requests: [URLRequest] {
-        lock.lock()
-        defer { lock.unlock() }
-        return requestsStorage
-    }
-
-    func incrementClaimAttemptCount() -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        claimAttemptCountStorage += 1
-        return claimAttemptCountStorage
-    }
-
-    func incrementEnsureDeviceIdentityCallCount() {
-        lock.lock()
-        ensureDeviceIdentityCallCountStorage += 1
-        lock.unlock()
-    }
-
-    func handle(_ request: URLRequest) throws -> (HTTPURLResponse, Data) {
-        lock.lock()
-        requestsStorage.append(request)
-        lock.unlock()
-        return try handler(request, self)
     }
 }
 

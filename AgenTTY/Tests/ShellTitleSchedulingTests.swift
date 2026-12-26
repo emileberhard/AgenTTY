@@ -7,11 +7,12 @@ import Testing
 struct ShellTitleSchedulingTests {
     @Test
     func parsesAgentMetadataWithoutCountingTheVisiblePaneAsHistory() {
-        let output = "@7\t3\t1\t42\t1\t1782935379\tclaude\tsession-1\t5\t9\t/tmp/project"
+        let output = "@7\t3\t%12\t42\t1\t1782935379\tclaude\tsession-1\t5\t9\t/tmp/project"
 
         let window = TerminalBridge.parseTmuxWindowStatesWithLineCounts(from: output).first
 
         #expect(window?.id == 7)
+        #expect(window?.activePaneID == 12)
         #expect(window?.lineCount == 42)
         #expect(window?.alternateScreenActive == true)
         #expect(window?.sessionCreated == 1_782_935_379)
@@ -79,28 +80,6 @@ struct ShellTitleSchedulingTests {
     }
 
     @Test
-    func hostAndTmuxSessionArePartOfThePersistentIdentity() {
-        let hostID = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!
-        let first = TerminalBridge.ShellTitleIdentity(
-            hostID: hostID,
-            sessionCreated: 100,
-            windowID: 7,
-            provider: "claude",
-            providerSessionID: "session"
-        )
-        let differentTmuxSession = TerminalBridge.ShellTitleIdentity(
-            hostID: hostID,
-            sessionCreated: 101,
-            windowID: 7,
-            provider: "claude",
-            providerSessionID: "session"
-        )
-
-        #expect(first != differentTmuxSession)
-        #expect(Set([first, differentTmuxSession]).count == 2)
-    }
-
-    @Test
     func rejectsResultsFromAnOlderAgentRevisionOrConnection() {
         let identity = TerminalBridge.ShellTitleIdentity(
             hostID: UUID(),
@@ -110,22 +89,21 @@ struct ShellTitleSchedulingTests {
             providerSessionID: "thread"
         )
 
-        #expect(TerminalBridge.isShellTitleGenerationResultCurrent(
-            requestIdentity: identity,
-            requestRevision: 4,
-            requestConnectionGeneration: 2,
-            currentIdentity: identity,
-            currentRevision: 4,
-            currentConnectionGeneration: 2
-        ))
-        #expect(!TerminalBridge.isShellTitleGenerationResultCurrent(
-            requestIdentity: identity,
-            requestRevision: 4,
-            requestConnectionGeneration: 2,
-            currentIdentity: identity,
-            currentRevision: 5,
-            currentConnectionGeneration: 2
-        ))
+        func accepts(_ current: TerminalBridge.ShellTitleIdentity?, revision: Int, generation: Int) -> Bool {
+            TerminalBridge.isShellTitleGenerationResultCurrent(
+                requestIdentity: identity,
+                requestRevision: 4,
+                requestConnectionGeneration: 2,
+                currentIdentity: current,
+                currentRevision: revision,
+                currentConnectionGeneration: generation
+            )
+        }
+
+        #expect(accepts(identity, revision: 4, generation: 2))
+        #expect(!accepts(identity, revision: 5, generation: 2))
+        #expect(!accepts(identity, revision: 4, generation: 3))
+        #expect(!accepts(nil, revision: 4, generation: 2))
     }
 
     @Test

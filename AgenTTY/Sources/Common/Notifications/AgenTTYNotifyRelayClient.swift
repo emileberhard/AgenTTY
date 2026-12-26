@@ -35,16 +35,10 @@ private struct AgenTTYDeviceRegistrationRequest: Codable, Sendable {
 
 nonisolated enum AgenTTYRelayConfiguration {
     private static let defaultBaseURL = AgenTTYBuildConfiguration.relayURL
-    // Remove the legacy override key after the renamed backend build is distributed.
-    private static let baseURLOverrideEnvironmentKeys = [
-        "AGENTTY_BACKEND_URL",
-        "AGENTTY_NOTIFY_RELAY_URL",
-    ]
+    private static let baseURLOverrideEnvironmentKey = "AGENTTY_BACKEND_URL"
 
     static let baseURL: URL = {
-        guard let rawValue = baseURLOverrideEnvironmentKeys.lazy
-            .compactMap({ ProcessInfo.processInfo.environment[$0] })
-            .first,
+        guard let rawValue = ProcessInfo.processInfo.environment[baseURLOverrideEnvironmentKey],
               let overrideURL = URL(string: rawValue),
               isAllowedOverrideURL(overrideURL) else {
             return defaultBaseURL

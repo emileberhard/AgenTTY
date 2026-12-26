@@ -94,31 +94,23 @@ final class AgenTTYShortcutExecutionContext: Sendable {
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                self?.cancelForegroundCommand(id: request.id)
+                self?.resumeForegroundCommand(id: request.id, with: .failure(CancellationError()))
             }
         }
     }
 
     func completeForegroundCommand(id: UUID, succeeded: Bool) {
-        guard let index = pendingForegroundCommands.firstIndex(where: { $0.request.id == id }) else {
-            return
-        }
-        let pendingCommand = pendingForegroundCommands.remove(at: index)
-        if succeeded {
-            pendingCommand.continuation.resume()
-        } else {
-            pendingCommand.continuation.resume(
-                throwing: AgenTTYRunShellCommandIntentError.foregroundShellFailed
-            )
-        }
+        resumeForegroundCommand(
+            id: id,
+            with: succeeded ? .success(()) : .failure(AgenTTYRunShellCommandIntentError.foregroundShellFailed)
+        )
     }
 
-    private func cancelForegroundCommand(id: UUID) {
+    private func resumeForegroundCommand(id: UUID, with result: Result<Void, Error>) {
         guard let index = pendingForegroundCommands.firstIndex(where: { $0.request.id == id }) else {
             return
         }
-        let pendingCommand = pendingForegroundCommands.remove(at: index)
-        pendingCommand.continuation.resume(throwing: CancellationError())
+        pendingForegroundCommands.remove(at: index).continuation.resume(with: result)
     }
 }
 
@@ -319,8 +311,6 @@ struct AgenTTYRunShellCommandIntent: AppIntent {
                     throw AgenTTYRunShellCommandIntentError.commandFailed(failure)
                 case .disconnected(let outcome):
                     throw AgenTTYRunShellCommandIntentError.connectionFailed(outcome.rawReason)
-                case .sessionUnavailable:
-                    throw AgenTTYRunShellCommandIntentError.connectionFailed("SSH session unavailable")
                 }
             } catch is CancellationError {
                 throw CancellationError()

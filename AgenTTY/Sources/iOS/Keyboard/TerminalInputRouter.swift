@@ -9,11 +9,10 @@ import UIKit
 @MainActor
 protocol TerminalInputSink: AnyObject {
     func sendTerminalBytes(_ bytes: [UInt8])
-    func insertDictationText(_ text: String, fallbackBytes: [UInt8])
+    var dictationDestination: TerminalBridge.DictationDestination? { get }
     func insertClipboardText(_ text: String, fallbackBytes: [UInt8])
     func insertClipboardImages(_ imagePayloads: [TerminalClipboardImagePayload], fallbackBytes: [UInt8])
     func insertClipboardFiles(_ fileProviders: [any TerminalClipboardItemProvider], fallbackBytes: [UInt8])
-    func captureDictationShellContext(maxLines: Int) async -> String?
     func setDirectionalPadCursorStyle(active: Bool)
     func dismissConnectionRecovery()
     func retryActiveConnection()
@@ -40,11 +39,13 @@ extension TerminalInputSink {
 
 enum AgenTTYDictationAlert: Equatable {
     case microphoneAccessOff
+    case manualPaste(String)
     case failed(String)
 
     var title: String {
         switch self {
         case .microphoneAccessOff: "Microphone Access Off"
+        case .manualPaste: String(localized: "Copy Dictation?")
         case .failed: "Dictation Error"
         }
     }
@@ -52,6 +53,7 @@ enum AgenTTYDictationAlert: Equatable {
     var message: String {
         switch self {
         case .microphoneAccessOff: "Allow microphone access in Settings to use dictation."
+        case .manualPaste: String(localized: "AgenTTY couldn’t confirm the paste in the original shell. Check it before pasting manually.")
         case .failed(let message): message
         }
     }
@@ -82,7 +84,7 @@ final class TerminalInputRouter {
     @ObservationIgnored
     private weak var sink: (any TerminalInputSink)?
     @ObservationIgnored
-    private var realtimeAudioCapture: AgenTTYRealtimeAudioCapture?
+    private var realtimeAudioCapture: (any DictationAudioCapture)?
     @ObservationIgnored
     private var realtimeDictation: RealtimeDictation?
     @ObservationIgnored
@@ -90,7 +92,9 @@ final class TerminalInputRouter {
     @ObservationIgnored
     private var realtimeRecordingStore: DictationRecordingStore<String>?
     @ObservationIgnored
-    private var activeDictationCapture: AgenTTYDictationLibrary.Capture?
+    private var activeDictationCapture: (
+        capture: AgenTTYDictationLibrary.Capture, destination: TerminalBridge.DictationDestination?
+    )?
     @ObservationIgnored
     private var libraryAccountMonitor: Task<Void, Never>?
     @ObservationIgnored
@@ -108,15 +112,27 @@ final class TerminalInputRouter {
     @ObservationIgnored
     private let audioSessionBoundary: any DictationAudioSessionBoundary
     @ObservationIgnored
+    private let dictationLibrary: AgenTTYDictationLibrary
+    @ObservationIgnored
+    private let dictationBackend: @MainActor () throws -> AgenTTYDictation.Backend
+    @ObservationIgnored
+    private let makeAudioCapture: @MainActor (_ sampleRate: Int) -> any DictationAudioCapture
+    @ObservationIgnored
     private var isDirectionalPadCursorStyleActive = false
     @ObservationIgnored
     private let clipboardPayloadProvider: @MainActor () async -> TerminalClipboardPastePayload?
 
     init(
         audioSessionBoundary: any DictationAudioSessionBoundary = SystemDictationAudioSessionBoundary(),
+        dictationLibrary: AgenTTYDictationLibrary = .shared,
+        dictationBackend: @escaping @MainActor () throws -> AgenTTYDictation.Backend = AgenTTYDictation.currentBackend,
+        makeAudioCapture: @escaping @MainActor (_ sampleRate: Int) -> any DictationAudioCapture = AgenTTYRealtimeAudioCapture.init(sampleRate:),
         clipboardPayloadProvider: @escaping @MainActor () async -> TerminalClipboardPastePayload? = TerminalClipboard.generalPastePayload
     ) {
         self.audioSessionBoundary = audioSessionBoundary
+        self.dictationLibrary = dictationLibrary
+        self.dictationBackend = dictationBackend
+        self.makeAudioCapture = makeAudioCapture
         self.clipboardPayloadProvider = clipboardPayloadProvider
     }
 
@@ -132,56 +148,46 @@ final class TerminalInputRouter {
     }
 
     func handleKeyAction(_ action: KeyAction, keyboardState: KeyboardState) {
-        if keyboardState.shouldHandleModifierAction(action) {
-            guard let modifier = action.modifierKey else {
-                preconditionFailure("modifier action expected a concrete modifier key")
-            }
+        if let modifier = action.modifierKey {
             keyboardState.handleModifierTap(modifier)
             return
         }
 
-        keyboardState.markHeldModifierUsage()
-        let activeModifiers = keyboardState.activeChordModifiers
-
+        keyboardState.cancelPendingModifierTaps()
+        let modifiers = keyboardState.activeChordModifiers
         switch action {
         case .character(let char):
-            let payload = characterBytes(for: char, keyboardState: keyboardState, modifiers: activeModifiers)
-            if shouldHandleClipboardPaste(for: char, modifiers: activeModifiers) {
-                let fallbackBytes = payload
-                resolveAndHandleClipboardPaste(fallbackBytes: fallbackBytes)
-                keyboardState.consumeOneShotModifiers(activeModifiers)
-                return
-            }
-            sendBytes(payload)
-            keyboardState.consumeOneShotModifiers(activeModifiers)
-
-        case .backspace, .enter, .space, .tab, .escape, .arrowUp, .arrowDown, .arrowRight, .arrowLeft:
-            if let payload = nonCharacterBytes(for: action, modifiers: activeModifiers) {
+            let payload = TerminalParityKeyEncoder.encodeCharacter(
+                char, isUppercase: keyboardState.isUppercase, modifiers: modifiers
+            )
+            if shouldHandleClipboardPaste(for: char, modifiers: modifiers) {
+                resolveAndHandleClipboardPaste(fallbackBytes: payload)
+            } else {
                 sendBytes(payload)
             }
-            keyboardState.consumeOneShotModifiers(activeModifiers)
-
-        case .shift, .ctrl, .alt:
-            // Handled by modifier state logic before the switch; kept for exhaustiveness.
-            break
-
-        case .directionPad:
-            // Directional pad emits concrete arrow actions and should not route directly.
-            break
-
         case .symbolLayer:
             keyboardState.toggleSymbols()
-            keyboardState.consumeOneShotModifiers(activeModifiers)
-
         case .dictation:
-            keyboardState.consumeOneShotModifiers(activeModifiers)
+            keyboardState.consumeShift()
             handleDictationTap()
+            return
+        case .directionPad:
+            // Directional pad emits concrete arrow actions and should not route directly.
+            return
+        case .backspace, .enter, .space, .tab, .escape, .arrowUp, .arrowDown, .arrowRight, .arrowLeft:
+            if let payload = nonCharacterBytes(for: action, modifiers: modifiers) {
+                sendBytes(payload)
+            }
+        case .shift, .ctrl, .alt:
+            // Handled by modifier state logic before the switch; kept for exhaustiveness.
+            return
         }
+        keyboardState.consumeShift()
     }
 
     /// Routes a single hardware-keyboard event (iPad Magic Keyboard etc.) into the
     /// existing terminal byte encoder. Bypasses `KeyboardState` entirely: the
-    /// slide-chord, one-shot and shift-state machinery is virtual-keyboard-specific,
+    /// slide-chord and shift-state machinery is virtual-keyboard-specific,
     /// and hardware keystrokes already arrive with explicit modifier flags.
     ///
     /// Cmd+V is handled separately via `UIKeyCommand` → `paste(_:)` on
@@ -218,10 +224,6 @@ final class TerminalInputRouter {
 
     // MARK: - Private
 
-    private func characterBytes(for char: String, keyboardState: KeyboardState, modifiers: Set<ModifierKey>) -> [UInt8] {
-        TerminalParityKeyEncoder.encodeCharacter(char, isUppercase: keyboardState.isUppercase, modifiers: modifiers)
-    }
-
     private func nonCharacterBytes(for action: KeyAction, modifiers: Set<ModifierKey>) -> [UInt8]? {
         if keyboardEncodingMode == .defaultShortcuts,
            let shortcutBytes = customShortcutBytes(for: action, modifiers: modifiers) {
@@ -231,12 +233,8 @@ final class TerminalInputRouter {
     }
 
     private func customShortcutBytes(for action: KeyAction, modifiers: Set<ModifierKey>) -> [UInt8]? {
-        let hasShift = modifiers.contains(.shift)
-        let hasAlt = modifiers.contains(.alt)
-        let hasCtrl = modifiers.contains(.ctrl)
-
         // Option+Left/Right mirrors Mac terminal word navigation.
-        if hasAlt, !hasCtrl, !hasShift {
+        if modifiers == [.alt] {
             switch action {
             case .arrowLeft:
                 return [0x1B, 0x62] // ESC b
@@ -248,7 +246,7 @@ final class TerminalInputRouter {
         }
 
         // Ctrl/Command+Left/Right jumps to line start/end in readline-style shells.
-        if hasCtrl, !hasAlt, !hasShift {
+        if modifiers == [.ctrl] {
             switch action {
             case .backspace:
                 return [0x15] // Ctrl+U delete-to-start-of-line
@@ -262,13 +260,6 @@ final class TerminalInputRouter {
         }
 
         return nil
-    }
-
-    private func utf8Bytes(for text: String) -> [UInt8] {
-        let normalized = text
-            .replacingOccurrences(of: "\r\n", with: "\r")
-            .replacingOccurrences(of: "\n", with: "\r")
-        return Array(normalized.utf8)
     }
 
     private func sendBytes(_ bytes: [UInt8]) {
@@ -302,19 +293,8 @@ final class TerminalInputRouter {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let payload = await clipboardPayloadProvider()
-            handleClipboardPastePayload(payload, fallbackBytes: fallbackBytes)
+            sink?.applyClipboardPastePayload(payload, fallbackBytes: fallbackBytes)
         }
-    }
-
-    private func handleClipboardPastePayload(
-        _ payload: TerminalClipboardPastePayload?,
-        fallbackBytes: [UInt8]
-    ) {
-        guard let sink else {
-            sendBytes(fallbackBytes)
-            return
-        }
-        sink.applyClipboardPastePayload(payload, fallbackBytes: fallbackBytes)
     }
 
     private func handleDictationTap() {
@@ -338,8 +318,9 @@ final class TerminalInputRouter {
 
     private func beginArmingDictation() {
         isDictationArming = true
+        let destination = sink?.dictationDestination
         Task(priority: .userInitiated) { @MainActor [weak self] in
-            await self?.startDictation()
+            await self?.startDictation(destination: destination)
         }
     }
 
@@ -351,7 +332,7 @@ final class TerminalInputRouter {
     private func beginStoppingDictation(_ ending: DictationCaptureEnd) {
         guard let audioCapture = realtimeAudioCapture,
               let writer = realtimeRecordingWriter,
-              let capture = activeDictationCapture,
+              let (capture, destination) = activeDictationCapture,
               let store = realtimeRecordingStore else { return }
         let dictation = realtimeDictation
         let generation = dictationGeneration
@@ -368,7 +349,7 @@ final class TerminalInputRouter {
         deactivateAudioSession()
 
         dictationProcessingTask = Task(priority: .userInitiated) { @MainActor [self] in
-            async let originalSealed: Void = AgenTTYDictationLibrary.shared.finishOriginal(capture)
+            async let originalSealed: Void = dictationLibrary.finishOriginal(capture)
             var recording: DictationRecording<String>?
             var messages: [String] = []
             defer {
@@ -393,7 +374,8 @@ final class TerminalInputRouter {
                     )
                 } else {
                     guard let recording else { throw SpeechKitError.invalidRequest("Dictation recording is unavailable") }
-                    let context = capture.backend.promptFormat == .unsupported ? nil : await captureDictationShellContext()
+                    let context = capture.backend.promptFormat == .unsupported ? nil :
+                        Self.normalizeDictationShellContext(await destination?.captureContext(maxLines: Self.dictationShellContextLineCount))
                     let instructions = Self.dictationInstructions(for: capture.backend, shellContext: context)
                     let engine = try await AgenTTYBatchTranscription.engine(for: capture.backend.model)
                     let audio = try await recording.transcriptionAudio(maximumByteCount: engine.maximumAudioByteCount)
@@ -408,20 +390,18 @@ final class TerminalInputRouter {
                         contextWasUsed: context != nil
                     )
                 }
-                await AgenTTYDictationLibrary.shared.record(
+                await dictationLibrary.record(
                     capture, text: output.text, kind: output.kind, model: output.model,
                     contextWasUsed: output.contextWasUsed
                 )
                 guard generation == dictationGeneration else { throw DictationLibraryError.accountChanged }
                 let text = output.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty {
-                    let fallbackBytes = utf8Bytes(for: text)
-                    if let sink { sink.insertDictationText(text, fallbackBytes: fallbackBytes) }
-                    else { sendBytes(fallbackBytes) }
+                if !text.isEmpty, await destination?.insert(text) != true, generation == dictationGeneration {
+                    dictationAlert = .manualPaste(text)
                 }
             } catch {
                 await dictation?.cancel()
-                await AgenTTYDictationLibrary.shared.record(
+                await dictationLibrary.record(
                     capture, text: error is CancellationError ? "cancelled" : String(reflecting: type(of: error)),
                     kind: .failure, model: capture.backend.libraryIdentifier, contextWasUsed: false
                 )
@@ -442,7 +422,7 @@ final class TerminalInputRouter {
         }
     }
 
-    private func startDictation() async {
+    private func startDictation(destination: TerminalBridge.DictationDestination?) async {
         let permissionWasDenied = audioSessionBoundary.recordPermission == .denied
         guard await ensureMicrophonePermission() else {
             isDictationArming = false
@@ -453,10 +433,10 @@ final class TerminalInputRouter {
         var writer: DictationRecordingWriter<String>?
         var dictation: RealtimeDictation?
         do {
-            let preparedCapture = try await AgenTTYDictationLibrary.shared.prepare(backend: AgenTTYDictation.currentBackend())
+            let preparedCapture = try await dictationLibrary.prepare(backend: dictationBackend())
             capture = preparedCapture
             let accountEvents = preparedCapture.accountFence != nil
-                ? await AgenTTYDictationLibrary.shared.accountEvents(for: preparedCapture) : nil
+                ? await dictationLibrary.accountEvents(for: preparedCapture) : nil
             registerDictationAudioSessionObserversIfNeeded()
             let hapticsEnabled = try await audioSessionBoundary.activateForRecording()
             if !hapticsEnabled { EsmaLog.terminal.error("dictation recording-session haptics are not enabled") }
@@ -479,7 +459,7 @@ final class TerminalInputRouter {
             }
             let providerWriter = try await store.startRecording(owner: preparedCapture.backend.libraryIdentifier, sampleRate: dictation?.sampleRate ?? 16_000)
             writer = providerWriter
-            let audioCapture = AgenTTYRealtimeAudioCapture(sampleRate: dictation?.sampleRate ?? 16_000)
+            let audioCapture = makeAudioCapture(dictation?.sampleRate ?? 16_000)
             let providerSession = dictation
             let originalWriter = preparedCapture.writer
             try originalWriter?.configure(format: audioCapture.inputFormat)
@@ -490,7 +470,7 @@ final class TerminalInputRouter {
             realtimeAudioCapture = audioCapture
             realtimeDictation = dictation
             realtimeRecordingWriter = providerWriter
-            activeDictationCapture = preparedCapture
+            activeDictationCapture = (preparedCapture, destination)
             if let accountEvents, let accountFence = preparedCapture.accountFence {
                 libraryAccountMonitor = Task { @MainActor [weak self] in
                     var fence = accountFence
@@ -512,8 +492,8 @@ final class TerminalInputRouter {
         } catch {
             await dictation?.cancel()
             if let capture {
-                await AgenTTYDictationLibrary.shared.finishOriginal(capture)
-                await AgenTTYDictationLibrary.shared.record(capture, text: String(reflecting: type(of: error)), kind: .failure, model: capture.backend.libraryIdentifier, contextWasUsed: false)
+                await dictationLibrary.finishOriginal(capture)
+                await dictationLibrary.record(capture, text: String(reflecting: type(of: error)), kind: .failure, model: capture.backend.libraryIdentifier, contextWasUsed: false)
             }
             if let writer { try? await writer.discard() }
             dictationAlert = .failed(AgenTTYDictationErrorPresentation.message(
@@ -522,21 +502,6 @@ final class TerminalInputRouter {
             deactivateAudioSession()
         }
         isDictationArming = false
-    }
-
-    private func captureDictationShellContext() async -> String? {
-        guard let sink else { return nil }
-        let rawContext = await sink.captureDictationShellContext(maxLines: Self.dictationShellContextLineCount)
-        let normalizedContext = Self.normalizeDictationShellContext(rawContext)
-        guard let normalizedContext else {
-            EsmaLog.terminal.debug("dictation context capture unavailable")
-            return nil
-        }
-        let lineCount = normalizedContext.split(whereSeparator: \.isNewline).count
-        EsmaLog.terminal.debug(
-            "dictation context captured lines=\(lineCount) chars=\(normalizedContext.count)"
-        )
-        return normalizedContext
     }
 
     private func ensureMicrophonePermission() async -> Bool {
@@ -604,10 +569,8 @@ final class TerminalInputRouter {
         case .ended:
             guard shouldMaintainDictationRecording else { return }
             guard payload.options.contains(.shouldResume) else {
-                shouldMaintainDictationRecording = false
-                pausedForDictationRouteLoss = false
-                isDictationRecording = false
-                EsmaLog.terminal.notice("dictation interruption ended without shouldResume; staying stopped")
+                EsmaLog.terminal.notice("dictation interruption ended without shouldResume; transcribing what was recorded")
+                beginStoppingDictation(.completed)
                 return
             }
 

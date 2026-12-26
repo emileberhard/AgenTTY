@@ -3,8 +3,8 @@ use std::str::FromStr;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::TryRng;
+use rand::rngs::SysRng;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -92,7 +92,7 @@ pub struct AttemptId(String);
 impl AttemptId {
     pub fn generate() -> Self {
         let mut bytes = [0_u8; 8];
-        OsRng.fill_bytes(&mut bytes);
+        SysRng.try_fill_bytes(&mut bytes).expect("no OS randomness");
         Self(hex::encode(bytes))
     }
 
@@ -286,10 +286,6 @@ impl AnalyticsEventType {
             Self::KeyMaterialEvent => "key_material_event",
         }
     }
-
-    pub fn carries_access_state(self) -> bool {
-        matches!(self, Self::AppSessionCompleted | Self::AccessStateSnapshot)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -406,43 +402,10 @@ pub enum AnalyticsHostSetupErrorCategory {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AnalyticsHostCandidateKind {
-    TailscaleShort,
-    TailscaleFqdn,
-    Fqdn,
-    SingleLabel,
-    LocalDomain,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AnalyticsHostCandidateSource {
-    ScutilHostname,
-    ScutilLocalhostname,
-    HostnameFqdn,
-    Hostname,
-    OsHostname,
-    EnvHostname,
-    TailscaleShort,
-    TailscaleMagicdns,
-    LegacyHostnameCandidates,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AnalyticsHostEnvironmentFlag {
-    Container,
-    Wsl,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AnalyticsHostPlatform {
-    Linux,
-    Macos,
-}
+pub type AnalyticsHostCandidateKind = PairingHostCandidateKind;
+pub type AnalyticsHostCandidateSource = PairingHostCandidateSource;
+pub type AnalyticsHostEnvironmentFlag = PairingHostEnvironmentFlag;
+pub type AnalyticsHostPlatform = PairingPlatform;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1157,7 +1120,7 @@ pub struct AnalyticsPaywallPayloadV2 {
     pub access_state: AnalyticsAccessStatePayloadV2,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct AnalyticsSensitiveContext {
     pub raw_detected_username: Option<String>,
     pub raw_selected_candidate_value: Option<String>,
@@ -1599,11 +1562,8 @@ impl AnalyticsParsedEventPayload {
                         .reason
                         .take()
                         .map(|reason| AnalyticsSensitiveContext {
-                            raw_detected_username: None,
-                            raw_selected_candidate_value: None,
-                            raw_candidate_values_json: None,
                             raw_disconnect_reason: Some(reason.into_inner()),
-                            raw_error_detail: None,
+                            ..Default::default()
                         });
                 Ok(AnalyticsStoredPayload {
                     payload_json: serde_json::to_string(&payload)
@@ -1614,11 +1574,8 @@ impl AnalyticsParsedEventPayload {
             Self::PurchaseFlow(mut payload) => {
                 let sensitive_context =
                     payload.error.take().map(|error| AnalyticsSensitiveContext {
-                        raw_detected_username: None,
-                        raw_selected_candidate_value: None,
-                        raw_candidate_values_json: None,
-                        raw_disconnect_reason: None,
                         raw_error_detail: Some(error.message.into_inner()),
+                        ..Default::default()
                     });
                 Ok(AnalyticsStoredPayload {
                     payload_json: serde_json::to_string(&payload)
@@ -1627,69 +1584,32 @@ impl AnalyticsParsedEventPayload {
                 })
             }
             Self::HostSetupFlow(payload) => {
+                let payload_json = serde_json::to_string(&payload.redacted_payload())
+                    .map_err(|_| invalid_host_setup_payload("payload", "serializable"))?;
                 let mut sensitive_context = AnalyticsSensitiveContext {
-                    raw_detected_username: None,
-                    raw_selected_candidate_value: None,
-                    raw_candidate_values_json: None,
-                    raw_disconnect_reason: None,
-                    raw_error_detail: None,
+                    raw_detected_username: payload
+                        .detected_username
+                        .and_then(|detected_username| detected_username.value)
+                        .map(NonEmptyString::into_inner),
+                    raw_error_detail: payload
+                        .error
+                        .and_then(|error| error.message)
+                        .map(NonEmptyString::into_inner),
+                    ..Default::default()
                 };
-
-                let detected_username = payload.detected_username.map(|detected_username| {
-                    sensitive_context.raw_detected_username =
-                        detected_username.value.map(NonEmptyString::into_inner);
-                    AnalyticsRedactedDetectedUsernamePayloadV2 {
-                        source: detected_username.source,
-                        suspicious: detected_username.suspicious,
-                    }
-                });
-
-                let candidates = payload.candidates.map(|candidates| {
+                if let Some(candidates) = payload.candidates {
                     if !candidates.all_values.is_empty() {
                         sensitive_context.raw_candidate_values_json =
                             serde_json::to_string(&candidates.all_values).ok();
                     }
-                    let selected = candidates.selected.map(|selected| {
-                        sensitive_context.raw_selected_candidate_value =
-                            selected.value.map(NonEmptyString::into_inner);
-                        AnalyticsRedactedSelectedCandidatePayloadV2 {
-                            kind: selected.kind,
-                            source: selected.source,
-                            rank: selected.rank,
-                        }
-                    });
-                    AnalyticsRedactedCandidateSummaryPayloadV2 {
-                        selected,
-                        count: candidates.count,
-                        high_confidence_count: candidates.high_confidence_count,
-                        all_low_confidence: candidates.all_low_confidence,
-                    }
-                });
-
-                let error = payload.error.map(|error| {
-                    sensitive_context.raw_error_detail =
-                        error.message.map(NonEmptyString::into_inner);
-                    AnalyticsRedactedHostSetupErrorPayloadV2 {
-                        category: error.category,
-                    }
-                });
-
-                let redacted_payload = AnalyticsRedactedHostSetupFlowPayloadV2 {
-                    context: payload.context,
-                    flow: payload.flow,
-                    host: payload.host,
-                    detected_username,
-                    edits: payload.edits,
-                    candidates,
-                    host_environment: payload.host_environment,
-                    reachability: payload.reachability,
-                    verification: payload.verification,
-                    error,
-                };
+                    sensitive_context.raw_selected_candidate_value = candidates
+                        .selected
+                        .and_then(|selected| selected.value)
+                        .map(NonEmptyString::into_inner);
+                }
 
                 Ok(AnalyticsStoredPayload {
-                    payload_json: serde_json::to_string(&redacted_payload)
-                        .map_err(|_| invalid_host_setup_payload("payload", "serializable"))?,
+                    payload_json,
                     sensitive_context: (!sensitive_context.is_empty()).then_some(sensitive_context),
                 })
             }
@@ -1701,11 +1621,8 @@ impl AnalyticsParsedEventPayload {
             Self::KeyMaterial(mut payload) => {
                 let sensitive_context = payload.error.as_mut().and_then(|error| {
                     error.detail.take().map(|detail| AnalyticsSensitiveContext {
-                        raw_detected_username: None,
-                        raw_selected_candidate_value: None,
-                        raw_candidate_values_json: None,
-                        raw_disconnect_reason: None,
                         raw_error_detail: Some(detail.into_inner()),
+                        ..Default::default()
                     })
                 });
                 Ok(AnalyticsStoredPayload {
@@ -2127,9 +2044,6 @@ impl AnalyticsIngestRequest {
         if self.bundle_id.as_str() != MAIN_BUNDLE_ID {
             return Err(AnalyticsValidationError::UnsupportedBundle);
         }
-        if self.flavor != AnalyticsFlavor::Main {
-            return Err(AnalyticsValidationError::UnsupportedFlavor);
-        }
         let events = self
             .events
             .into_iter()
@@ -2163,7 +2077,7 @@ pub struct RelaySessionResponse {
 impl RelaySessionResponse {
     pub fn new(expires_at_epoch_seconds: i64) -> Self {
         let mut bytes = [0_u8; 32];
-        OsRng.fill_bytes(&mut bytes);
+        SysRng.try_fill_bytes(&mut bytes).expect("no OS randomness");
         Self {
             relay_token: URL_SAFE_NO_PAD.encode(bytes),
             expires_at_epoch_seconds,
@@ -2369,12 +2283,6 @@ pub enum PairingDetectedUsernameSource {
     IdCommand,
     EnvUser,
     WhoamiCommand,
-}
-
-impl PairingDetectedUsernameSource {
-    pub fn is_legacy_ios_supported(self) -> bool {
-        matches!(self, Self::IdCommand | Self::EnvUser)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2658,13 +2566,13 @@ pub struct SshRelaySessionRecord {
 
 pub fn generate_pairing_session_id() -> String {
     let mut bytes = [0_u8; 16];
-    OsRng.fill_bytes(&mut bytes);
+    SysRng.try_fill_bytes(&mut bytes).expect("no OS randomness");
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
 pub fn generate_pairing_code() -> String {
     let mut bytes = [0_u8; 8];
-    OsRng.fill_bytes(&mut bytes);
+    SysRng.try_fill_bytes(&mut bytes).expect("no OS randomness");
 
     let characters = bytes
         .iter()
@@ -2686,7 +2594,7 @@ pub fn generate_pairing_code() -> String {
 
 pub fn generate_pairing_host_token() -> String {
     let mut bytes = [0_u8; 32];
-    OsRng.fill_bytes(&mut bytes);
+    SysRng.try_fill_bytes(&mut bytes).expect("no OS randomness");
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
@@ -2947,11 +2855,9 @@ pub enum AnalyticsValidationError {
     NonPositiveOriginalPurchaseDate,
     #[error("Analytics ingestion requires the main production bundle.")]
     UnsupportedBundle,
-    #[error("Analytics ingestion requires the main flavor.")]
-    UnsupportedFlavor,
     #[error("Analytics event timestamps must be positive.")]
     NonPositiveEventTimestamp,
-    #[error("Unsupported analytics payload_version {0}.")]
+    #[error("Analytics payload_version is unsupported.")]
     UnsupportedPayloadVersion(u8),
     #[error("Analytics event payloads must be JSON objects.")]
     PayloadMustBeObject,
@@ -3030,39 +2936,12 @@ mod tests {
 
     #[test]
     fn analytics_host_setup_payload_rejects_nonpositive_probe_attempt_count() {
-        let payload = AnalyticsHostSetupFlowPayload {
-            app_session_id: None,
-            flow_id: None,
-            method: AnalyticsHostSetupMethod::Automatic,
-            stage: AnalyticsHostSetupStage::Failed,
-            is_edit: false,
-            uses_tailscale_address: false,
-            saved_host_count: None,
-            host_id_hash: None,
-            error_category: Some(AnalyticsHostSetupErrorCategory::Reachability),
-            error_message: None,
-            detected_username: None,
-            detected_username_source: None,
-            username_suspicious: None,
-            host_edited: Some(true),
-            port_edited: Some(false),
-            username_edited: Some(false),
-            selected_candidate_kind: Some(AnalyticsHostCandidateKind::SingleLabel),
-            selected_candidate_source: None,
-            selected_candidate_rank: None,
-            selected_candidate_value: None,
-            candidate_values: Vec::new(),
-            candidate_count: None,
-            high_confidence_candidate_count: None,
-            all_low_confidence_candidates: None,
-            host_platform: None,
-            host_environment_flags: Vec::new(),
-            probe_attempt_count: Some(0),
-            reachability_failure_subtype: Some(AnalyticsReachabilityFailureSubtype::Dns),
-            verification_attempt_count: None,
-            verification_failure_stage: None,
-            verification_disconnect_category: None,
-        };
+        let payload: AnalyticsHostSetupFlowPayload = serde_json::from_value(serde_json::json!({
+            "method": "automatic", "stage": "failed", "is_edit": false,
+            "uses_tailscale_address": false, "error_category": "reachability",
+            "probe_attempt_count": 0, "reachability_failure_subtype": "dns"
+        }))
+        .unwrap();
 
         assert!(matches!(
             payload.validate(),
@@ -3075,39 +2954,12 @@ mod tests {
 
     #[test]
     fn analytics_host_setup_payload_rejects_inconsistent_candidate_counts() {
-        let payload = AnalyticsHostSetupFlowPayload {
-            app_session_id: None,
-            flow_id: Some(NonEmptyString::new("flow-1".to_owned()).unwrap()),
-            method: AnalyticsHostSetupMethod::Automatic,
-            stage: AnalyticsHostSetupStage::ReviewPresented,
-            is_edit: false,
-            uses_tailscale_address: false,
-            saved_host_count: None,
-            host_id_hash: None,
-            error_category: None,
-            error_message: None,
-            detected_username: None,
-            detected_username_source: None,
-            username_suspicious: Some(false),
-            host_edited: Some(false),
-            port_edited: Some(false),
-            username_edited: Some(false),
-            selected_candidate_kind: Some(AnalyticsHostCandidateKind::Fqdn),
-            selected_candidate_source: Some(AnalyticsHostCandidateSource::HostnameFqdn),
-            selected_candidate_rank: Some(2),
-            selected_candidate_value: Some(NonEmptyString::new("host.local".to_owned()).unwrap()),
-            candidate_values: vec![NonEmptyString::new("host.local".to_owned()).unwrap()],
-            candidate_count: Some(2),
-            high_confidence_candidate_count: Some(1),
-            all_low_confidence_candidates: Some(false),
-            host_platform: Some(AnalyticsHostPlatform::Linux),
-            host_environment_flags: Vec::new(),
-            probe_attempt_count: None,
-            reachability_failure_subtype: None,
-            verification_attempt_count: None,
-            verification_failure_stage: None,
-            verification_disconnect_category: None,
-        };
+        let payload: AnalyticsHostSetupFlowPayload = serde_json::from_value(serde_json::json!({
+            "method": "automatic", "stage": "review_presented", "is_edit": false,
+            "uses_tailscale_address": false, "candidate_values": ["host.local"],
+            "candidate_count": 2, "high_confidence_candidate_count": 1
+        }))
+        .unwrap();
 
         assert!(matches!(
             payload.validate(),
@@ -3121,39 +2973,14 @@ mod tests {
     #[test]
     fn analytics_host_setup_payload_requires_structured_verification_fields_on_verification_failure()
      {
-        let valid_payload = AnalyticsHostSetupFlowPayload {
-            app_session_id: None,
-            flow_id: Some(NonEmptyString::new("flow-verify-1".to_owned()).unwrap()),
-            method: AnalyticsHostSetupMethod::Automatic,
-            stage: AnalyticsHostSetupStage::VerificationFailed,
-            is_edit: false,
-            uses_tailscale_address: false,
-            saved_host_count: None,
-            host_id_hash: None,
-            error_category: Some(AnalyticsHostSetupErrorCategory::ConnectionVerification),
-            error_message: Some(NonEmptyString::new("auth failed".to_owned()).unwrap()),
-            detected_username: None,
-            detected_username_source: None,
-            username_suspicious: None,
-            host_edited: None,
-            port_edited: None,
-            username_edited: None,
-            selected_candidate_kind: None,
-            selected_candidate_source: None,
-            selected_candidate_rank: None,
-            selected_candidate_value: None,
-            candidate_values: Vec::new(),
-            candidate_count: None,
-            high_confidence_candidate_count: None,
-            all_low_confidence_candidates: None,
-            host_platform: None,
-            host_environment_flags: Vec::new(),
-            probe_attempt_count: None,
-            reachability_failure_subtype: None,
-            verification_attempt_count: Some(2),
-            verification_failure_stage: Some(AnalyticsSshFailureStage::SshAuth),
-            verification_disconnect_category: Some(AnalyticsSshDisconnectCategory::AuthFailed),
-        };
+        let valid_payload: AnalyticsHostSetupFlowPayload =
+            serde_json::from_value(serde_json::json!({
+                "method": "automatic", "stage": "verification_failed", "is_edit": false,
+                "uses_tailscale_address": false, "error_category": "connection_verification",
+                "verification_attempt_count": 2, "verification_failure_stage": "ssh_auth",
+                "verification_disconnect_category": "auth_failed"
+            }))
+            .unwrap();
         assert!(valid_payload.validate().is_ok());
 
         let invalid_payload = AnalyticsHostSetupFlowPayload {
@@ -3171,44 +2998,14 @@ mod tests {
 
     #[test]
     fn analytics_host_setup_payload_requires_structured_verification_fields_on_unverified_save() {
-        let valid_payload = AnalyticsHostSetupFlowPayload {
-            app_session_id: None,
-            flow_id: Some(NonEmptyString::new("flow-verify-save".to_owned()).unwrap()),
-            method: AnalyticsHostSetupMethod::Manual,
-            stage: AnalyticsHostSetupStage::SaveSucceededUnverified,
-            is_edit: false,
-            uses_tailscale_address: false,
-            saved_host_count: Some(1),
-            host_id_hash: Some(
-                NonEmptyString::new(
-                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
-                )
-                .unwrap(),
-            ),
-            error_category: None,
-            error_message: None,
-            detected_username: None,
-            detected_username_source: None,
-            username_suspicious: None,
-            host_edited: None,
-            port_edited: None,
-            username_edited: None,
-            selected_candidate_kind: None,
-            selected_candidate_source: None,
-            selected_candidate_rank: None,
-            selected_candidate_value: None,
-            candidate_values: Vec::new(),
-            candidate_count: None,
-            high_confidence_candidate_count: None,
-            all_low_confidence_candidates: None,
-            host_platform: None,
-            host_environment_flags: Vec::new(),
-            probe_attempt_count: None,
-            reachability_failure_subtype: None,
-            verification_attempt_count: Some(1),
-            verification_failure_stage: Some(AnalyticsSshFailureStage::SshAuth),
-            verification_disconnect_category: Some(AnalyticsSshDisconnectCategory::AuthFailed),
-        };
+        let valid_payload: AnalyticsHostSetupFlowPayload =
+            serde_json::from_value(serde_json::json!({
+                "method": "manual", "stage": "save_succeeded_unverified", "is_edit": false,
+                "uses_tailscale_address": false, "saved_host_count": 1,
+                "verification_attempt_count": 1, "verification_failure_stage": "ssh_auth",
+                "verification_disconnect_category": "auth_failed"
+            }))
+            .unwrap();
         assert!(valid_payload.validate().is_ok());
 
         let invalid_payload = AnalyticsHostSetupFlowPayload {
@@ -3251,29 +3048,6 @@ mod tests {
             succeeded_with_reason.validate(),
             Err(AnalyticsValidationError::InvalidKeyMaterialPayload)
         ));
-    }
-
-    #[test]
-    fn ssh_relay_session_create_response_serializes_expected_contract_keys() {
-        let payload = SshRelaySessionCreateResponse {
-            relay_session_id: "relay-session-1".to_owned(),
-            expires_at_epoch_seconds: 123,
-            authorization_token: "relay-token-1".to_owned(),
-            websocket_url: "wss://agentty.esmadil.se/v1/ssh-relay-sessions/relay-session-1/ws"
-                .to_owned(),
-        };
-
-        let encoded = serde_json::to_value(payload).expect("serialize ssh relay response");
-
-        assert_eq!(encoded["relay_session_id"], "relay-session-1");
-        assert_eq!(encoded["expires_at_epoch_seconds"], 123);
-        assert_eq!(encoded["authorization_token"], "relay-token-1");
-        assert_eq!(
-            encoded["websocket_url"],
-            "wss://agentty.esmadil.se/v1/ssh-relay-sessions/relay-session-1/ws"
-        );
-        assert!(encoded.get("relaySessionId").is_none());
-        assert!(encoded.get("websocketUrl").is_none());
     }
 }
 

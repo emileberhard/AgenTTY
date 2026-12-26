@@ -9,29 +9,16 @@ extension TerminalBridge {
                 guard columns.count == 4 else { return nil }
                 guard let windowID = parseTmuxWindowID(columns[0]) else { return nil }
                 guard let windowIndex = Int(columns[1]) else { return nil }
-                let isActive = String(columns[2]).trimmingCharacters(in: .whitespaces) == "1"
                 let workingDirectoryPath = String(columns[3]).trimmingCharacters(in: .whitespacesAndNewlines)
                 return TmuxWindowState(
                     id: windowID,
                     index: windowIndex,
-                    isActive: isActive,
-                    lineCount: 0,
-                    workingDirectoryPath: workingDirectoryPath,
-                    alternateScreenActive: false,
-                    sessionCreated: nil,
-                    agentTitleProvider: nil,
-                    agentTitleSessionID: nil,
-                    agentCompletedTurnCount: nil,
-                    agentTitleRevision: nil
+                    activePaneID: Int(columns[2].dropFirst()),
+                    workingDirectoryPath: workingDirectoryPath
                 )
             }
             // Keep indicator/swipe order as oldest -> newest creation order, independent of tmux index gaps/reuse.
-            .sorted(by: { lhs, rhs in
-                if lhs.id == rhs.id {
-                    return lhs.index < rhs.index
-                }
-                return lhs.id < rhs.id
-            })
+            .sorted { ($0.id, $0.index) < ($1.id, $1.index) }
     }
 
     static func parseTmuxWindowStatesWithLineCounts(from output: String) -> [TmuxWindowState] {
@@ -42,7 +29,6 @@ extension TerminalBridge {
                 guard columns.count == 11 else { return nil }
                 guard let windowID = parseTmuxWindowID(columns[0]) else { return nil }
                 guard let windowIndex = Int(columns[1]) else { return nil }
-                let isActive = String(columns[2]).trimmingCharacters(in: .whitespaces) == "1"
                 let historySize = Int(columns[3]) ?? 0
                 let alternateScreenActive = String(columns[4]).trimmingCharacters(in: .whitespaces) == "1"
                 let sessionCreated = Int64(columns[5])
@@ -54,7 +40,7 @@ extension TerminalBridge {
                 return TmuxWindowState(
                     id: windowID,
                     index: windowIndex,
-                    isActive: isActive,
+                    activePaneID: Int(columns[2].dropFirst()),
                     lineCount: max(0, historySize),
                     workingDirectoryPath: workingDirectoryPath,
                     alternateScreenActive: alternateScreenActive,
@@ -66,12 +52,7 @@ extension TerminalBridge {
                 )
             }
             // Keep indicator/swipe order as oldest -> newest creation order, independent of tmux index gaps/reuse.
-            .sorted(by: { lhs, rhs in
-                if lhs.id == rhs.id {
-                    return lhs.index < rhs.index
-                }
-                return lhs.id < rhs.id
-            })
+            .sorted { ($0.id, $0.index) < ($1.id, $1.index) }
     }
 
     static func parseTmuxWindowID(_ rawValue: Substring) -> Int? {
@@ -221,7 +202,7 @@ SESSION_NAME='\(AgenTTYConnection.tmuxSessionName)'
 \(AgenTTYHostRuntime.tmuxWrapperShellLiteral) has-session -t "$SESSION_NAME" >/dev/null 2>&1
 \(tmuxCreateWindowCommandScript(reuseRightmostWorkingDirectory: reuseRightmostWorkingDirectory))
 \(AgenTTYHostRuntime.tmuxWrapperShellLiteral) select-window -t "$new_window_id"
-\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) list-windows -t "$SESSION_NAME" -F '#{window_id}	#{window_index}	#{window_active}	#{pane_current_path}' | sort -t '	' -k1.2n
+\(tmuxListWindowsCommand)
 """
     }
 
@@ -250,7 +231,7 @@ printf %s "$COMMAND_BASE64" | { base64 --decode 2>/dev/null || base64 -d 2>/dev/
 \(AgenTTYHostRuntime.tmuxWrapperShellLiteral) paste-buffer -p -d -t "$new_window_id"
 \(AgenTTYHostRuntime.tmuxWrapperShellLiteral) send-keys -t "$new_window_id" Enter
 \(AgenTTYHostRuntime.tmuxWrapperShellLiteral) select-window -t "$new_window_id"
-\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) list-windows -t "$SESSION_NAME" -F '#{window_id}\t#{window_index}\t#{window_active}\t#{pane_current_path}' | sort -t '\t' -k1.2n
+\(tmuxListWindowsCommand)
 """
     }
 
@@ -320,30 +301,19 @@ elif [ "$DIRECTION" = "forward" ] && [ "$window_count" -lt "$MAX_SHELL_COUNT" ];
   \(AgenTTYHostRuntime.tmuxWrapperShellLiteral) select-window -t "$new_window_id"
 fi
 
-\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) list-windows -t "$SESSION_NAME" -F '#{window_id}	#{window_index}	#{window_active}	#{pane_current_path}' | sort -t '	' -k1.2n
+\(tmuxListWindowsCommand)
 """
     }
 
+    private static let tmuxWindowColumns = "#{window_id}\t#{window_index}\t#{?window_active,#{pane_id},}"
+
     static let tmuxListWindowsCommand = """
-set -e
-\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) has-session -t \(AgenTTYConnection.tmuxSessionName) >/dev/null 2>&1
-\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) list-windows -t \(AgenTTYConnection.tmuxSessionName) -F '#{window_id}	#{window_index}	#{window_active}	#{pane_current_path}'
+\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) list-windows -t \(AgenTTYConnection.tmuxSessionName) -F '\(tmuxWindowColumns)\t#{pane_current_path}'
 """
 
     static let tmuxListWindowsWithLineCountsCommand = """
-set -e
-\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) has-session -t \(AgenTTYConnection.tmuxSessionName) >/dev/null 2>&1
-\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) list-windows -t \(AgenTTYConnection.tmuxSessionName) -F '#{window_id}	#{window_index}	#{window_active}	#{history_size}	#{alternate_on}	#{session_created}	#{@agentty_title_provider}	#{@agentty_title_session}	#{@agentty_title_turn_count}	#{@agentty_title_revision}	#{pane_current_path}'
+\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) list-windows -t \(AgenTTYConnection.tmuxSessionName) -F '\(tmuxWindowColumns)\t#{history_size}\t#{alternate_on}\t#{session_created}\t#{@agentty_title_provider}\t#{@agentty_title_session}\t#{@agentty_title_turn_count}\t#{@agentty_title_revision}\t#{pane_current_path}'
 """
-
-    static func tmuxCapturePaneTailCommand(maxLines: Int) -> String {
-        let boundedLineCount = max(1, min(maxLines, 400))
-        return """
-set -e
-\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) has-session -t \(AgenTTYConnection.tmuxSessionName) >/dev/null 2>&1
-\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) capture-pane -p -J -t \(AgenTTYConnection.tmuxSessionName) -S -\(boundedLineCount)
-"""
-    }
 
     static func tmuxCapturePaneTailCommand(windowID: Int, maxLines: Int) -> String {
         let boundedLineCount = max(1, min(maxLines, 5_000))
@@ -412,23 +382,10 @@ set -e
         }
     }
 
-    struct TerminalWindowSize {
-        let columns: Int
-        let rows: Int
-        let widthPx: Int
-        let heightPx: Int
-
-        init(columns: Int, rows: Int, widthPx: Int, heightPx: Int) {
-            self.columns = max(columns, 1)
-            self.rows = max(rows, 1)
-            self.widthPx = max(widthPx, 0)
-            self.heightPx = max(heightPx, 0)
-        }
-    }
-
     struct ShellStateSignature: Equatable {
         let windowIds: [Int]
         let activePosition: Int
+        let activePaneID: Int?
     }
 
     struct ActiveShellContextSignature: Equatable {
@@ -446,15 +403,16 @@ set -e
     struct TmuxWindowState {
         let id: Int
         let index: Int
-        let isActive: Bool
-        let lineCount: Int
+        let activePaneID: Int?
+        var isActive: Bool { activePaneID != nil }
+        var lineCount = 0
         let workingDirectoryPath: String
-        let alternateScreenActive: Bool
-        let sessionCreated: Int64?
-        let agentTitleProvider: String?
-        let agentTitleSessionID: String?
-        let agentCompletedTurnCount: Int?
-        let agentTitleRevision: Int?
+        var alternateScreenActive = false
+        var sessionCreated: Int64?
+        var agentTitleProvider: String?
+        var agentTitleSessionID: String?
+        var agentCompletedTurnCount: Int?
+        var agentTitleRevision: Int?
 
         var hasAnyAgentTitleMetadata: Bool {
             agentTitleProvider != nil

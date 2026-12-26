@@ -237,11 +237,12 @@ final class TerminalBridge {
     private var syntheticFocusRefreshRenderGeneration: UInt = 0
     private var didLogFirstKeyboardWrite = false
     private var isDirectionalPadCursorStyleActive = false
-    private var tmuxShellSwipeInFlight = false
+    static let maxTmuxShellCount = 10
+    private var shellSwipeRevision = 0
+    private var tmuxShellSwipeInFlight: Bool { !queuedTmuxShellSwipes.isEmpty }
     private var queuedTmuxShellSwipes: [TerminalShellSwipeDirection] = []
     private var pendingShortcutShellCommands: [AgenTTYPendingShortcutShellCommand] = []
     private var shortcutShellCommandExecution: AgenTTYPendingShortcutShellCommand?
-    private let maxTmuxShellCount = 10
     private var shellPollWorkItem: DispatchWorkItem?
     private var shellImmediatePollWorkItems: [DispatchWorkItem] = []
     private let initialShellPollDelay: TimeInterval = 0.5
@@ -270,7 +271,6 @@ final class TerminalBridge {
     private let minimumShellTitleCharacterLimit = 12
     private let maximumShellTitleCharacterLimit = 120
     private var shellTitleCharacterLimit = 40
-    private let shellTitleGenerationProvider: AgenTTYLLMClient.Provider = .gemini
     private let shellTitleGenerationModel = "gemini-3.1-flash-lite"
     private let shellTitleAIEnabled = AgenTTYFeatureFlags.shellTitleAIEnabled
     private let shellTitlePersistenceDebounce: TimeInterval = 0.75
@@ -297,7 +297,7 @@ final class TerminalBridge {
     var activeShellContextDidChange: ((_ windowID: Int, _ workingDirectoryPath: String, _ branchName: String?) -> Void)?
     var shellTitleGenerationDidFail: ((_ error: String) -> Void)?
     var terminalDataDidUpdate: (() -> Void)?
-    var tmuxShellSwipeDidComplete: ((_ didApplyCanonicalState: Bool) -> Void)?
+    var tmuxShellSwipesDidEnd: (() -> Void)?
     var hostConnectionPhaseDidChange: ((_ phase: AgenTTYHostConnectionPhase) -> Void)?
     var hostConnectionMethodDidChange: ((_ method: AgenTTYHostConnectionMethod?) -> Void)?
     var connectionRecoveryRequestDidChange: ((_ request: AgenTTYConnectionRecoveryRequest?) -> Void)?
@@ -553,31 +553,53 @@ final class TerminalBridge {
         trimPersistedShellTitles(to: normalizedLimit)
     }
 
-    func insertDictationText(_ text: String, fallbackBytes: [UInt8]) {
-        pasteViaTmux(text, fallbackBytes: fallbackBytes, source: "dictation")
+    private var activePaneID: Int? {
+        guard hostConnectionPhase.allowsHostInteraction, !tmuxShellSwipeInFlight else { return nil }
+        return lastPublishedShellStateSignature?.activePaneID
+    }
+
+    var dictationDestination: DictationDestination? {
+        guard let activePaneID else { return nil }
+        return DictationDestination(bridge: self, generation: connectionGeneration, paneID: activePaneID)
+    }
+
+    @MainActor
+    struct DictationDestination {
+        fileprivate weak var bridge: TerminalBridge?
+        fileprivate let generation: Int
+        fileprivate let paneID: Int
+
+        private var ssh: SSHClientSession? {
+            guard let bridge, bridge.connectionGeneration == generation, bridge.activePaneID == paneID else { return nil }
+            return bridge.ssh
+        }
+
+        func captureContext(maxLines: Int) async -> String? {
+            let command = "\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) capture-pane -p -J -t %\(paneID) -S -\(maxLines)"
+            guard case .success(let output) = await ssh?.runCommand(command) else { return nil }
+            return output
+        }
+
+        func insert(_ text: String) async -> Bool {
+            guard let ssh else { return false }
+            let command = SSHClientSession.tmuxDictationInsertCommand(for: text, paneID: paneID)
+            if case .success = await ssh.runCommand(command) { return true }
+            return false
+        }
     }
 
     func insertClipboardText(_ text: String, fallbackBytes: [UInt8]) {
-        pasteViaTmux(text, fallbackBytes: fallbackBytes, source: "clipboard text")
-    }
-
-    private func pasteViaTmux(_ text: String, fallbackBytes: [UInt8], source: String) {
         guard !text.isEmpty else { return }
         guard let ssh else {
-            EsmaLog.terminal.error("\(source, privacy: .public) insert failed: ssh unavailable")
             sendFallbackBytes(fallbackBytes)
             return
         }
 
         Task { [weak self] in
-            let result = await ssh.runCommand(SSHClientSession.tmuxDictationInsertCommand(for: text))
-            guard let self else { return }
-            if case .success = result {
-                EsmaLog.terminal.info("\(source, privacy: .public) inserted via tmux paste-buffer bytes=\(text.utf8.count)")
-                return
+            let command = SSHClientSession.tmuxPasteCommand(for: text, target: AgenTTYConnection.tmuxSessionName)
+            if case .failure = await ssh.runCommand(command) {
+                self?.sendFallbackBytes(fallbackBytes)
             }
-            EsmaLog.terminal.error("\(source, privacy: .public) tmux insertion failed; falling back to key bytes")
-            self.sendFallbackBytes(fallbackBytes)
         }
     }
 
@@ -803,21 +825,6 @@ final class TerminalBridge {
         }
     }
 
-    func captureActiveTmuxPaneTail(maxLines: Int) async -> String? {
-        guard maxLines > 0 else { return nil }
-        guard let ssh else {
-            EsmaLog.terminal.error("dictation context capture failed: ssh unavailable")
-            return nil
-        }
-
-        guard case .success(let output) = await ssh.runCommand(Self.tmuxCapturePaneTailCommand(maxLines: maxLines)) else {
-            EsmaLog.terminal.error("dictation context capture failed: tmux command failed")
-            return nil
-        }
-        let trimmedOutput = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmedOutput.isEmpty ? nil : trimmedOutput
-    }
-
     @discardableResult
     func navigateTmuxShell(_ direction: TerminalShellSwipeDirection) -> Bool {
         guard let ssh else {
@@ -826,51 +833,38 @@ final class TerminalBridge {
         }
 
         queuedTmuxShellSwipes.append(direction)
-        processQueuedTmuxShellSwipeIfNeeded(using: ssh)
+        if queuedTmuxShellSwipes.count == 1 {
+            terminalInboundDataRouter.setSwipeNotifyActive(true)
+            sendTmuxShellSwipe(direction, using: ssh)
+        }
         return true
     }
 
-    private func processQueuedTmuxShellSwipeIfNeeded(using ssh: SSHClientSession? = nil) {
-        guard !tmuxShellSwipeInFlight else { return }
-
-        guard let ssh = ssh ?? self.ssh else {
-            if !queuedTmuxShellSwipes.isEmpty {
-                EsmaLog.terminal.error("dropping queued tmux shell swipes: ssh unavailable")
-                let droppedSwipeCount = queuedTmuxShellSwipes.count
-                queuedTmuxShellSwipes.removeAll(keepingCapacity: false)
-                for _ in 0..<droppedSwipeCount {
-                    tmuxShellSwipeDidComplete?(false)
-                }
-            }
-            return
-        }
-
-        guard !queuedTmuxShellSwipes.isEmpty else { return }
-
-        let direction = queuedTmuxShellSwipes.removeFirst()
-        tmuxShellSwipeInFlight = true
-        terminalInboundDataRouter.setSwipeNotifyActive(true)
+    private func sendTmuxShellSwipe(_ direction: TerminalShellSwipeDirection, using ssh: SSHClientSession) {
         let command = Self.tmuxShellSwipeCommand(
             direction: direction,
-            maxShellCount: maxTmuxShellCount,
+            maxShellCount: Self.maxTmuxShellCount,
             reuseRightmostWorkingDirectory: NewShellWorkingDirectorySetting.persistedValue()
         )
 
         let timeout = interactiveTmuxCommandTimeout
         Task { [weak self] in
             let result = await ssh.runCommand(command, timeout: timeout)
-            self?.handleTmuxShellSwipeCommandResult(direction: direction, result: result)
+            guard let self, self.ssh === ssh else { return }
+            self.handleTmuxShellSwipeCommandResult(direction: direction, result: result)
         }
     }
 
     private func finishTmuxShellSwipe(shouldPollShellState: Bool) {
-        tmuxShellSwipeInFlight = false
+        queuedTmuxShellSwipes.removeFirst()
+        if let next = queuedTmuxShellSwipes.first, let ssh {
+            sendTmuxShellSwipe(next, using: ssh)
+            return
+        }
+        shellSwipeRevision &+= 1
         terminalInboundDataRouter.setSwipeNotifyActive(false)
-        let hasPendingSwipe = !queuedTmuxShellSwipes.isEmpty
-
-        processQueuedTmuxShellSwipeIfNeeded()
-
-        if shouldPollShellState, !hasPendingSwipe {
+        tmuxShellSwipesDidEnd?()
+        if shouldPollShellState {
             pollShellState(includeLineCounts: false)
         }
     }
@@ -1690,16 +1684,9 @@ final class TerminalBridge {
         relayConnectorMaintenanceTask = nil
         endConnectionDiagnostics(outcome: "transport_cleared")
         if tmuxShellSwipeInFlight {
-            tmuxShellSwipeDidComplete?(false)
+            queuedTmuxShellSwipes.removeAll()
+            tmuxShellSwipesDidEnd?()
         }
-        if !queuedTmuxShellSwipes.isEmpty {
-            let droppedSwipeCount = queuedTmuxShellSwipes.count
-            for _ in 0..<droppedSwipeCount {
-                tmuxShellSwipeDidComplete?(false)
-            }
-        }
-        tmuxShellSwipeInFlight = false
-        queuedTmuxShellSwipes.removeAll(keepingCapacity: false)
         if let shortcutShellCommandExecution {
             shortcutShellCommandExecution.completion(false)
             self.shortcutShellCommandExecution = nil
@@ -1781,13 +1768,13 @@ final class TerminalBridge {
         direction: TerminalShellSwipeDirection,
         result: SSHCommandResult
     ) {
+        guard tmuxShellSwipeInFlight else { return }
         let directionDescription = direction == .forward ? "forward" : "backward"
 
         guard case .success(let output) = result else {
             EsmaLog.terminal.error(
                 "tmux shell swipe failed direction=\(directionDescription, privacy: .public) error=\(String(describing: result), privacy: .public)"
             )
-            tmuxShellSwipeDidComplete?(false)
             terminalDataDidUpdate?()
             // Same escalation as a failed poll: a failed interactive command on
             // a "connected" transport probes, and probe failure reconnects.
@@ -1801,7 +1788,6 @@ final class TerminalBridge {
             EsmaLog.terminal.error(
                 "tmux shell swipe failed direction=\(directionDescription, privacy: .public): command returned no windows"
             )
-            tmuxShellSwipeDidComplete?(false)
             terminalDataDidUpdate?()
             finishTmuxShellSwipe(shouldPollShellState: true)
             return
@@ -1813,8 +1799,6 @@ final class TerminalBridge {
         EsmaLog.terminal.info(
             "tmux shell swipe succeeded direction=\(directionDescription, privacy: .public) windows=\(windows.count) active_position=\(activePosition)"
         )
-
-        tmuxShellSwipeDidComplete?(true)
 
         // Ensures curtain fade can proceed even if inbound bytes landed
         // while tmuxShellSwipeInFlight was still true.
@@ -1855,7 +1839,7 @@ final class TerminalBridge {
         let timeout = interactiveTmuxCommandTimeout
         Task { [weak self] in
             let result = await ssh.runCommand(command, timeout: timeout)
-            guard let self else { return }
+            guard let self, self.ssh === ssh else { return }
             guard case .success(let output) = result else {
                 EsmaLog.terminal.error("createTmuxWindowAndSelect failed")
                 self.verifyTransportLiveness(reason: "create window failed")
@@ -1907,7 +1891,7 @@ final class TerminalBridge {
         shortcutShellCommandExecution = request
         let command = Self.tmuxCreateWindowAndRunCommand(
             request.command,
-            maxShellCount: maxTmuxShellCount,
+            maxShellCount: Self.maxTmuxShellCount,
             reuseRightmostWorkingDirectory: NewShellWorkingDirectorySetting.persistedValue()
         )
         Task { [weak self] in
@@ -2317,14 +2301,16 @@ final class TerminalBridge {
             shellPollTicksSinceLineCountRefresh = 0
         }
 
+        let swipeRevision = shellSwipeRevision
         let command = includeLineCounts ? Self.tmuxListWindowsWithLineCountsCommand : Self.tmuxListWindowsCommand
         let timeout = interactiveTmuxCommandTimeout
         Task { [weak self] in
             let result = await ssh.runCommand(command, timeout: timeout)
-            guard let self, !self.isShuttingDown else { return }
+            guard let self, self.ssh === ssh, !self.isShuttingDown else { return }
 
             switch result {
             case .success(let output):
+                guard !self.tmuxShellSwipeInFlight, self.shellSwipeRevision == swipeRevision else { break }
                 if includeLineCounts {
                     let windows = Self.parseTmuxWindowStatesWithLineCounts(from: output)
                     self.publishShellState(from: windows)
@@ -2348,19 +2334,18 @@ final class TerminalBridge {
         guard !windows.isEmpty else { return }
         let activePosition = windows.firstIndex(where: { $0.isActive }) ?? 0
         let windowIds = windows.map(\.id)
-        publishShellState(windowCount: windows.count, activePosition: activePosition, windowIds: windowIds)
+        publishShellState(ShellStateSignature(
+            windowIds: windowIds, activePosition: activePosition, activePaneID: windows[activePosition].activePaneID
+        ))
         publishShellWorkingDirectories(from: windows)
         publishActiveShellContext(from: windows)
     }
 
-    private func publishShellState(windowCount: Int, activePosition: Int, windowIds: [Int]) {
-        let signature = ShellStateSignature(windowIds: windowIds, activePosition: activePosition)
-        if lastPublishedShellStateSignature == signature {
-            return
-        }
+    private func publishShellState(_ signature: ShellStateSignature) {
+        guard lastPublishedShellStateSignature != signature else { return }
         lastPublishedShellStateSignature = signature
-        shellStateDidChange?(windowCount, activePosition, windowIds)
-        publishKnownShellTitles(for: windowIds)
+        shellStateDidChange?(signature.windowIds.count, signature.activePosition, signature.windowIds)
+        publishKnownShellTitles(for: signature.windowIds)
     }
 
     private func publishActiveShellContext(from windows: [TmuxWindowState]) {
@@ -2716,7 +2701,6 @@ final class TerminalBridge {
         do {
             let generated = try await AgenTTYLLMClient.generateShellTitle(
                 from: trimmedShellText,
-                provider: shellTitleGenerationProvider,
                 model: shellTitleGenerationModel,
                 maxCharacters: characterLimit,
                 currentTitle: currentTitle
@@ -2727,17 +2711,16 @@ final class TerminalBridge {
             }
             return .success(title)
         } catch {
-            let provider = self.shellTitleGenerationProvider.rawValue
             let model = self.shellTitleGenerationModel
             let errorSummary = Self.logErrorSummary(error)
             EsmaLog.terminal.error(
-                "shell title generation failed provider=\(provider, privacy: .public) model=\(model, privacy: .public) error=\(errorSummary, privacy: .public)"
+                "shell title generation failed provider=gemini model=\(model, privacy: .public) error=\(errorSummary, privacy: .public)"
             )
-            shellTitleGenerationDidFail?("[\(provider)/\(model)] \(errorSummary)")
+            shellTitleGenerationDidFail?("[gemini/\(model)] \(errorSummary)")
             NotificationCenter.default.post(
                 name: .shellTitleGenerationFailed,
                 object: nil,
-                userInfo: ["error": "[\(provider)/\(model)] \(errorSummary)"]
+                userInfo: ["error": "[gemini/\(model)] \(errorSummary)"]
             )
             return .failure
         }

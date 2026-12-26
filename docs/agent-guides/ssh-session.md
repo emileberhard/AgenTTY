@@ -37,7 +37,9 @@ Runtime SSH keys come from two layers:
 - New hosts now always run a short TCP reachability probe on the iPhone before persisting, and edited hosts rerun that probe when the address or port changes. If the probe fails, the sheet shows a warning with `Edit Host` and `Save Anyway` choices instead of silently saving an unreachable destination. DNS failures use subtype `.dns`, say the hostname does not resolve from this iPhone, and suggest IP address, full Tailscale/MagicDNS hostname, `.local`, or rerunning Automatic Setup.
 - The key picker still exposes an `Add New Key...` option, and successful key creation dismisses back to the host form and auto-selects the new usable key.
 
-Host-key trust is managed by `AgenTTYTrustedHostKeyStore` (TOFU).
+`AgenTTYTrustedHostKeyStore` applies trust on first use. Automatic Setup,
+Retry and Save require the presented key to match both the pairing keys
+and any saved record before provisioning.
 
 ## SSH Session (`SSHClientSession`)
 
@@ -97,7 +99,7 @@ When step 5 finds no session (fresh server — first use or a server death), the
 
 There is no system package-manager tmux install path, no runtime `git clone`, and no `tmux-resurrect` restore/save flow in the current design.
 
-**Reconnect fast path:** `prepareBaseRuntime` first runs one combined gather script (single exec round trip) that returns installed static/binary versions, host platform, presence checks for every managed runtime file and terminfo entry, and command realpaths, and performs the idempotent housekeeping inline (tmux session-name contract write, legacy file cleanup). When the gathered facts confirm everything is current, no further pre-shell round trips run. Incomplete or drifted facts fall back to the original step-by-step sync/upload path, which remains the source of truth for first connects and drift repair. Main-flavor builds verify the binary payload against `expectedHostRuntimeVersionHint`; dev/exp (hint-less `latest` channel) still resolve artifacts and run one extra presence probe.
+**Preparation path:** `prepareBaseRuntime` has one path for first connects, reconnects and repair. One inspection script (a single exec round trip) reports the installed static and binary versions, host platform, presence of every managed runtime file, terminfo entry and agent wrapper, and the command realpaths, and performs the idempotent housekeeping inline (tmux session-name contract write, legacy file cleanup). Only what that report shows as missing or stale is uploaded, so a current host needs no further pre-shell round trips. If the inspection fails, preparation fails. Main-flavor builds verify the binary payload against `expectedHostRuntimeVersionHint`; dev/exp (hint-less `latest` channel) still resolve artifacts and run one extra presence probe.
 
 ## Terminal Bridge (`TerminalBridge`)
 
@@ -112,6 +114,10 @@ There is no system package-manager tmux install path, no runtime `git clone`, an
 **Copy-mode refresh crash:** tmux 3.6a has a second server-killing bug (observed live 2026-08-14; SIGBUS in `grid_line_length` at a wild unallocated address via `cmdq_next`): the copy-mode `refresh-from-pane` command — bound to `r` in both default copy-mode key tables — re-clones the backing screen from the pane's current screen without clamping `data->oy`. A pane that entered copy mode on the normal screen, scrolled up, and then switched to the alternate screen (a TUI agent) re-clones with `hsize` 0, `py = hsize + cy - oy` underflows as `u_int`, and the wild `linedata[py]` read kills the server and every shell. `scripts/patches/tmux-3.6a-copy-mode-refresh-oy-clamp.patch` clamps `oy` after the re-clone (mirroring upstream's later fix) and bounds-guards `grid_line_length`; because servers outlive binary upgrades, `agentty-bootstrap.sh` additionally unbinds `r` → `refresh-from-pane` in both copy-mode tables on every connect so a stray key cannot trigger it on a pre-patch server. For `theme-change`, each pass performs `window refresh + render` before the post-pass focus pulse so terminal prompt/input tint that re-samples on `FocusGained` does not lag one theme behind.
 
 **Connection preflight:** Before opening SSH, bridge resolves either selected host key material or a temporary bootstrap password from Keychain, then the route. `SSHClientSession.preflightFailureOutcome(for:)` turns any preflight error into an `AgenTTYSSHTerminationOutcome` at stage `.preflight` and the bridge hands it to `handleDisconnect`, so preflight failures share one retry and recovery path with SSH failures. Missing key material is `.keyUnavailable` and a missing password `.passwordUnavailable` (both permanent); probe timeouts, DNS and network errors retry. When relay fallback also fails, `AgenTTYRelayFallbackFailure` keeps the direct failure next to the relay one and the relay error picks the category, as described under relay rejections below.
+
+**Host status:** The detail view shows the live path for the connected host.
+Otherwise it shows direct SSH reachability from the same monitor the Retry
+button refreshes. Only an actual connection attempt requests a relay session.
 
 **Route resolution:** `TerminalBridge` resolves the selected host through `AgenTTYConnectionRouteResolver` on every connect attempt. `.directOnly` hosts always use the saved `address:port`. `.directThenRelay` hosts first run a short direct TCP probe; if that fails, the bridge requests a short-lived relay websocket session, starts an `NWListener` bound to loopback, and points `SSHClientSession` at `127.0.0.1:<ephemeral-port>` while preserving the saved logical host/port for TOFU host-key validation. The resolver also keeps per-host route memory: a connection that reached ready over the direct route records a 10-minute direct-route success, and subsequent resolves skip the probe and connect directly (the SSH connect timeout acts as the probe). A pre-ready network-class failure on the direct route clears that memory and re-arms the 15s probe-failure cache so the next attempt falls back to relay. If relay resolution also fails, the resolver clears that short direct-failure cache so the next backoff attempt probes direct again rather than remaining pinned to a dead relay. Network path changes invalidate all route memory via `AgenTTYConnectionRouteResolver.invalidateRouteMemory()`. Relay session issuance uses a dedicated URLSession with a 10s request timeout, and `AgenTTYRelayBridge` runs its websocket on a `.responsiveData` URLSession, pings every 20s, and forwards bytes in both directions off the MainActor through a lock-guarded pump so terminal latency never queues behind UI work. `AgenTTYRelayBridge.start()` also awaits the websocket open handshake through a task-level `URLSessionWebSocketDelegate`, bounded by a 10s timeout that throws `AgenTTYSSHRelayError.websocketOpenTimedOut` (a retried `.relayUnavailable` preflight outcome). Without that bound, partial connectivity — a wedged VPN where warm pooled HTTPS connections still work but new sockets die — let relay session issuance succeed while the never-opening websocket kept each attempt alive for minutes, so the app cycled "connecting" without ever surfacing a failure.
 
@@ -138,14 +144,14 @@ There is no system package-manager tmux install path, no runtime `git clone`, an
 
 ## Tmux Shell Navigation
 
-`navigateTmuxShell(_ direction:)` queues swipe commands and drains them sequentially (one tmux command in flight). Each swipe runs an atomic tmux command via one-off SSH exec and returns canonical state.
+`navigateTmuxShell(_ direction:)` queues swipe commands and drains them sequentially (one tmux command in flight). Each swipe runs an atomic tmux command via one-off SSH exec and returns canonical state. The first queued swipe is the in-flight command. Polls that overlap a swipe cannot overwrite its result.
 
 Window ordering uses `@<window_id>` targeting (not `window_index`) so ordering stays stable across creates/deletes.
 Both explicit shell creation and the forward-swipe-at-end auto-create path use the same tmux create-window helper. By default that helper reuses the rightmost shell's `pane_current_path` in UI order (highest tmux `window_id` / newest shell). Settings can disable the reuse behavior and fall back to HOME, and invalid/missing reused paths also fall back to HOME.
 
 ## Tmux Polling
 
-`startShellPolling()` runs recursive `DispatchWorkItem` polling at 1.0s cadence while the app is active and 15s while backgrounded (background polls double as keepalive traffic). Each poll runs `tmux list-windows` via one-off exec (5s response timeout) and updates `ShellIndicatorState`. Extended metadata polls run every fourth cycle and include scrollback history, alternate-screen state, tmux `session_created`, and the helper's provider/session/turn/revision user options. A failed or timed-out poll escalates to `verifyTransportLiveness`, which reconnects if the probe also fails.
+`startShellPolling()` runs recursive `DispatchWorkItem` polling at 1.0s cadence while the app is active and 15s while backgrounded (background polls double as keepalive traffic). Each poll reads the active pane ID with `tmux list-windows` via one-off exec (5s response timeout) and updates `ShellIndicatorState`. Extended metadata polls run every fourth cycle and include scrollback history, alternate-screen state, tmux `session_created`, and the helper's provider/session/turn/revision user options. A failed or timed-out poll escalates to `verifyTransportLiveness`, which reconnects if the probe also fails.
 
 Immediate polls trigger after swipe navigation and `Ctrl+D` to reflect window closure quickly. `tmux list-windows` includes `pane_current_path` so per-window working-directory context for quick-switcher fallback labels piggybacks on the same polling flow.
 
@@ -175,6 +181,7 @@ On SSH reconnect, a title is reused only when the full v2 identity matches. The 
 | `AgenTTYHost.swift` | Host model + runtime `AgenTTYConnectionTarget` mapping |
 | `AgenTTYHostStore.swift` | Persisted host list + active host selection + bootstrap migration/pruning |
 | `AgenTTYSSHKeyStore.swift` | Persisted key metadata + generate/import + bootstrap key reseed/pruning |
+| `AgenTTYKeychainItem.swift` | The one Keychain read/write/delete, this device only after first unlock; used by the key, password, trial and device-identity stores |
 | `AgenTTYSSHKeyMaterialStore.swift` | Keychain private key storage + import parsing (Ed25519/ECDSA/RSA, PKCS#1/PKCS#8/SEC1/openssh-key-v1) + bootstrap key decode |
 | `AgenTTYOpenSSHKeyDecryption.swift` | Decrypts passphrase-protected `openssh-key-v1` private sections (`aes256-ctr` + `bcrypt` only) |
 | `BcryptPBKDF.swift` | `bcrypt_pbkdf` key derivation used by OpenSSH private-key decryption |
@@ -187,6 +194,7 @@ On SSH reconnect, a title is reused only when the full v2 identity matches. The 
 | `AgenTTYNetworkPathObserver.swift` | NWPathMonitor wrapper feeding path-change-driven reconnect/liveness into the bridge |
 | `SSHClientSession.swift` | NIO SSH transport, PTY, channel lifecycle, and shell channel ownership |
 | `SSHClientSessionSupport.swift` | SSH command builders and reconnect/error classification helpers, including negotiation-failure and connect-timeout classification |
+| `AgenTTYSSHOneShotSession.swift` | Runs one SSH session to a single result for host verification and Shortcuts commands: resumes once, closes, honours cancellation |
 | `SSHChannelHandlers.swift` | NIO channel handlers for shell I/O and exec output capture |
 | `SSHAuthenticationDelegates.swift` | Mode-aware SSH auth (RFC 8332 signature-algorithm ladder) + TOFU host-key validation delegates |
 | `AgenTTYSSHSessionOutcome.swift` | Disconnect categories, failure stages, and the negotiation-failure detail carried to recovery UI + analytics |

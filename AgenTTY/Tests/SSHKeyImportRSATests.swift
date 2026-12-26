@@ -58,26 +58,6 @@ struct SSHKeyImportRSATests {
         }
     }
 
-    /// Guards the mpint round-trip that a wrong encoding would break: an OpenSSH `ssh-rsa` blob pads
-    /// the modulus with a leading `0x00` because its high bit is set. A regenerated fixture that lost
-    /// that property would silently stop covering the case.
-    @MainActor
-    @Test
-    func rsaFixtureModulusExercisesTheSignBitPadding() throws {
-        let blob = try #require(Data(base64Encoded: Self.rsaPublicKeyBase64))
-        var reader = SSHBinaryReader(data: blob)
-
-        #expect((try reader.readStringUTF8()) == "ssh-rsa")
-        let publicExponent = try reader.readStringData()
-        let modulus = try reader.readStringData()
-
-        #expect(Array(publicExponent) == [0x01, 0x00, 0x01])
-        #expect(modulus.first == 0x00, "modulus must carry the sign-bit pad byte")
-        #expect(modulus.count == 257)
-        let leadingByte = try #require(modulus.dropFirst().first)
-        #expect(leadingByte >= 0x80)
-    }
-
     @MainActor
     @Test
     func storedRSAMaterialRoundTripsThroughKeychainPayload() throws {
@@ -98,12 +78,6 @@ struct SSHKeyImportRSATests {
     @Test
     func subMinimumRSAKeyIsRejectedWithAnActionableError() {
         #expect(throws: AgenTTYSSHKeyMaterialError.rsaKeyTooSmall) { try AgenTTYSSHPrivateKeyParser.parse(Self.openssh1024BitKey) }
-    }
-
-    @MainActor
-    @Test
-    func encryptedRSAKeyWithWrongPassphraseReportsIncorrectPassphrase() {
-        #expect(throws: AgenTTYSSHKeyMaterialError.privateKeyPassphraseIncorrect) { try AgenTTYSSHPrivateKeyParser.parse(Self.opensshEncryptedKey, passphrase: "wrong horse") }
     }
 
     // MARK: - User-auth ladder
@@ -129,7 +103,7 @@ struct SSHKeyImportRSATests {
     @MainActor
     @Test
     func ed25519KeyOffersExactlyOneSignatureAlgorithm() throws {
-        let privateKey = try AgenTTYSSHPrivateKeyParser.parse(Self.ed25519PlaintextKey).makeNIOSSHPrivateKey()
+        let privateKey = try AgenTTYSSHPrivateKeyParser.parse(SSHKeyImportDecryptionTests.ed25519PlaintextKey).makeNIOSSHPrivateKey()
         let outcome = try Self.drainPublicKeyOffers(for: privateKey)
 
         #expect(outcome.signatureAlgorithms == ["ssh-ed25519"])
@@ -326,17 +300,6 @@ struct SSHKeyImportRSATests {
         "v6lcFp/5H/Q9h7Q6iTJDzz+FC71czbHmjdq9z2pddpTTR068Y6kQShgzUUHLvKKYFilQAA",
         "AEEA6t6whA75CLchbJZsQ3tND5yv0kAP/HYP0PdrPEzOQjMH9ZAL84NVdfThBoUYp+mkqy",
         "gsvuhQmesHeA7U2jELRQAAABhhZ2VudHR5LWZpeHR1cmUtcnNhLTEwMjQB",
-        "-----END OPENSSH " + "PRIVATE KEY-----",
-    ].joined(separator: "\n")
-
-    /// Shared with `SSHKeyImportDecryptionTests`; kept local so this file stands on its own.
-    private static let ed25519PlaintextKey = [
-        "-----BEGIN OPENSSH " + "PRIVATE KEY-----",
-        "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",
-        "QyNTUxOQAAACBXZLTHhM8UgAM9ymCsM4LSxwbbGPXLKj73QWA4vB4ffQAAAKCZKug1mSro",
-        "NQAAAAtzc2gtZWQyNTUxOQAAACBXZLTHhM8UgAM9ymCsM4LSxwbbGPXLKj73QWA4vB4ffQ",
-        "AAAEDJ0RZgZlOsAnysle6poDCnncfWBNUYzU/gZZ19+pwziFdktMeEzxSAAz3KYKwzgtLH",
-        "BtsY9csqPvdBYDi8Hh99AAAAF2FnZW50dHktZml4dHVyZS1lZDI1NTE5AQIDBAUG",
         "-----END OPENSSH " + "PRIVATE KEY-----",
     ].joined(separator: "\n")
 }

@@ -423,6 +423,37 @@ except (OSError, ValueError, json.JSONDecodeError) as error:
 PY
 }
 
+publish_immutable_release() {
+  local runtime_version="$1"
+  local release_root="$public_root/releases/$runtime_version"
+  local staging_root="$public_root/.publish-release-$runtime_version-$$"
+  local generated_at
+
+  if [[ -d "$release_root" ]]; then
+    if release_payload_matches_source "$release_root" &&
+       release_manifest_matches_payload "$runtime_version" "$release_root"; then
+      echo "release runtime already published version=$runtime_version"
+      return 0
+    fi
+
+    echo "Refusing to overwrite existing host runtime release $runtime_version with different bytes." >&2
+    exit 1
+  fi
+
+  stage_release_tree "$staging_root"
+  generated_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  render_manifest \
+    "$staging_root/manifest.json" \
+    "$runtime_version" \
+    "$generated_at" \
+    "$base_url/releases/$runtime_version" \
+    "$staging_root"
+
+  mkdir -p "$(dirname "$release_root")"
+  mv "$staging_root" "$release_root"
+  echo "published release runtime version=$runtime_version path=$release_root"
+}
+
 publish_latest_manifest() {
   local latest_manifest="$public_root/latest.json"
   local runtime_hash

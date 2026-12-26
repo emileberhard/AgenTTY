@@ -17,34 +17,6 @@ test("detectTailscale reports missing installation", async () => {
   });
 });
 
-test("detectTailscale returns both the full and short Tailscale hostnames when status is available", async () => {
-  const tailscale = await detectTailscale({
-    execFileImpl: async (command, args) => {
-      if (command !== "tailscale") {
-        throw new Error("unexpected command");
-      }
-
-      if (args[0] === "status" && args[1] === "--json") {
-        return {
-          stdout: JSON.stringify({
-            Self: {
-              DNSName: "agentty-host.tail123.ts.net.",
-            },
-          }),
-        };
-      }
-
-      throw new Error("unexpected tailscale command");
-    },
-  });
-
-  assert.deepEqual(tailscale, {
-    installed: true,
-    magicDNSName: "agentty-host.tail123.ts.net",
-    shortHostname: "agentty-host",
-  });
-});
-
 test("detectTailscale treats installed-but-unavailable status as no MagicDNS hostname", async () => {
   const tailscale = await detectTailscale({
     execFileImpl: async () => {

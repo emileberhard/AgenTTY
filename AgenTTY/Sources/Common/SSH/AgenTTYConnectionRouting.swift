@@ -21,7 +21,7 @@ nonisolated struct AgenTTYRelayFallbackFailure: LocalizedError {
 struct AgenTTYResolvedConnectionRoute {
     let bridge: AgenTTYRelayBridge?
     let connectionTarget: AgenTTYConnectionTarget
-    let mode: AgenTTYResolvedConnectionRouteMode
+    var mode: AgenTTYResolvedConnectionRouteMode { bridge == nil ? .direct : .relay }
 }
 
 @MainActor
@@ -39,8 +39,7 @@ enum AgenTTYConnectionRouteResolver {
             clearRecentDirectProbeFailure(for: host.id)
             return AgenTTYResolvedConnectionRoute(
                 bridge: nil,
-                connectionTarget: directConnectionTarget,
-                mode: .direct
+                connectionTarget: directConnectionTarget
             )
         case .directThenRelay:
             if shouldPreferRelay(for: host.id), host.relayHostID?.isEmpty == false {
@@ -56,8 +55,7 @@ enum AgenTTYConnectionRouteResolver {
             if hasRecentDirectRouteSuccess(for: host.id) {
                 return AgenTTYResolvedConnectionRoute(
                     bridge: nil,
-                    connectionTarget: directConnectionTarget,
-                    mode: .direct
+                    connectionTarget: directConnectionTarget
                 )
             }
             do {
@@ -69,8 +67,7 @@ enum AgenTTYConnectionRouteResolver {
                 clearRecentDirectProbeFailure(for: host.id)
                 return AgenTTYResolvedConnectionRoute(
                     bridge: nil,
-                    connectionTarget: directConnectionTarget,
-                    mode: .direct
+                    connectionTarget: directConnectionTarget
                 )
             } catch {
                 recordRecentDirectProbeFailure(for: host.id)
@@ -141,8 +138,7 @@ enum AgenTTYConnectionRouteResolver {
             connectionTarget: directConnectionTarget.connecting(
                 to: "127.0.0.1",
                 port: bridge.localPort
-            ),
-            mode: .relay
+            )
         )
     }
 
@@ -166,10 +162,7 @@ enum AgenTTYConnectionRouteResolver {
 
     static func shouldPreferRelay(for hostID: UUID) -> Bool {
         pruneRecentDirectProbeFailures(now: Date())
-        guard let failureDate = recentDirectProbeFailures[hostID] else {
-            return false
-        }
-        return Date().timeIntervalSince(failureDate) < recentDirectProbeFailureLifetime
+        return recentDirectProbeFailures[hostID] != nil
     }
 
     private static func recordRecentDirectProbeFailure(for hostID: UUID) {

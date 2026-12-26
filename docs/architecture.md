@@ -83,6 +83,13 @@ does not release an original recording. The app bounds its producer spool.
 
 ## Decisions
 
+- **One shell swipe queue.** The bridge sends one command at a time. The
+  indicator keeps the latest tmux selection and a temporary prediction, so
+  rapid swipes respond immediately. Matching a second queue of predictions
+  against polls lost corrections when a failed swipe left tmux unchanged.
+  The prediction expires when the bridge finishes or drops the queue. This
+  depends on serial execution and each swipe returning the window list.
+
 - **Identity through xcconfig.** The public build resolves without private
   credentials while the official app keeps its identities.
   `Config/Defaults.xcconfig` holds the example identity and every setting the
@@ -110,10 +117,17 @@ does not release an original recording. The app bounds its producer spool.
   tests are identical to `emileberhard/app-template`'s; AgenTTY's metadata,
   version check and What-to-Test-only TestFlight moved into the template rather
   than living in a fork that drifts.
-- **Backend before clients.** `testflight`, `github-release` and `npm` need the
-  `backend` deploy, and TestFlight waits until the public `/healthz` reports
-  this version or newer, so no client ships before its server. The backend keeps
-  compatibility lanes, so installed older apps keep working against it.
+- **Builds start at the tag, effects wait for CI.** The archive, runtime, npm
+  candidate and slides depend only on the tag check, because they change nothing
+  outside their run. `ci` waits for `main`'s green run on the commit, and
+  `backend` needs it. Waiting with everything cost the length of
+  CI on each release. Releases restore no compiler or package cache, so nothing
+  another run wrote can reach a shipped binary.
+- **Backend and host runtime before the app.** A fresh install needs the
+  manifest on its tag's GitHub release. Publish it after deployment and the
+  candidate builds succeed, then export and upload to TestFlight. The runtime
+  stays public if Apple upload fails. A health check alone can pass before
+  a rollback. Compatibility lanes keep older apps working during deployment.
 - **Release runtimes on GitHub, the latest channel on R2.** A main-flavor app
   reads the host runtime attached to its own tag's GitHub release. Dev, Exp and
   development pairing CLIs read R2's mutable latest channel, so the publisher

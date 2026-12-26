@@ -1,45 +1,10 @@
 import Foundation
 import SwiftUI
 
-enum ModifierTapBehavior {
-    case oneShot
-    case shiftTap
-    case oneShotWithSlideLock
-}
-
-struct ModifierPolicy {
-    let tapBehavior: ModifierTapBehavior
-    let quickTapThreshold: TimeInterval
-    let consumesAfterChordOutput: Bool
-}
-
 enum ModifierKey: Hashable {
     case shift
     case ctrl
     case alt
-
-    var policy: ModifierPolicy {
-        switch self {
-        case .shift:
-            return ModifierPolicy(
-                tapBehavior: .shiftTap,
-                quickTapThreshold: 0.3,
-                consumesAfterChordOutput: true
-            )
-        case .ctrl:
-            return ModifierPolicy(
-                tapBehavior: .oneShotWithSlideLock,
-                quickTapThreshold: 0.3,
-                consumesAfterChordOutput: true
-            )
-        case .alt:
-            return ModifierPolicy(
-                tapBehavior: .oneShotWithSlideLock,
-                quickTapThreshold: 0.3,
-                consumesAfterChordOutput: true
-            )
-        }
-    }
 }
 
 enum KeyAction: Hashable {
@@ -59,10 +24,6 @@ enum KeyAction: Hashable {
     case arrowRight
     case escape
     case tab
-
-    var supportsRepeat: Bool {
-        repeatBehavior != nil
-    }
 
     var isChordModifier: Bool {
         modifierKey != nil

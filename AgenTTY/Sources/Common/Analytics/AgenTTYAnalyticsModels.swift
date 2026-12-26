@@ -62,42 +62,9 @@ nonisolated enum AgenTTYAnalyticsHostSetupErrorCategory: String, Codable, Sendab
     case unknown
 }
 
-nonisolated enum AgenTTYAnalyticsHostCandidateKind: String, Codable, Sendable {
-    case tailscaleShort = "tailscale_short"
-    case tailscaleFQDN = "tailscale_fqdn"
-    case fqdn = "fqdn"
-    case singleLabel = "single_label"
-    case localDomain = "local_domain"
-}
-
-nonisolated enum AgenTTYAnalyticsHostCandidateSource: String, Codable, Sendable {
-    case scutilHostname = "scutil_hostname"
-    case scutilLocalhostname = "scutil_localhostname"
-    case hostnameFQDN = "hostname_fqdn"
-    case hostname = "hostname"
-    case osHostname = "os_hostname"
-    case envHostname = "env_hostname"
-    case tailscaleShort = "tailscale_short"
-    case tailscaleMagicDNS = "tailscale_magicdns"
-    case legacyHostnameCandidates = "legacy_hostname_candidates"
-}
-
-nonisolated enum AgenTTYAnalyticsHostEnvironmentFlag: String, Codable, Sendable {
-    case container
-    case wsl
-}
-
 nonisolated enum AgenTTYAnalyticsHostPlatform: String, Codable, Sendable {
     case linux
     case macos
-}
-
-nonisolated enum AgenTTYAnalyticsReachabilityFailureSubtype: String, Codable, Sendable {
-    case dns
-    case timeout
-    case connectionRefused = "connection_refused"
-    case networkUnreachable = "network_unreachable"
-    case other
 }
 
 nonisolated enum AgenTTYAnalyticsPaywallStage: String, Codable, Sendable {
@@ -222,12 +189,6 @@ nonisolated enum AgenTTYAnalyticsCodec {
         encoder.keyEncodingStrategy = .convertToSnakeCase
         return encoder
     }
-
-    static func makeDecoder() -> JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return decoder
-    }
 }
 
 nonisolated struct AgenTTYAnalyticsAccessState: Codable, Equatable, Sendable {
@@ -313,8 +274,8 @@ nonisolated struct AgenTTYAnalyticsHostSetupEditsPayload: Codable, Equatable, Se
 
 nonisolated struct AgenTTYAnalyticsSelectedCandidatePayload: Codable, Equatable, Sendable {
     let value: String
-    let kind: AgenTTYAnalyticsHostCandidateKind
-    let source: AgenTTYAnalyticsHostCandidateSource
+    let kind: AgenTTYPairingHostCandidateKind
+    let source: AgenTTYPairingHostCandidateSource
     let rank: Int
 }
 
@@ -326,14 +287,14 @@ nonisolated struct AgenTTYAnalyticsCandidateSummaryPayload: Codable, Equatable, 
     let allLowConfidence: Bool?
 }
 
-nonisolated struct AgenTTYAnalyticsHostEnvironmentPayload: Codable, Equatable, Sendable {
+nonisolated struct AgenTTYAnalyticsHostEnvironmentPayload: Codable, Hashable, Sendable {
     let platform: AgenTTYAnalyticsHostPlatform
-    let flags: [AgenTTYAnalyticsHostEnvironmentFlag]
+    let flags: [AgenTTYPairingHostEnvironmentFlag]
 }
 
 nonisolated struct AgenTTYAnalyticsReachabilityPayload: Codable, Equatable, Sendable {
     let attemptCount: Int
-    let failureSubtype: AgenTTYAnalyticsReachabilityFailureSubtype?
+    let failureSubtype: AgenTTYHostReachabilityFailureSubtype?
 }
 
 nonisolated struct AgenTTYAnalyticsVerificationPayload: Codable, Equatable, Sendable {
@@ -375,36 +336,16 @@ nonisolated struct AgenTTYAnalyticsPurchaseFlowEvent: Sendable {
 }
 
 nonisolated struct AgenTTYAnalyticsHostSetupFlowEvent: Sendable {
-    let method: AgenTTYAnalyticsHostSetupMethod
-    let stage: AgenTTYAnalyticsHostSetupStage
-    let isEdit: Bool
-    let usesTailscaleAddress: Bool
-    let flowID: String?
-    let savedHostCount: Int?
-    let hostID: UUID?
-    let errorCategory: AgenTTYAnalyticsHostSetupErrorCategory?
-    let errorMessage: String?
-    let detectedUsername: String?
-    let detectedUsernameSource: AgenTTYPairingDetectedUsernameSource?
-    let usernameSuspicious: Bool?
-    let hostEdited: Bool?
-    let portEdited: Bool?
-    let usernameEdited: Bool?
-    let selectedCandidateKind: AgenTTYAnalyticsHostCandidateKind?
-    let selectedCandidateSource: AgenTTYAnalyticsHostCandidateSource?
-    let selectedCandidateRank: Int?
-    let selectedCandidateValue: String?
-    let candidateValues: [String]?
-    let candidateCount: Int?
-    let highConfidenceCandidateCount: Int?
-    let allLowConfidenceCandidates: Bool?
-    let hostPlatform: AgenTTYAnalyticsHostPlatform?
-    let hostEnvironmentFlags: [AgenTTYAnalyticsHostEnvironmentFlag]
-    let probeAttemptCount: Int?
-    let reachabilityFailureSubtype: AgenTTYAnalyticsReachabilityFailureSubtype?
-    let verificationAttemptCount: Int?
-    let verificationFailureStage: AgenTTYAnalyticsSSHFailureStage?
-    let verificationDisconnectCategory: AgenTTYAnalyticsSSHDisconnectCategory?
+    let flow: AgenTTYAnalyticsHostSetupFlowInfoPayload
+    var savedHostCount: Int?
+    var hostID: UUID?
+    var detectedUsername: AgenTTYAnalyticsDetectedUsernamePayload?
+    var edits: AgenTTYAnalyticsHostSetupEditsPayload?
+    var candidates: AgenTTYAnalyticsCandidateSummaryPayload?
+    var hostEnvironment: AgenTTYAnalyticsHostEnvironmentPayload?
+    var reachability: AgenTTYAnalyticsReachabilityPayload?
+    var verification: AgenTTYAnalyticsVerificationPayload?
+    var error: AgenTTYAnalyticsHostSetupErrorPayload?
 }
 
 nonisolated struct AgenTTYAnalyticsKeyMaterialEvent: Sendable {
@@ -541,10 +482,7 @@ nonisolated struct AgenTTYAnalyticsResolvedIdentity: Sendable {
 
 nonisolated enum AgenTTYAnalyticsHashing {
     static func sha256Hex(_ value: String) -> String {
-        SHA256.hash(data: Data(value.utf8)).map { byte in
-            let value = String(byte, radix: 16)
-            return value.count == 1 ? "0" + value : value
-        }.joined()
+        SHA256.hash(data: Data(value.utf8)).lowercaseHexString
     }
 }
 

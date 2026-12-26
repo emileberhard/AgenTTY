@@ -90,39 +90,14 @@ final class AgenTTYSSHKeyStore {
     }
 
     func addGeneratedKey(name: String, keyType: SSHKeyType) -> Result<UUID, AgenTTYSSHKeyStoreError> {
-        let normalizedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedName.isEmpty else {
-            return .failure(.invalidName)
-        }
-        guard keyType == .ed25519 else {
-            return .failure(.generationOnlySupportsEd25519)
-        }
-
-        do {
-            let generated = Curve25519.Signing.PrivateKey()
-            let material = AgenTTYStoredSSHPrivateKey(
+        addKey(name: name, source: .generated) {
+            guard keyType == .ed25519 else {
+                throw AgenTTYSSHKeyStoreError.generationOnlySupportsEd25519
+            }
+            return AgenTTYStoredSSHPrivateKey(
                 kind: .ed25519,
-                rawRepresentation: generated.rawRepresentation
+                rawRepresentation: Curve25519.Signing.PrivateKey().rawRepresentation
             )
-
-            let keyID = UUID()
-            try materialStore.store(material, for: keyID)
-            let metadata = try makeMetadata(
-                id: keyID,
-                name: normalizedName,
-                material: material,
-                source: .generated,
-                createdAt: Date()
-            )
-            keys.append(metadata)
-            usableKeyIDs.insert(keyID)
-            persist()
-            return .success(keyID)
-        } catch let error as AgenTTYSSHKeyMaterialError {
-            return .failure(.keyMaterialFailure(error))
-        } catch {
-            EsmaLog.app.error("failed generating key: \(error, privacy: .public)")
-            return .failure(.keyMaterialFailure(.internalError(error.localizedDescription)))
         }
     }
 
@@ -131,30 +106,42 @@ final class AgenTTYSSHKeyStore {
         privateKeyText: String,
         passphrase: String? = nil
     ) -> Result<UUID, AgenTTYSSHKeyStoreError> {
+        addKey(name: name, source: .imported) {
+            try AgenTTYSSHPrivateKeyParser.parse(privateKeyText, passphrase: passphrase)
+        }
+    }
+
+    private func addKey(
+        name: String,
+        source: AgenTTYSSHKeySource,
+        makeMaterial: () throws -> AgenTTYStoredSSHPrivateKey
+    ) -> Result<UUID, AgenTTYSSHKeyStoreError> {
         let normalizedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedName.isEmpty else {
             return .failure(.invalidName)
         }
 
         do {
-            let material = try AgenTTYSSHPrivateKeyParser.parse(privateKeyText, passphrase: passphrase)
+            let material = try makeMaterial()
             let keyID = UUID()
             try materialStore.store(material, for: keyID)
             let metadata = try makeMetadata(
                 id: keyID,
                 name: normalizedName,
                 material: material,
-                source: .imported,
+                source: source,
                 createdAt: Date()
             )
             keys.append(metadata)
             usableKeyIDs.insert(keyID)
             persist()
             return .success(keyID)
+        } catch let error as AgenTTYSSHKeyStoreError {
+            return .failure(error)
         } catch let error as AgenTTYSSHKeyMaterialError {
             return .failure(.keyMaterialFailure(error))
         } catch {
-            EsmaLog.app.error("failed importing key: \(error, privacy: .public)")
+            EsmaLog.app.error("failed adding \(source.rawValue, privacy: .public) key: \(error, privacy: .public)")
             return .failure(.keyMaterialFailure(.internalError(error.localizedDescription)))
         }
     }
@@ -164,16 +151,7 @@ final class AgenTTYSSHKeyStore {
         guard !normalizedName.isEmpty else { return false }
         guard let index = keys.firstIndex(where: { $0.id == id }) else { return false }
 
-        let existing = keys[index]
-        keys[index] = AgenTTYSSHKey(
-            id: existing.id,
-            name: normalizedName,
-            keyType: existing.keyType,
-            publicKey: existing.publicKey,
-            publicKeyFingerprint: existing.publicKeyFingerprint,
-            source: existing.source,
-            createdAt: existing.createdAt
-        )
+        keys[index].name = normalizedName
         persist()
         return true
     }
@@ -195,14 +173,6 @@ final class AgenTTYSSHKeyStore {
         usableKeyIDs.remove(id)
         persist()
         return .success(())
-    }
-
-    func contains(id: UUID) -> Bool {
-        keys.contains(where: { $0.id == id })
-    }
-
-    func hasUsableMaterial(for keyID: UUID) -> Bool {
-        usableKeyIDs.contains(keyID)
     }
 
     func keyName(for keyID: UUID) -> String? {

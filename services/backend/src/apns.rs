@@ -393,13 +393,13 @@ impl PushSender for ApnsPushSender {
     }
 }
 
-pub fn build_location_payload(custom_data: Map<String, Value>) -> Value {
+fn build_location_payload(custom_data: Map<String, Value>) -> Value {
     let mut payload = custom_data;
     payload.insert("aps".to_owned(), json!({}));
     Value::Object(payload)
 }
 
-pub fn build_notification_payload(notification: &NotifyRequest) -> Value {
+fn build_notification_payload(notification: &NotifyRequest) -> Value {
     let mut payload = Map::new();
     payload.insert(
         "aps".to_owned(),
@@ -425,17 +425,6 @@ pub fn build_notification_payload(notification: &NotifyRequest) -> Value {
         payload.insert("tmux_window_id".to_owned(), Value::from(tmux_window_id));
     }
     Value::Object(payload)
-}
-
-pub fn build_internal_alert_payload(request: &InternalAlertRequest) -> Value {
-    build_internal_alert_payload_parts(
-        request.title.clone(),
-        request.body.clone(),
-        request.subtitle.clone(),
-        request.sound.clone(),
-        request.mutable_content,
-        request.custom_data.clone(),
-    )
 }
 
 fn build_internal_alert_payload_parts(
@@ -468,17 +457,6 @@ fn build_internal_alert_payload_parts(
         payload.extend(custom_data);
     }
     Value::Object(payload)
-}
-
-pub fn build_live_activity_payload(request: &InternalLiveActivityRequest) -> Value {
-    build_live_activity_payload_parts(
-        request.event,
-        request.timestamp,
-        request.content_state.clone(),
-        request.stale_date,
-        request.dismissal_date,
-        request.alert.clone(),
-    )
 }
 
 fn build_live_activity_payload_parts(

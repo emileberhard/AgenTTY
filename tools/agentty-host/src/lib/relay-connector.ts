@@ -89,9 +89,7 @@ export async function provisionRelayConnector(
     metadata: request.metadata,
   });
   const connectorBinary = await downloadConnectorBinary({
-    homeDirectory,
     metadata: request.metadata,
-    platform: request.platform ?? process.platform,
   });
 
   const connectorBinaryPath = path.join(
@@ -221,15 +219,11 @@ export async function registerConnector(
 }
 
 async function downloadConnectorBinary({
-  homeDirectory,
   metadata,
-  platform,
 }: {
-  readonly homeDirectory: string;
   readonly metadata: PairingMetadata;
-  readonly platform: NodeJS.Platform;
 }): Promise<Buffer> {
-  const targetKey = hostRuntimeTargetKey(metadata.platform, platform, process.arch);
+  const targetKey = hostRuntimeTargetKey(metadata.platform, process.arch);
   const manifestUrl = resolveHostRuntimeManifestUrl();
   const manifestResponse = await fetch(manifestUrl);
   if (!manifestResponse.ok) {
@@ -261,16 +255,6 @@ async function downloadConnectorBinary({
     throw new Error("Relay connector checksum mismatch.");
   }
 
-  const cachePath = path.join(
-    homeDirectory,
-    ".agentty",
-    "state",
-    `relay-connector-${manifest.runtime_version}-${targetKey}`
-  );
-  await fs.mkdir(path.dirname(cachePath), { recursive: true });
-  await fs.writeFile(cachePath, binaryData);
-  await fs.chmod(cachePath, 0o700);
-
   return binaryData;
 }
 
@@ -287,15 +271,9 @@ function resolveHostRuntimeManifestUrl(): URL {
 
 function hostRuntimeTargetKey(
   metadataPlatform: PairingMetadata["platform"],
-  processPlatform: NodeJS.Platform,
   processArchitecture: string
 ): string {
-  const normalizedPlatform =
-    metadataPlatform === "macos"
-      ? "darwin"
-      : metadataPlatform === "linux"
-        ? "linux"
-        : normalizeProcessPlatform(processPlatform);
+  const normalizedPlatform = metadataPlatform === "macos" ? "darwin" : metadataPlatform;
   const normalizedArchitecture =
     processArchitecture === "arm64"
       ? "arm64"
@@ -313,17 +291,6 @@ function hostRuntimeTargetKey(
       throw new Error(
         `Unsupported host runtime target ${normalizedPlatform}-${normalizedArchitecture}.`
       );
-  }
-}
-
-function normalizeProcessPlatform(platform: NodeJS.Platform): string {
-  switch (platform) {
-    case "darwin":
-      return "darwin";
-    case "linux":
-      return "linux";
-    default:
-      throw new Error(`Unsupported platform ${platform}.`);
   }
 }
 

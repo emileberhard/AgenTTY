@@ -16,12 +16,8 @@ struct InAppKeyboardView: View {
     private let modifierSlidePreviewEdgePadding: CGFloat = 5
     private let modifierSlidePreviewVerticalOffset: CGFloat = -70
 
-    private struct LayoutMetrics {
-        let screenBounds: CGRect
-    }
-
     var body: some View {
-        let layoutMetrics = currentLayoutMetrics()
+        let screenBounds = currentScreenBounds()
 
         KeyGridView(
             keyboardState: keyboardState,
@@ -37,13 +33,12 @@ struct InAppKeyboardView: View {
             .overlay(alignment: .top) {
                 GeometryReader { proxy in
                     if let previewBaseText = keyboardState.modifierSlidePreviewBaseText,
-                       (keyboardState.modifierSlidePreviewIsLatchedVisible
-                           || !keyboardState.modifierSlidePreviewTargetText.isEmpty),
+                       let targetText = keyboardState.modifierSlidePreviewTargetText,
                        keyboardState.isInputEnabled {
                         let containerFrame = proxy.frame(in: .global)
                         let estimatedPreviewWidth = ModifierSlideChordPreviewCard.estimatedWidth(
                             prefixText: previewBaseText,
-                            targetText: keyboardState.modifierSlidePreviewTargetText
+                            targetText: targetText
                         )
                         let previewWidthForClamping = max(
                             modifierSlidePreviewMeasuredWidth,
@@ -51,7 +46,7 @@ struct InAppKeyboardView: View {
                         )
                         ModifierSlideChordPreviewCard(
                             prefixText: previewBaseText,
-                            targetText: keyboardState.modifierSlidePreviewTargetText
+                            targetText: targetText
                         )
                             // GeometryReader lays children out from top-leading; this offset
                             // is therefore expressed in that local leading coordinate space.
@@ -59,7 +54,7 @@ struct InAppKeyboardView: View {
                                 x: modifierSlidePreviewLeadingOffsetX(
                                     containerFrameInGlobal: containerFrame,
                                     previewWidth: previewWidthForClamping,
-                                    screenBounds: layoutMetrics.screenBounds
+                                    screenBounds: screenBounds
                                 ),
                                 y: modifierSlidePreviewVerticalOffset
                             )
@@ -97,13 +92,13 @@ struct InAppKeyboardView: View {
             // current SDKs, hiding the shelf strip below the screen edge.
             .background {
                 ZStack {
-                    AppTheme.keyboardBackgroundGradient
+                    AppTheme.keyboardBackground
                         .ignoresSafeArea(.container, edges: .bottom)
                     KeyboardHapticHostView()
                 }
             }
             .onAppear {
-                KeyboardHaptics.beginInteractiveSession()
+                AppHaptics.shared.beginInteractiveSession()
                 syncKeyboardLifecycle(with: scenePhase)
             }
             .onDisappear {
@@ -139,24 +134,15 @@ struct InAppKeyboardView: View {
             .first { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
     }
 
-    private func currentLayoutMetrics() -> LayoutMetrics {
+    private func currentScreenBounds() -> CGRect {
         let activeKeyWindow = Self.activeKeyWindow()
         let activeWindowScene = Self.activeWindowScene(activeKeyWindow: activeKeyWindow)
 
         let keyWindowBounds = activeKeyWindow?.bounds ?? .zero
-        let screenBounds: CGRect
         if keyWindowBounds.width > 0, keyWindowBounds.height > 0 {
-            screenBounds = keyWindowBounds
-        } else {
-            let sceneBounds = activeWindowScene?.screen.bounds ?? .zero
-            if sceneBounds.width > 0, sceneBounds.height > 0 {
-                screenBounds = sceneBounds
-            } else {
-                screenBounds = .zero
-            }
+            return keyWindowBounds
         }
-
-        return LayoutMetrics(screenBounds: screenBounds)
+        return activeWindowScene?.screen.bounds ?? .zero
     }
 
     private func keyboardBottomLift(bottomSafeAreaInset: CGFloat) -> CGFloat {
@@ -233,12 +219,12 @@ struct InAppKeyboardView: View {
     }
 
     private func handleAppBecameActive() {
-        KeyboardHaptics.beginInteractiveSession()
+        AppHaptics.shared.beginInteractiveSession()
         keyboardState.handleAppBecameActive()
     }
 
     private func handleAppWillDeactivate() {
-        KeyboardHaptics.endInteractiveSession()
+        AppHaptics.shared.endInteractiveSession()
         let shouldUndoRecentInput = keyboardState.consumeLifecycleUndoCandidate(within: lifecycleUndoWindow)
         keyboardState.handleAppWillDeactivate()
         if shouldUndoRecentInput {

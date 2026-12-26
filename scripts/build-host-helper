@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+crate="${1:?Use agentty-notify or agentty-host-connector, then the runtime targets to build, or none for all}"
+shift
+wanted=" $* "
+case "$crate" in
+  agentty-notify) source scripts/notify-helper-build-config.sh; entries=("${NOTIFY_HELPER_TARGET_MATRIX[@]}") ;;
+  agentty-host-connector) source scripts/host-connector-build-config.sh; entries=("${HOST_CONNECTOR_TARGET_MATRIX[@]}") ;;
+  *) echo "Unknown helper: $crate" >&2; exit 2 ;;
+esac
+export PATH="$HOME/.cargo/bin:$PATH"
+for entry in "${entries[@]}"; do
+  IFS='|' read -r rust_target bundle_dir builder <<< "$entry"
+  if (($# > 0)) && [[ $wanted != *" $bundle_dir "* ]]; then continue; fi
+  scripts/ensure-notify-helper-toolchain "$builder"
+  rustup target add "$rust_target"
+  cargo "$builder" --locked --release --manifest-path "tools/$crate/Cargo.toml" --target "$rust_target"
+  install -d ".local/host-runtime/$bundle_dir"
+  install -m 755 "tools/$crate/target/$rust_target/release/$crate" ".local/host-runtime/$bundle_dir/$crate"
+done
+if (($# == 0)); then
+  "scripts/$crate-source-hash" > ".local/host-runtime/.$crate-source.sha256"
+  chmod 644 ".local/host-runtime/.$crate-source.sha256"
+fi

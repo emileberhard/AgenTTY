@@ -46,18 +46,9 @@ enum TerminalFontSizeSetting {
     }
 
     static func persistedValue() -> Double {
-        persistedValue(from: AgenTTYSharedDefaults.store)
-    }
-
-    private static func persistedValue(from userDefaults: UserDefaults) -> Double {
-        guard let storedValue = userDefaults.object(forKey: storageKey) else {
+        guard let number = AgenTTYSharedDefaults.store.object(forKey: storageKey) as? NSNumber else {
             return defaultValue
         }
-
-        if let number = storedValue as? NSNumber {
-            return quantized(number.doubleValue)
-        }
-
-        return quantized(userDefaults.double(forKey: storageKey))
+        return quantized(number.doubleValue)
     }
 }

@@ -14,10 +14,7 @@ concurrency:
 jobs:
   admit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    permissions:
-      actions: read
-      contents: read
+    timeout-minutes: 5
     env:
       VERSION: ${{ github.ref_name }}
     steps:
@@ -38,6 +35,13 @@ jobs:
             echo "::error::The $VERSION tag message must be a Markdown list of user-visible changes."; exit 1
           fi
 
+  ci:
+    needs: admit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      actions: read
+    steps:
       - name: Wait for CI to pass on this commit
         timeout-minutes: 35
         env:
@@ -57,7 +61,7 @@ jobs:
           done
 
   backend:
-    needs: admit
+    needs: ci
     runs-on: ubuntu-24.04
     environment: agentty-backend-production
     concurrency: agentty-backend-deploy
@@ -90,7 +94,7 @@ jobs:
           ssh -i "$HOME/.ssh/agentty-deploy" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$TARGET" "$VERSION"
 
   runtime:
-    needs: admit
+    needs: numbers
     permissions:
       actions: read
       contents: read
@@ -150,10 +154,11 @@ jobs:
           trap 'rm -f "$APP_STORE_CONNECT_KEY_PATH"' EXIT
           printf '%s' "$APP_STORE_CONNECT_KEY_P8" > "$APP_STORE_CONNECT_KEY_PATH"
           scripts/app-store-connect check-version "$VERSION"
-          echo "build=$(scripts/app-store-connect next-build-number)" >> "$GITHUB_OUTPUT"
+          build=$(scripts/app-store-connect next-build-number)
+          echo "build=$build" >> "$GITHUB_OUTPUT"
 
   archive:
-    needs: [admit, numbers, npm-candidate]
+    needs: [admit, numbers]
     runs-on: xcode-27
     environment: testflight
     timeout-minutes: 90
@@ -205,7 +210,7 @@ jobs:
           if-no-files-found: error
 
   testflight:
-    needs: [admit, numbers, archive, runtime, npm-candidate, backend]
+    needs: [numbers, github-release]
     runs-on: xcode-27
     environment: testflight
     outputs:
@@ -273,20 +278,6 @@ jobs:
           tar -xf "$RUNNER_TEMP/AgenTTY.xcarchive.tar" -C "$RUNNER_TEMP"
           plutil -insert teamID -string "$DEVELOPMENT_TEAM" Config/ExportOptions.plist
 
-      - name: Wait for the public backend to run this version
-        timeout-minutes: 6
-        env:
-          AGENTTY_RELAY_URL: ${{ vars.AGENTTY_RELAY_URL }}
-        run: |
-          for _ in $(seq 60); do
-            running=$(curl -fsS --max-time 10 "$AGENTTY_RELAY_URL/healthz" | jq -r .version) || running=
-            if [[ $running =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $(printf '%s\n' "$VERSION" "$running" | sort -V | head -1) == "$VERSION" ]]; then
-              echo "The public backend runs $running."; exit 0
-            fi
-            sleep 5
-          done
-          echo "::error::The public backend reports ${running:-no version} instead of $VERSION or newer."; exit 1
-
       - run: npm install --global @sentry/cli@3.8.1
         if: steps.build.outputs.uploaded != 'true'
 
@@ -322,6 +313,20 @@ jobs:
               && $(plutil -extract CFBundleVersion raw "$bundle/Info.plist") == "$BUILD_NUMBER" ]] \
               || { echo "::error::$bundle does not carry version $VERSION build $BUILD_NUMBER."; exit 1; }
           done
+
+      - name: Wait for the public backend to run this version
+        timeout-minutes: 6
+        env:
+          AGENTTY_RELAY_URL: ${{ vars.AGENTTY_RELAY_URL }}
+        run: |
+          for _ in $(seq 60); do
+            running=$(curl -fsS --max-time 10 "$AGENTTY_RELAY_URL/healthz" | jq -r .version) || running=
+            if [[ $running =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $(printf '%s\n' "$VERSION" "$running" | sort -V | head -1) == "$VERSION" ]]; then
+              echo "The public backend runs $running."; exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::The public backend reports ${running:-no version} instead of $VERSION or newer."; exit 1
 
       - name: Upload to TestFlight
         if: steps.build.outputs.uploaded != 'true'
@@ -365,9 +370,19 @@ jobs:
           scripts/app-store-connect what-to-test "$VERSION" "$BUILD_NUMBER" "$RUNNER_TEMP/notes.md"
 
   screenshots:
-    needs: admit
+    needs: numbers
+    strategy:
+      matrix:
+        include:
+          - display: IPHONE_DYNAMIC_ISLAND_LARGE_PROFILE
+            builds: true
+          - display: IPAD_13_PROFILE
+            builds: false
     runs-on: xcode-27
     timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -375,12 +390,29 @@ jobs:
 
       - run: scripts/select-xcode
 
+      - name: Build the app both displays run
+        if: matrix.builds
+        run: |
+          AppStore/capture build
+          tar --zstd -cf "$RUNNER_TEMP/simulator-build.tar.zst" -C .local/simulator-build/Build/Products Debug-iphonesimulator/AgenTTY_iOS.app
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.builds
+        with:
+          name: simulator-build
+          path: ${{ runner.temp }}/simulator-build.tar.zst
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
       - name: Capture the screenshots
-        run: AppStore/capture app-store
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: AppStore/capture app-store --display ${{ matrix.display }} --built-by-run
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: app-store-screenshots
+          name: app-store-screenshots-${{ matrix.display }}
           path: .local/screenshots
           include-hidden-files: true
           if-no-files-found: error
@@ -402,8 +434,9 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: app-store-screenshots
+          pattern: app-store-screenshots-*
           path: .local/screenshots
+          merge-multiple: true
 
       - name: Prepare the App Store version
         env:
@@ -421,7 +454,7 @@ jobs:
           scripts/app-store-connect app-store "$VERSION" "$BUILD_NUMBER" AppStore/metadata .local/screenshots "$RUNNER_TEMP/notes.md"
 
   github-release:
-    needs: [admit, runtime, backend, testflight]
+    needs: [backend, runtime, archive, npm-candidate]
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -453,7 +486,7 @@ jobs:
           fi
 
   npm:
-    needs: [backend, github-release, npm-candidate]
+    needs: testflight
     runs-on: ubuntu-24.04
     environment: testflight
     timeout-minutes: 10

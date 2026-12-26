@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use agentty_notify::{
     AgentEvent, ShellTitleHostState, apply_agent_event, is_codex_turn_complete,
     normalize_notification, notification_source, parse_claude_prompt_event,
-    parse_completed_agent_turn, parse_notify_config, parse_payload, preserved_codex_notify,
+    parse_completed_agent_turn, parse_notify_config, preserved_codex_notify,
     should_skip_preserved_codex_notify_command, trim_log_contents, truncate_chars,
 };
 use reqwest::blocking::Client;
@@ -59,6 +59,16 @@ impl Logger {
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
             let _ = writeln!(file, "{} {}", timestamp_now(), message);
         }
+    }
+
+    fn log_skip(&self, attempt_id: &str, source: &str, reason: &str, details: Vec<(&str, String)>) {
+        let mut fields = vec![
+            ("attempt_id", attempt_id.to_owned()),
+            ("source", source.to_owned()),
+            ("reason", reason.to_owned()),
+        ];
+        fields.extend(details);
+        self.log_event("attempt_skip", fields);
     }
 
     fn log_event(&self, event: &str, fields: Vec<(&str, String)>) {
@@ -187,7 +197,7 @@ fn run_record_prompt() {
         return;
     };
     let attempt_id = generate_attempt_id();
-    let Ok(payload_json) = parse_payload(&payload) else {
+    let Ok(payload_json) = serde_json::from_str::<serde_json::Value>(&payload) else {
         logger.log_event(
             "agent_event_skip",
             vec![
@@ -239,7 +249,7 @@ fn run_notify(payload_arg: Option<OsString>) {
         ],
     );
 
-    let Ok(payload_json) = parse_payload(&payload) else {
+    let Ok(payload_json) = serde_json::from_str::<serde_json::Value>(&payload) else {
         logger.log_event(
             "attempt_skip",
             vec![
@@ -273,12 +283,11 @@ fn run_notify(payload_arg: Option<OsString>) {
 
     let current_epoch_seconds = current_epoch_seconds();
     if notify_config.expires_at_epoch_seconds <= current_epoch_seconds {
-        logger.log_event(
-            "attempt_skip",
+        logger.log_skip(
+            &attempt_id,
+            &source,
+            "expired_token",
             vec![
-                ("attempt_id", attempt_id),
-                ("source", source),
-                ("reason", "expired_token".to_owned()),
                 (
                     "expires_at",
                     notify_config.expires_at_epoch_seconds.to_string(),
@@ -295,14 +304,7 @@ fn run_notify(payload_arg: Option<OsString>) {
     let notify_payload = match serde_json::to_vec(&relay_notification) {
         Ok(payload) => payload,
         Err(_) => {
-            logger.log_event(
-                "attempt_skip",
-                vec![
-                    ("attempt_id", attempt_id),
-                    ("source", source),
-                    ("reason", "serialization_failed".to_owned()),
-                ],
-            );
+            logger.log_skip(&attempt_id, &source, "serialization_failed", vec![]);
             return;
         }
     };
@@ -477,29 +479,14 @@ fn read_notify_config(
 ) -> Option<agentty_notify::NotifyConfig> {
     let config_path = agentty_dir.join(NOTIFY_CONFIG_RELATIVE_PATH);
     let Ok(raw_config) = fs::read_to_string(&config_path) else {
-        logger.log_event(
-            "attempt_skip",
-            vec![
-                ("attempt_id", attempt_id.to_owned()),
-                ("source", source.to_owned()),
-                ("reason", "missing_notify_config".to_owned()),
-            ],
-        );
+        logger.log_skip(attempt_id, source, "missing_notify_config", vec![]);
         return None;
     };
 
     match parse_notify_config(&raw_config) {
         Ok(config) => Some(config),
         Err(error) => {
-            logger.log_event(
-                "attempt_skip",
-                vec![
-                    ("attempt_id", attempt_id.to_owned()),
-                    ("source", source.to_owned()),
-                    ("reason", "invalid_notify_config".to_owned()),
-                    ("detail", error),
-                ],
-            );
+            logger.log_skip(attempt_id, source, "invalid_notify_config", vec![("detail", error)]);
             None
         }
     }
@@ -513,27 +500,13 @@ fn read_tmux_session_name(
 ) -> Option<String> {
     let session_path = agentty_dir.join(TMUX_SESSION_NAME_RELATIVE_PATH);
     let Ok(raw_session_name) = fs::read_to_string(&session_path) else {
-        logger.log_event(
-            "attempt_skip",
-            vec![
-                ("attempt_id", attempt_id.to_owned()),
-                ("source", source.to_owned()),
-                ("reason", "missing_tmux_session_name".to_owned()),
-            ],
-        );
+        logger.log_skip(attempt_id, source, "missing_tmux_session_name", vec![]);
         return None;
     };
 
     let session_name = raw_session_name.trim().to_owned();
     if session_name.is_empty() {
-        logger.log_event(
-            "attempt_skip",
-            vec![
-                ("attempt_id", attempt_id.to_owned()),
-                ("source", source.to_owned()),
-                ("reason", "empty_tmux_session_name".to_owned()),
-            ],
-        );
+        logger.log_skip(attempt_id, source, "empty_tmux_session_name", vec![]);
         return None;
     }
 
@@ -552,54 +525,36 @@ fn validated_tmux_context(
     source: &str,
 ) -> Option<(PathBuf, TmuxWindowContext)> {
     if env::var_os("TMUX").is_none() {
-        logger.log_event(
-            "attempt_skip",
-            vec![
-                ("attempt_id", attempt_id.to_owned()),
-                ("source", source.to_owned()),
-                ("reason", "no_tmux".to_owned()),
-            ],
-        );
+        logger.log_skip(attempt_id, source, "no_tmux", vec![]);
         return None;
     }
 
     let Some(agentty_dir) = agentty_dir() else {
-        logger.log_event(
-            "attempt_skip",
-            vec![
-                ("attempt_id", attempt_id.to_owned()),
-                ("source", source.to_owned()),
-                ("reason", "no_home".to_owned()),
-            ],
-        );
+        logger.log_skip(attempt_id, source, "no_home", vec![]);
         return None;
     };
 
     let expected_session_name = read_tmux_session_name(&agentty_dir, logger, attempt_id, source)?;
     let pane = env::var("TMUX_PANE").ok().filter(|value| !value.is_empty());
-    let current_session = if let Some(pane) = pane.as_deref() {
-        capture_tmux_output(&agentty_dir, ["display-message", "-t", pane, "-p", "#S"])
-    } else {
-        capture_tmux_output(&agentty_dir, ["display-message", "-p", "#S"])
+    let display_message = |format: &str| {
+        let mut args = vec!["display-message"];
+        if let Some(pane) = pane.as_deref() {
+            args.extend(["-t", pane]);
+        }
+        args.extend(["-p", format]);
+        capture_tmux_output(&agentty_dir, args)
     };
+    let current_session = display_message("#S");
     let Some(current_session) = current_session else {
-        logger.log_event(
-            "attempt_skip",
-            vec![
-                ("attempt_id", attempt_id.to_owned()),
-                ("source", source.to_owned()),
-                ("reason", "session_lookup_failed".to_owned()),
-            ],
-        );
+        logger.log_skip(attempt_id, source, "session_lookup_failed", vec![]);
         return None;
     };
     if current_session != expected_session_name {
-        logger.log_event(
-            "attempt_skip",
+        logger.log_skip(
+            attempt_id,
+            source,
+            "wrong_session",
             vec![
-                ("attempt_id", attempt_id.to_owned()),
-                ("source", source.to_owned()),
-                ("reason", "wrong_session".to_owned()),
                 ("current_session", current_session),
                 ("expected_session", expected_session_name),
             ],
@@ -607,32 +562,9 @@ fn validated_tmux_context(
         return None;
     }
 
-    let output = if let Some(pane) = pane.as_deref() {
-        capture_tmux_output(
-            &agentty_dir,
-            [
-                "display-message",
-                "-t",
-                pane,
-                "-p",
-                "#{session_created}\t#{window_id}",
-            ],
-        )
-    } else {
-        capture_tmux_output(
-            &agentty_dir,
-            ["display-message", "-p", "#{session_created}\t#{window_id}"],
-        )
-    };
+    let output = display_message("#{session_created}\t#{window_id}");
     let Some(output) = output else {
-        logger.log_event(
-            "attempt_skip",
-            vec![
-                ("attempt_id", attempt_id.to_owned()),
-                ("source", source.to_owned()),
-                ("reason", "window_lookup_failed".to_owned()),
-            ],
-        );
+        logger.log_skip(attempt_id, source, "window_lookup_failed", vec![]);
         return None;
     };
     let mut fields = output.split('\t');
@@ -777,30 +709,25 @@ fn publish_shell_title_metadata(
     })
 }
 
-#[cfg(unix)]
 fn set_private_directory_permissions(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
 }
 
-#[cfg(not(unix))]
-fn set_private_directory_permissions(_path: &Path) {}
-
-#[cfg(unix)]
 fn set_private_file_permissions(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
 }
 
-#[cfg(not(unix))]
-fn set_private_file_permissions(_path: &Path) {}
-
-fn capture_process_output<I, S>(program: &Path, args: I) -> Option<String>
+fn capture_tmux_output<I, S>(agentty_dir: &Path, args: I) -> Option<String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let output = Command::new(program).args(args).output().ok()?;
+    let output = Command::new(agentty_dir.join(TMUX_WRAPPER_RELATIVE_PATH))
+        .args(args)
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -812,15 +739,6 @@ where
     } else {
         Some(trimmed)
     }
-}
-
-fn capture_tmux_output<I, S>(agentty_dir: &Path, args: I) -> Option<String>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<std::ffi::OsStr>,
-{
-    let tmux_wrapper = agentty_dir.join(TMUX_WRAPPER_RELATIVE_PATH);
-    capture_process_output(&tmux_wrapper, args)
 }
 
 fn run_tmux_command<I, S>(agentty_dir: &Path, args: I) -> bool

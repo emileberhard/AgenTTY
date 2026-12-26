@@ -8,27 +8,6 @@ import type {
 } from "./types.js";
 import { PAIRING_SESSION_STATES } from "./types.js";
 
-type PairingCompletionMetadataPayload = Partial<PairingMetadata> & {
-  readonly errorMessage?: string;
-};
-
-type PairingCompletionRequestBody = {
-  detected_username?: string;
-  detected_username_source?: PairingCompletionMetadataPayload["detectedUsernameSource"];
-  detected_username_suspicious?: boolean;
-  error_message?: string;
-  host_candidates?: PairingMetadata["hostCandidates"];
-  host_environment_flags?: PairingMetadata["hostEnvironmentFlags"];
-  host_token: string;
-  hostname_candidates?: readonly string[];
-  platform?: PairingCompletionMetadataPayload["platform"];
-  port?: number;
-  relay_capable?: boolean;
-  relay_host_id?: string;
-  ssh_host_public_keys?: readonly string[];
-  uses_tailscale?: boolean;
-};
-
 type HostPairingSessionStatusRequestBody = {
   readonly host_token: string;
 };
@@ -44,7 +23,7 @@ interface FetchHostPairingSessionStatusOptions {
 }
 
 interface CompletePairingSessionOptions extends FetchHostPairingSessionStatusOptions {
-  readonly metadata: PairingCompletionMetadataPayload;
+  readonly metadata: Partial<PairingMetadata>;
 }
 
 export async function createPairingSession(
@@ -87,88 +66,33 @@ export async function completePairingSession(
   { baseUrl, hostToken, metadata, sessionId }: CompletePairingSessionOptions,
   { fetchImpl = fetch as FetchLike }: { readonly fetchImpl?: FetchLike } = {}
 ): Promise<unknown> {
-  const response = await postPairingCompletion(
+  const response = await fetchImpl(
+    new URL(`/v1/pairing-sessions/${sessionId}/complete`, baseUrl),
     {
-      baseUrl,
-      body: pairingCompletionRequestBody(hostToken, metadata),
-      sessionId,
-    },
-    fetchImpl
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        host_token: hostToken,
+        detected_username: metadata.detectedUsername,
+        detected_username_source: metadata.detectedUsernameSource,
+        detected_username_suspicious: metadata.detectedUsernameSuspicious,
+        host_candidates: metadata.hostCandidates,
+        host_environment_flags: metadata.hostEnvironmentFlags,
+        hostname_candidates: metadata.hostnameCandidates,
+        uses_tailscale: metadata.usesTailscale,
+        relay_capable: metadata.relayCapable,
+        relay_host_id: metadata.relayHostId,
+        ssh_host_public_keys: metadata.sshHostPublicKeys,
+        port: metadata.port,
+        platform: metadata.platform,
+        error_message: metadata.errorMessage,
+      }),
+    }
   );
 
   return parseJsonResponse(response, "Failed to complete pairing session.");
-}
-
-function pairingCompletionRequestBody(
-  hostToken: string,
-  metadata: PairingCompletionMetadataPayload
-): PairingCompletionRequestBody {
-  const body: PairingCompletionRequestBody = {
-    host_token: hostToken,
-  };
-
-  if (metadata.detectedUsername !== undefined) {
-    body.detected_username = metadata.detectedUsername;
-  }
-  if (metadata.detectedUsernameSource !== undefined) {
-    body.detected_username_source = metadata.detectedUsernameSource;
-  }
-  if (metadata.detectedUsernameSuspicious !== undefined) {
-    body.detected_username_suspicious = metadata.detectedUsernameSuspicious;
-  }
-  if (metadata.hostCandidates !== undefined) {
-    body.host_candidates = metadata.hostCandidates;
-  }
-  if (metadata.hostEnvironmentFlags !== undefined) {
-    body.host_environment_flags = metadata.hostEnvironmentFlags;
-  }
-  if (metadata.hostnameCandidates !== undefined) {
-    body.hostname_candidates = metadata.hostnameCandidates;
-  }
-  if (metadata.usesTailscale !== undefined) {
-    body.uses_tailscale = metadata.usesTailscale;
-  }
-  if (metadata.relayCapable !== undefined) {
-    body.relay_capable = metadata.relayCapable;
-  }
-  if (metadata.relayHostId !== undefined) {
-    body.relay_host_id = metadata.relayHostId;
-  }
-  if (metadata.sshHostPublicKeys !== undefined) {
-    body.ssh_host_public_keys = metadata.sshHostPublicKeys;
-  }
-  if (metadata.port !== undefined) {
-    body.port = metadata.port;
-  }
-  if (metadata.platform !== undefined) {
-    body.platform = metadata.platform;
-  }
-  if (metadata.errorMessage !== undefined) {
-    body.error_message = metadata.errorMessage;
-  }
-
-  return body;
-}
-
-async function postPairingCompletion(
-  {
-    baseUrl,
-    body,
-    sessionId,
-  }: {
-    readonly baseUrl: URL;
-    readonly body: PairingCompletionRequestBody;
-    readonly sessionId: string;
-  },
-  fetchImpl: FetchLike
-): Promise<JSONResponseLike> {
-  return fetchImpl(new URL(`/v1/pairing-sessions/${sessionId}/complete`, baseUrl), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
-  });
 }
 
 async function parseJsonResponse(
