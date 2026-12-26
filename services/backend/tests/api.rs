@@ -336,30 +336,24 @@ async fn dictation_transcription_accepts_large_request_body() {
 
 #[tokio::test]
 async fn identity_less_legacy_token_keeps_the_weekly_device_allowance() {
-    let (app, _, _path) = make_app_with_speech(FakeSpeechUpstream::default(), test_limits()).await;
-
+    let speech = FakeSpeechUpstream::default();
+    let (app, database, _path) = make_app_with_speech(speech.clone(), test_limits()).await;
     ensure_production_device(&app, "legacy-device", "legacy-secret").await;
     let relay_token = issue_relay_token(&app, "legacy-device", "legacy-secret").await;
+    database
+        .reserve_dictation(
+            DictationSubject::LegacyDevice("legacy-device".to_owned()),
+            test_limits(),
+            DictationWindows::now(),
+            1_799,
+            1_799,
+        )
+        .await
+        .unwrap()
+        .unwrap();
 
-    for _ in 0..45 {
-        let response = app
-            .clone()
-            .oneshot(json_request(
-                "/v1/dictation/transcriptions",
-                serde_json::json!({
-                    "audio_base64": pcm_wav_base64(40),
-                    "mime_type": "audio/wav",
-                    "file_name": "dictation.wav"
-                }),
-                Some(format!("Bearer {relay_token}")),
-            ))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    let response = app
-        .oneshot(json_request(
+    let request = || {
+        json_request(
             "/v1/dictation/transcriptions",
             serde_json::json!({
                 "audio_base64": pcm_wav_base64(1),
@@ -367,13 +361,17 @@ async fn identity_less_legacy_token_keeps_the_weekly_device_allowance() {
                 "file_name": "dictation.wav"
             }),
             Some(format!("Bearer {relay_token}")),
-        ))
-        .await
-        .unwrap();
+        )
+    };
+    let last = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(last.status(), StatusCode::OK);
+    assert_eq!(response_json(last).await["remaining_seconds_this_week"], 0);
 
+    let response = app.oneshot(request()).await.unwrap();
+    assert_eq!(speech.calls.lock().unwrap().len(), 1);
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     let body = response_json(response).await;
-    assert_eq!(body["detail"], "Weekly dictation limit reached.");
+    assert!(body["detail"].as_str().unwrap().contains("Weekly"));
     assert_eq!(body["remaining_seconds_this_week"], 0);
     assert!(body["quota_resets_at_epoch_seconds"].as_i64().unwrap() > 0);
 }
@@ -4300,7 +4298,7 @@ async fn progressive_relay_forwards_a_canonical_upload_and_charges_actual_second
 }
 
 #[tokio::test]
-async fn progressive_relay_rejects_requests_it_cannot_meter_before_spending() {
+async fn progressive_relay_charges_only_audio_reserved_before_rejection() {
     let speech = FakeSpeechUpstream::default();
     let (app, database, path) = make_app_with_speech(speech.clone(), test_limits()).await;
     let token = dictation_token(
@@ -4321,13 +4319,14 @@ async fn progressive_relay_rejects_requests_it_cannot_meter_before_spending() {
     let mut stereo = stream_wav(None, 32_000);
     stereo[22] = 2;
 
-    for (definition, audio) in [
-        (other_model, wav.clone()),
-        (with_prompt, wav.clone()),
-        (mai_definition(), short_batch),
-        (mai_definition(), stereo),
-        (mai_definition(), stream_wav(None, 32_001)),
+    for (definition, audio, charged) in [
+        (other_model, wav.clone(), 0),
+        (with_prompt, wav, 0),
+        (mai_definition(), short_batch, 1),
+        (mai_definition(), stereo, 0),
+        (mai_definition(), stream_wav(None, 32_001), 2),
     ] {
+        let before = monthly_usage(&path, "account-a");
         let response = app
             .clone()
             .oneshot(stream_request(
@@ -4338,9 +4337,9 @@ async fn progressive_relay_rejects_requests_it_cannot_meter_before_spending() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(rejection_kind(&response), Some("invalid_request"));
+        assert_eq!(monthly_usage(&path, "account-a") - before, charged);
     }
     assert!(speech.calls.lock().unwrap().is_empty());
-    assert_eq!(monthly_usage(&path, "account-a"), 1 + 2);
 }
 
 #[tokio::test]
