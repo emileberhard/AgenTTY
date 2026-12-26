@@ -393,13 +393,13 @@ impl PushSender for ApnsPushSender {
     }
 }
 
-pub fn build_location_payload(custom_data: Map<String, Value>) -> Value {
+fn build_location_payload(custom_data: Map<String, Value>) -> Value {
     let mut payload = custom_data;
     payload.insert("aps".to_owned(), json!({}));
     Value::Object(payload)
 }
 
-pub fn build_notification_payload(notification: &NotifyRequest) -> Value {
+fn build_notification_payload(notification: &NotifyRequest) -> Value {
     let mut payload = Map::new();
     payload.insert(
         "aps".to_owned(),
