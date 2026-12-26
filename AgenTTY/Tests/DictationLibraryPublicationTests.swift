@@ -28,7 +28,7 @@ struct DictationLibraryPublicationTests {
         #expect(outcome.error == nil)
         #expect(outcome.status?.pendingCaptureCount == 0)
         #expect(outcome.status?.failures.isEmpty == true)
-        #expect(await fixture.cloud.captureRecords == 1)
+        #expect(await fixture.cloud.writes == [["DictationCapture", "DictationOriginalChunk"]])
     }
 
     @Test
@@ -73,8 +73,7 @@ struct DictationLibraryPublicationTests {
         #expect(published.status?.pendingCaptureCount == 0)
         #expect(published.status?.heldCaptureCount == 0)
         #expect(try await store.ownership(ofCapture: writer.id) == .current)
-        #expect(await fixture.cloud.captureRecords == 1)
-        #expect(await fixture.cloud.resultRecords == 1)
+        #expect(await fixture.cloud.writes == [["DictationCapture", "DictationOriginalChunk", "DictationResultVersion"]])
         var fence = try #require(capture.accountFence)
         let confirmed = fence.admits(store.accountSession())
         #expect(confirmed)
@@ -96,6 +95,7 @@ struct DictationLibraryPublicationTests {
         try appendAudio(to: try #require(capture.writer))
         await fixture.cloud.holdNextCreate()
         await library.finishOriginal(capture)
+        await library.record(capture, text: "Synthetic result", kind: .providerOutput, model: capture.backend.libraryIdentifier, contextWasUsed: false)
         await fixture.cloud.waitUntilHeld()
         #expect(fixture.background.holds == fixture.background.releases + 1)
         fixture.background.expire()
@@ -105,7 +105,7 @@ struct DictationLibraryPublicationTests {
         let outcome = try #require(await outcomes.next())
         #expect(outcome.error == nil)
         #expect(outcome.status?.pendingCaptureCount == 0)
-        #expect(await fixture.cloud.captureRecords == 1)
+        #expect(await fixture.cloud.writes == [["DictationCapture", "DictationOriginalChunk", "DictationResultVersion"]])
     }
 
     @Test
@@ -180,7 +180,7 @@ private struct LibraryFixture {
     let background = FixtureBackground()
 
     func makeStore(schedule: PublicationSchedule? = nil) throws -> DictationLibraryStore {
-        try DictationLibraryStore(directory: root, source: "synthetic", capacityBytes: 16 * 1_024 * 1_024, cloud: cloud, schedule: schedule)
+        try DictationLibraryStore(directory: root, source: "synthetic", capacityBytes: 16 * 1_024 * 1_024, cloud: cloud, schedule: schedule, resultWindow: .seconds(10))
     }
 
     func library(_ store: DictationLibraryStore) -> AgenTTYDictationLibrary {
@@ -251,8 +251,7 @@ private actor FixtureCloud: LibraryCloud {
     private var holdsNextCreate = false
     private var heldCreate: CheckedContinuation<Void, Never>?
     private var createWaiter: CheckedContinuation<Void, Never>?
-    private(set) var captureRecords = 0
-    private(set) var resultRecords = 0
+    private(set) var writes: [[String]] = []
     private(set) var savedProfiles: [DictationProfile] = []
 
     func setReachable(_ value: Bool) { reachable = value }
@@ -283,7 +282,7 @@ private actor FixtureCloud: LibraryCloud {
         savedProfiles.append(profile)
     }
 
-    func create(_ record: CKRecord) async throws {
+    func create(_ records: [CKRecord]) async throws {
         try requireNetwork()
         if holdsNextCreate {
             holdsNextCreate = false
@@ -294,8 +293,7 @@ private actor FixtureCloud: LibraryCloud {
             }
         }
         try Task.checkCancellation()
-        if record.recordType == DictationLibrarySchema.captureRecordType { captureRecords += 1 }
-        if record.recordType == DictationLibrarySchema.resultRecordType { resultRecords += 1 }
+        writes.append(records.map(\.recordType).sorted())
     }
 
     func missing(_ ids: [CKRecord.ID]) -> Set<CKRecord.ID> { [] }
