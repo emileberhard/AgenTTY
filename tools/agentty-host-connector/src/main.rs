@@ -514,14 +514,12 @@ mod tests {
     use super::*;
 
     use tokio::net::TcpListener;
-    use tokio::sync::oneshot;
     use tokio_tungstenite::accept_async;
 
     #[tokio::test]
     async fn control_websocket_replies_to_ping_frames() -> Result<()> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let address = listener.local_addr()?;
-        let (pong_tx, pong_rx) = oneshot::channel();
 
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await?;
@@ -534,9 +532,7 @@ mod tests {
                 .await
                 .context("timed out waiting for connector pong")?;
             match next_message {
-                Some(Ok(Message::Pong(payload))) if payload.as_ref() == b"keepalive" => {
-                    let _ = pong_tx.send(());
-                }
+                Some(Ok(Message::Pong(payload))) if payload.as_ref() == b"keepalive" => {}
                 other => bail!("expected pong keepalive response, got {other:?}"),
             }
 
@@ -548,11 +544,8 @@ mod tests {
         let client_result =
             run_control_websocket_with_keepalive(&mut websocket, 22, Duration::from_secs(60)).await;
 
-        assert!(client_result.is_err());
-        pong_rx
-            .await
-            .context("server did not receive connector pong response")?;
         server.await.context("server task panicked")??;
+        assert!(client_result.unwrap_err().to_string().contains("closed"));
         Ok(())
     }
 
@@ -560,7 +553,6 @@ mod tests {
     async fn control_websocket_sends_keepalive_ping_frames() -> Result<()> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let address = listener.local_addr()?;
-        let (ping_tx, ping_rx) = oneshot::channel();
 
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await?;
@@ -570,9 +562,7 @@ mod tests {
                 .await
                 .context("timed out waiting for connector keepalive ping")?;
             match next_message {
-                Some(Ok(Message::Ping(payload))) if payload.is_empty() => {
-                    let _ = ping_tx.send(());
-                }
+                Some(Ok(Message::Ping(payload))) if payload.is_empty() => {}
                 other => bail!("expected empty keepalive ping, got {other:?}"),
             }
 
@@ -585,11 +575,8 @@ mod tests {
             run_control_websocket_with_keepalive(&mut websocket, 22, Duration::from_millis(25))
                 .await;
 
-        assert!(client_result.is_err());
-        ping_rx
-            .await
-            .context("server did not receive connector keepalive ping")?;
         server.await.context("server task panicked")??;
+        assert!(client_result.unwrap_err().to_string().contains("closed"));
         Ok(())
     }
 
