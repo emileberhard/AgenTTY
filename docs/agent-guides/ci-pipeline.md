@@ -35,7 +35,9 @@ from the committed project and lock only, in the checkout's
 changes. Headless commands allow compiler
 macros from those reviewed, locked package revisions. Never weaken strict
 concurrency to make a new toolchain compile. Public simulator tests select the
-newest installed iOS runtime with an available iPhone.
+newest installed iOS runtime with an available iPhone. When a local Mac
+has only custom-named devices, the test command creates a temporary iPhone
+and removes it on exit. Explicit device and runtime selections must exist.
 
 ## Tag release
 

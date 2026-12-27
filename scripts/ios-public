@@ -11,6 +11,14 @@ if ! cmp -s "$resolved" "$derived/Package.resolved" || [[ ! -d $derived/SourcePa
   cp "$resolved" "$derived/Package.resolved"
 fi
 common=(-project AgenTTY.xcodeproj -derivedDataPath "$derived" -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile -skipPackageUpdates -skipMacroValidation -jobs 4)
+select_test_simulator() {
+  simulator_id="$(./scripts/resolve-release-simulator --create-if-needed)"
+  if [[ "$simulator_id" == created:* ]]; then
+    simulator_id="${simulator_id#created:}"
+    trap 'xcrun simctl delete "$simulator_id"' EXIT
+  fi
+}
+
 case "$operation" in
   build)
     ./scripts/prepare-local-inputs
@@ -19,7 +27,7 @@ case "$operation" in
     ;;
   test)
     ./scripts/prepare-local-inputs
-    simulator_id="$(AGENTTY_RELEASE_IOS_SIMULATOR_RUNTIME=latest ./scripts/resolve-release-simulator)"
+    select_test_simulator
     suites=()
     for suite in "${@:2}"; do suites+=("-only-testing:AgenTTY-iOS-Tests/$suite"); done
     xcodebuild test "${common[@]}" -scheme AgenTTY-iOS-Tests -configuration Debug \
@@ -38,7 +46,7 @@ case "$operation" in
     ;;
   test-llm)
     ./scripts/prepare-local-inputs
-    simulator_id="$(AGENTTY_RELEASE_IOS_SIMULATOR_RUNTIME=latest ./scripts/resolve-release-simulator)"
+    select_test_simulator
     xcodebuild test "${common[@]}" -scheme AgenTTY-iOS-LLM-IntegrationTests \
       -destination "platform=iOS Simulator,id=$simulator_id"
     ;;

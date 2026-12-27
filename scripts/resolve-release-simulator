@@ -1,63 +1,58 @@
-#!/usr/bin/env bash
-set -euo pipefail
-
-runtime_version="${AGENTTY_RELEASE_IOS_SIMULATOR_RUNTIME:-27.0}"
-device_name="${AGENTTY_RELEASE_IOS_SIMULATOR_DEVICE:-}"
-if [[ -z "$device_name" && "$runtime_version" != latest ]]; then device_name="iPhone 17 Pro"; fi
-runtime_identifier="com.apple.CoreSimulator.SimRuntime.iOS-${runtime_version//./-}"
-
-devices_json="$(mktemp -t agentty-release-simulators.XXXXXX.json)"
-trap 'rm -f "$devices_json"' EXIT
-xcrun simctl list devices available --json > "$devices_json"
-
-python3 - "$devices_json" "$runtime_identifier" "$runtime_version" "$device_name" <<'PY'
+#!/usr/bin/env python3
+import argparse
 import json
+import os
 import re
-import sys
-from pathlib import Path
+import subprocess
 
-path, runtime_identifier, runtime_version, device_name = sys.argv[1:]
-devices_by_runtime = json.loads(Path(path).read_text(encoding="utf-8")).get("devices", {})
-if runtime_version == "latest":
-    available = {
-        runtime: [
-            device for device in devices
-            if device.get("isAvailable", True)
-            and (device.get("name") == device_name if device_name else device.get("name", "").startswith("iPhone"))
+
+def available(kind):
+    output = subprocess.check_output(["xcrun", "simctl", "list", kind, "available", "--json"])
+    return json.loads(output)[kind]
+
+
+def ios_runtime(identifier):
+    return re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-\d+(-\d+)*", identifier)
+
+
+def version(identifier):
+    return tuple(map(int, identifier.rsplit("iOS-", 1)[1].split("-")))
+
+
+def resolve():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--create-if-needed", action="store_true")
+    args = parser.parse_args()
+    runtime = os.environ.get("AGENTTY_RELEASE_IOS_SIMULATOR_RUNTIME") or "latest"
+    name = os.environ.get("AGENTTY_RELEASE_IOS_SIMULATOR_DEVICE")
+    devices = available("devices")
+    for identifier in sorted(
+        (key for key in devices if ios_runtime(key)),
+        key=version,
+        reverse=True,
+    ):
+        if runtime != "latest" and ".".join(map(str, version(identifier))) != runtime:
+            continue
+        matches = [
+            device for device in devices[identifier]
+            if device["isAvailable"] and (device["name"] == name if name else device["name"].startswith("iPhone"))
         ]
-        for runtime, devices in devices_by_runtime.items()
-        if re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-\d+(-\d+)*", runtime)
-    }
-    available = {runtime: devices for runtime, devices in available.items() if devices}
-    if not available:
-        raise SystemExit(f"FATAL: no installed iOS runtime has an available {device_name or 'iPhone'}")
-    runtime_identifier = max(available, key=lambda key: tuple(map(int, key.rsplit("iOS-", 1)[1].split("-"))))
-    device = min(available[runtime_identifier], key=lambda device: (device["name"], device["udid"]))
-    print(device["udid"])
-    raise SystemExit(0)
+        if matches:
+            return min(matches, key=lambda device: (device["name"], device["udid"]))["udid"]
 
-if runtime_identifier not in devices_by_runtime:
-    raise SystemExit(
-        f"FATAL: iOS {runtime_version} Simulator is not installed. "
-        "Run `xcodebuild -downloadPlatform iOS` with the pinned release Xcode."
-    )
+    if args.create_if_needed and not name and runtime == "latest":
+        runtimes = [
+            item for item in available("runtimes")
+            if item["isAvailable"] and ios_runtime(item["identifier"])
+        ]
+        for item in sorted(runtimes, key=lambda r: version(r["identifier"]), reverse=True):
+            for device in item["supportedDeviceTypes"]:
+                if device.get("productFamily") == "iPhone":
+                    udid = subprocess.check_output([
+                        "xcrun", "simctl", "create", "AgenTTY tests", device["identifier"], item["identifier"]
+                    ], text=True).strip()
+                    return f"created:{udid}"
+    raise SystemExit(f"No available {name or 'iPhone'} simulator for iOS {runtime}.")
 
-matches = sorted(
-    device["udid"]
-    for device in devices_by_runtime[runtime_identifier]
-    if device.get("name") == device_name and device.get("isAvailable", True)
-)
-if not matches:
-    available = sorted(
-        device.get("name", "")
-        for device in devices_by_runtime[runtime_identifier]
-        if device.get("isAvailable", True)
-    )
-    available_text = ", ".join(name for name in available if name) or "none"
-    raise SystemExit(
-        f"FATAL: no available {device_name!r} simulator for iOS {runtime_version}. "
-        f"Available devices: {available_text}"
-    )
 
-print(matches[0])
-PY
+print(resolve())
