@@ -16,6 +16,7 @@ select_test_simulator() {
   if [[ "$simulator_id" == created:* ]]; then
     simulator_id="${simulator_id#created:}"
     trap 'xcrun simctl delete "$simulator_id"' EXIT
+    xcrun simctl bootstatus "$simulator_id" -b
   fi
 }
 
