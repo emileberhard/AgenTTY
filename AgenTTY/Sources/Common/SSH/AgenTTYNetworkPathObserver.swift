@@ -49,11 +49,9 @@ final class AgenTTYNetworkPathObserver {
     }
 
     private nonisolated static func signature(for path: NWPath) -> String {
-        let interfaceTypes = path.availableInterfaces
-            .map { interfaceDescription($0.type) }
-            .sorted()
-            .joined(separator: ",")
-        return "\(statusDescription(path.status))|\(interfaceTypes)"
+        let types: [NWInterface.InterfaceType] = [.wifi, .cellular, .wiredEthernet, .loopback, .other]
+        let interfaces = types.filter { path.usesInterfaceType($0) }.map(interfaceDescription).joined(separator: ",")
+        return "\(statusDescription(path.status))|\(interfaces)|\(path.isExpensive)|\(path.isConstrained)"
     }
 
     private nonisolated static func statusDescription(_ status: NWPath.Status) -> String {

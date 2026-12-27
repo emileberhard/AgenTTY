@@ -219,7 +219,7 @@ final class TerminalBridge {
     private let networkPathObserver = AgenTTYNetworkPathObserver()
     private var lastRetryFailure: AgenTTYSSHRetryFailure?
     private var connectionProgress: SSHClientSession.Progress?
-    private var livenessProbeInFlight = false
+    private var livenessTask: Task<Void, Never>?
     private var notificationPermissionDenied = false
     private var notificationHostSetupFailed = false
     private var preReadyFailureCircuitBreaker = AgenTTYPreReadyFailureCircuitBreaker()
@@ -356,6 +356,7 @@ final class TerminalBridge {
         terminalInboundDataRouter.updateConnection(generation: connectionGeneration, acceptingData: false)
         terminalInboundDataRouter.setSwipeNotifyActive(false)
         networkPathObserver.stop()
+        livenessTask?.cancel()
         reconnectScreen.invalidate()
         reconnectWorkItem?.cancel()
         reconnectWorkItem = nil
@@ -887,10 +888,10 @@ final class TerminalBridge {
             return
         }
         #endif
-        startSSHConnection(reason: reason)
+        startSSHConnection(reason: reason, localCloseReason: "local_close")
     }
 
-    private func startSSHConnection(reason: String) {
+    private func startSSHConnection(reason: String, localCloseReason: String) {
         guard !isShuttingDown else { return }
         guard let activeConnectionTarget else {
             return
@@ -911,7 +912,7 @@ final class TerminalBridge {
         terminalInboundDataRouter.updateConnection(generation: generation, acceptingData: false)
         terminalInboundDataRouter.setSwipeNotifyActive(false)
 
-        closeAndClearSSH()
+        closeAndClearSSH(localCloseReason: localCloseReason)
         activeRouteMode = nil
         reconnectRetryDeadline = nil
         clearConnectionRecoveryRequest()
@@ -1006,34 +1007,38 @@ final class TerminalBridge {
         }
 
         if hostConnectionPhase == .connected {
-            verifyTransportLiveness(reason: "network path changed")
+            verifyTransportLiveness(.path)
         }
     }
 
     /// Probes the live transport end-to-end and reconnects when it is silently
     /// dead (typical after Wi-Fi <-> cellular transitions: the socket buffers
     /// writes for minutes before TCP gives up while the UI looks connected).
-    func verifyTransportLiveness(reason: String) {
-        guard !isShuttingDown, let ssh, hostConnectionPhase == .connected else { return }
-        guard !livenessProbeInFlight else { return }
-        livenessProbeInFlight = true
+    private func verifyTransportLiveness(_ trigger: SSHLivenessTrigger) {
+        guard !isShuttingDown, let ssh, hostConnectionPhase == .connected, livenessTask == nil else { return }
         let generation = connectionGeneration
-        EsmaLog.terminal.info("verifying transport liveness reason=\(reason, privacy: .public)")
-
-        Task { [weak self] in
-            let isAlive = await ssh.runLivenessProbe()
-            guard let self else { return }
-            self.livenessProbeInFlight = false
-            guard self.connectionGeneration == generation, !self.isShuttingDown else { return }
-            if isAlive {
-                EsmaLog.terminal.info("transport liveness confirmed reason=\(reason, privacy: .public)")
-                return
+        let baseline = ssh.inboundReadCount
+        let start = DispatchTime.now().uptimeNanoseconds
+        livenessTask = Task { [weak self] in
+            if trigger == .foreground {
+                try? await Task.sleep(for: .seconds(2))
             }
-
-            EsmaLog.terminal.error("transport liveness probe failed; reconnecting reason=\(reason, privacy: .public)")
+            guard let check = await SSHLivenessCheck.run(
+                receivedData: { ssh.inboundReadCount != baseline },
+                probe: { await ssh.runLivenessProbe() }
+            ), !Task.isCancelled, let self, self.connectionGeneration == generation, self.ssh === ssh else { return }
+            self.livenessTask = nil
+            let elapsed = EsmaDiagnostics.elapsedMilliseconds(since: start)
+            let inbound = ssh.inboundReadCount != baseline
+            let route = self.activeRouteMode == .relay ? "relay" : "direct"
+            EsmaLog.terminal.info(
+                "liveness trigger=\(trigger.rawValue, privacy: .public) generation=\(generation) route=\(route, privacy: .public) attempts=\(check.attempts) elapsed_ms=\(elapsed) inbound=\(inbound) outcome=\(check.outcome.rawValue, privacy: .public)"
+            )
+            guard check.outcome == .failed, !inbound else { return }
             self.emitStatusLine("[agentty] connection unresponsive; reconnecting...")
             self.reconnectAttempt = 0
-            self.maybeStartSSHConnection(reason: "liveness probe failed (\(reason))")
+            let reason = "liveness_probe_failed:\(trigger.rawValue)"
+            self.startSSHConnection(reason: reason, localCloseReason: reason)
         }
     }
 
@@ -1428,7 +1433,7 @@ final class TerminalBridge {
             reconnectAttempt = 0
             maybeStartSSHConnection(reason: reason)
         case .verifyTransportLiveness:
-            verifyTransportLiveness(reason: reason)
+            verifyTransportLiveness(.foreground)
         }
     }
 
@@ -1670,6 +1675,8 @@ final class TerminalBridge {
     }
 
     private func clearTransportState() {
+        livenessTask?.cancel()
+        livenessTask = nil
         terminalInboundDataRouter.setAcceptingData(false)
         terminalInboundDataRouter.setSwipeNotifyActive(false)
         connectPreflightTask?.cancel()
@@ -1778,7 +1785,7 @@ final class TerminalBridge {
             terminalDataDidUpdate?()
             // Same escalation as a failed poll: a failed interactive command on
             // a "connected" transport probes, and probe failure reconnects.
-            verifyTransportLiveness(reason: "shell swipe failed")
+            verifyTransportLiveness(.swipe)
             finishTmuxShellSwipe(shouldPollShellState: true)
             return
         }
@@ -1821,7 +1828,7 @@ final class TerminalBridge {
                 EsmaLog.terminal.info("selectTmuxWindow succeeded windowId=\(windowId)")
             } else {
                 EsmaLog.terminal.error("selectTmuxWindow failed windowId=\(windowId)")
-                self.verifyTransportLiveness(reason: "select window failed")
+                self.verifyTransportLiveness(.select)
             }
             self.pollShellState(includeLineCounts: false)
         }
@@ -1842,7 +1849,7 @@ final class TerminalBridge {
             guard let self, self.ssh === ssh else { return }
             guard case .success(let output) = result else {
                 EsmaLog.terminal.error("createTmuxWindowAndSelect failed")
-                self.verifyTransportLiveness(reason: "create window failed")
+                self.verifyTransportLiveness(.create)
                 self.pollShellState(includeLineCounts: false)
                 return
             }
@@ -2323,7 +2330,7 @@ final class TerminalBridge {
                 // A failed/timed-out poll on a "connected" transport is the
                 // first sign of a silently dead socket. Escalate to a probe;
                 // probe failure forces an immediate reconnect.
-                self.verifyTransportLiveness(reason: "shell poll failed")
+                self.verifyTransportLiveness(.poll)
             }
 
             self.scheduleNextShellPoll()
