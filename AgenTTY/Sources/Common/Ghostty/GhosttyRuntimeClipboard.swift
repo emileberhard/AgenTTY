@@ -9,26 +9,7 @@ enum GhosttyRuntimeClipboard {
         state: UnsafeMutableRawPointer?
     ) {
         guard let userdata = unsafe userdata else { return }
-        let retainedView = unsafe Unmanaged<AnyObject>.fromOpaque(userdata).retain()
-        let retainedUserdataAddress = unsafe UInt(bitPattern: retainedView.toOpaque())
-        let stateAddress = unsafe state.map { UInt(bitPattern: $0) }
-
-        Task { @MainActor in
-            guard
-                let resolvedUserdata = unsafe UnsafeMutableRawPointer(bitPattern: retainedUserdataAddress)
-            else {
-                return
-            }
-            let view = unsafe Unmanaged<AnyObject>.fromOpaque(resolvedUserdata).takeRetainedValue()
-            let resolvedState = unsafe stateAddress.flatMap(UnsafeMutableRawPointer.init(bitPattern:))
-            guard let surface = unsafe resolveSurface(from: view) else { return }
-
-            let text = UIPasteboard.general.string ?? ""
-
-            text.withCString { ptr in
-                unsafe ghostty_surface_complete_clipboard_request(surface, ptr, resolvedState, false)
-            }
-        }
+        unsafe complete(userdata: userdata, state: state, confirmed: false) { UIPasteboard.general.string ?? "" }
     }
 
     nonisolated static func confirmRead(
@@ -41,6 +22,15 @@ enum GhosttyRuntimeClipboard {
         guard let userdata = unsafe userdata, let string = unsafe string else { return }
 
         let copiedText = unsafe String(cString: string)
+        unsafe complete(userdata: userdata, state: state, confirmed: true) { copiedText }
+    }
+
+    nonisolated private static func complete(
+        userdata: UnsafeMutableRawPointer,
+        state: UnsafeMutableRawPointer?,
+        confirmed: Bool,
+        text: @escaping @MainActor @Sendable () -> String
+    ) {
         let retainedView = unsafe Unmanaged<AnyObject>.fromOpaque(userdata).retain()
         let retainedUserdataAddress = unsafe UInt(bitPattern: retainedView.toOpaque())
         let stateAddress = unsafe state.map { UInt(bitPattern: $0) }
@@ -55,8 +45,8 @@ enum GhosttyRuntimeClipboard {
             let resolvedState = unsafe stateAddress.flatMap(UnsafeMutableRawPointer.init(bitPattern:))
             guard let surface = unsafe resolveSurface(from: view) else { return }
 
-            copiedText.withCString { copiedCString in
-                unsafe ghostty_surface_complete_clipboard_request(surface, copiedCString, resolvedState, true)
+            text().withCString { copiedCString in
+                unsafe ghostty_surface_complete_clipboard_request(surface, copiedCString, resolvedState, confirmed)
             }
         }
     }
