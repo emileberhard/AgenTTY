@@ -26,9 +26,7 @@ required_host="${AGENTTY_HOST_RUNTIME_PUBLISH_HOST:-}"
 host_connector_smoke_config="${AGENTTY_HOST_CONNECTOR_SMOKE_CONFIG:-$HOME/.agentty/config/host-connector.json}"
 skip_host_connector_smoke="${AGENTTY_SKIP_HOST_CONNECTOR_SMOKE:-false}"
 notify_source_hash_script="$script_dir/agentty-notify-source-hash"
-notify_source_hash_stamp="$source_root/.agentty-notify-source.sha256"
 connector_source_hash_script="$script_dir/agentty-host-connector-source-hash"
-connector_source_hash_stamp="$source_root/.agentty-host-connector-source.sha256"
 # shellcheck source=scripts/tmux-runtime-config.sh
 source "$script_dir/tmux-runtime-config.sh"
 
@@ -73,83 +71,21 @@ print(runtime_version)
 PY
 }
 
-ensure_notify_helper_artifacts_current() {
-  local source_hash=""
-  local stamped_hash=""
-
-  [[ -x "$notify_source_hash_script" ]] || {
-    echo "Missing executable $notify_source_hash_script" >&2
-    exit 1
-  }
-
-  source_hash="$("$notify_source_hash_script")"
-  if [[ -f "$notify_source_hash_stamp" ]]; then
-    stamped_hash="$(read_trimmed_file "$notify_source_hash_stamp")"
+ensure_helper_current() {
+  local name="$1" recipe="$2" rebuild="$3"
+  local stamp="$source_root/.$name-source.sha256"
+  local expected
+  expected="$("$script_dir/$name-source-hash")"
+  if [[ -s "$stamp" && "$(read_trimmed_file "$stamp")" == "$expected" ]]; then
+    return
   fi
-
-  if [[ -n "$stamped_hash" && "$source_hash" == "$stamped_hash" ]]; then
-    return 0
-  fi
-
-  if [[ "$auto_rebuild_notify" != true ]]; then
-    if [[ -z "$stamped_hash" ]]; then
-      echo "Missing $notify_source_hash_stamp. Run 'just build-notify-helper' before publishing host runtime artifacts." >&2
-    else
-      echo "agentty-notify artifacts drift from tools/agentty-notify source. Run 'just build-notify-helper' before publishing host runtime artifacts." >&2
-    fi
+  if [[ "$rebuild" != true ]]; then
+    echo "Missing or stale $name artifacts. Run 'just $recipe' before publishing." >&2
     exit 1
   fi
-
-  echo "agentty-notify artifacts drift from source; rebuilding host runtime helper"
-  (
-    cd "$repo_root"
-    just --justfile "$repo_root/Justfile" build-notify-helper
-  )
-
-  [[ -f "$notify_source_hash_stamp" ]] || {
-    echo "Missing $notify_source_hash_stamp after build-notify-helper." >&2
-    exit 1
-  }
-
-  stamped_hash="$(read_trimmed_file "$notify_source_hash_stamp")"
-  if [[ "$source_hash" != "$stamped_hash" ]]; then
-    echo "agentty-notify artifact source stamp still mismatches after rebuild." >&2
-    exit 1
-  fi
-}
-
-ensure_host_connector_artifacts_current() {
-  local source_hash=""
-  local stamped_hash=""
-
-  [[ -x "$connector_source_hash_script" ]] || {
-    echo "Missing executable $connector_source_hash_script" >&2
-    exit 1
-  }
-
-  source_hash="$("$connector_source_hash_script")"
-  if [[ -f "$connector_source_hash_stamp" ]]; then
-    stamped_hash="$(read_trimmed_file "$connector_source_hash_stamp")"
-  fi
-
-  if [[ -n "$stamped_hash" && "$source_hash" == "$stamped_hash" ]]; then
-    return 0
-  fi
-
-  echo "agentty-host-connector artifacts drift from source; rebuilding host runtime connector"
-  (
-    cd "$repo_root"
-    just --justfile "$repo_root/Justfile" build-host-connector
-  )
-
-  [[ -f "$connector_source_hash_stamp" ]] || {
-    echo "Missing $connector_source_hash_stamp after build-host-connector." >&2
-    exit 1
-  }
-
-  stamped_hash="$(read_trimmed_file "$connector_source_hash_stamp")"
-  if [[ "$source_hash" != "$stamped_hash" ]]; then
-    echo "agentty-host-connector artifact source stamp still mismatches after rebuild." >&2
+  (cd "$repo_root" && just --justfile "$repo_root/Justfile" "$recipe")
+  if [[ ! -s "$stamp" || "$(read_trimmed_file "$stamp")" != "$expected" ]]; then
+    echo "Missing or stale $name source stamp after $recipe." >&2
     exit 1
   fi
 }
@@ -233,8 +169,8 @@ list_target_payload_files() {
 }
 
 assert_source_files() {
-  ensure_notify_helper_artifacts_current
-  ensure_host_connector_artifacts_current
+  ensure_helper_current agentty-notify build-notify-helper "$auto_rebuild_notify"
+  ensure_helper_current agentty-host-connector build-host-connector true
 
   local target=""
   local entry=""
