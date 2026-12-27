@@ -41,7 +41,7 @@ for target in ("darwin-arm64", "darwin-x86_64", "linux-arm64", "linux-x86_64"):
     targets[target] = entries
 source_hashes = {}
 for name in ("agentty-notify", "agentty-host-connector"):
-    expected = subprocess.check_output([root / "scripts" / f"{name}-source-hash"], text=True).strip()
+    expected = subprocess.check_output([root / "scripts" / "host-helper-source-hash", name], text=True).strip()
     stamp = root / ".local/host-runtime" / f".{name}-source.sha256"
     if stamp.read_text().strip() != expected:
         raise SystemExit(f"Rebuild {name}: artifact source fingerprint does not match checkout")

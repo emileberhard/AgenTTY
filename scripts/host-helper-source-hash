@@ -3,8 +3,11 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
-crate_root="$repo_root/tools/agentty-host-connector"
-build_config_path="$script_dir/host-connector-build-config.sh"
+case "${1:-}" in
+  agentty-notify|agentty-host-connector) crate_root="$repo_root/tools/$1" ;;
+  *) echo "Expected a host helper crate" >&2; exit 2 ;;
+esac
+build_config_path="$script_dir/host-helper-build-config.sh"
 toolchain_check_path="$script_dir/ensure-notify-helper-toolchain"
 rust_toolchain_path="$repo_root/rust-toolchain.toml"
 
@@ -31,10 +34,10 @@ done < <(
       "$repo_root/scripts/rust-build-identity.rs" \
       "$repo_root/scripts/resolve-build-metadata"
     find "$crate_root" \
-      \( -path "$crate_root/target" -o -path "$crate_root/target/*" \) -prune -o \
-      -type f \
-      \( -name Cargo.toml -o -name Cargo.lock -o -path "$crate_root/src/*" \) \
-      -print
+    \( -path "$crate_root/target" -o -path "$crate_root/target/*" \) -prune -o \
+    -type f \
+    \( -name Cargo.toml -o -name Cargo.lock -o -path "$crate_root/src/*" \) \
+    -print
   } | LC_ALL=C sort
 )
 } | if command -v shasum >/dev/null 2>&1; then

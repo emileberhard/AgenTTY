@@ -26,8 +26,8 @@ class PublishHostRuntimeTests(unittest.TestCase):
             (self.checkout / name).write_text(name)
 
         artifacts = self.checkout / ".local/host-runtime"
+        self.write_executable(scripts / "host-helper-source-hash", '#!/bin/sh\necho "$1-hash"\n')
         for tool in ("agentty-notify", "agentty-host-connector"):
-            self.write_executable(scripts / f"{tool}-source-hash", f"#!/bin/sh\necho {tool}-hash\n")
             stamp = artifacts / f".{tool}-source.sha256"
             stamp.parent.mkdir(parents=True, exist_ok=True)
             stamp.write_text(f"{tool}-hash\n")

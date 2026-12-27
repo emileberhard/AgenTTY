@@ -25,8 +25,6 @@ base_url="${base_url%/}"
 required_host="${AGENTTY_HOST_RUNTIME_PUBLISH_HOST:-}"
 host_connector_smoke_config="${AGENTTY_HOST_CONNECTOR_SMOKE_CONFIG:-$HOME/.agentty/config/host-connector.json}"
 skip_host_connector_smoke="${AGENTTY_SKIP_HOST_CONNECTOR_SMOKE:-false}"
-notify_source_hash_script="$script_dir/agentty-notify-source-hash"
-connector_source_hash_script="$script_dir/agentty-host-connector-source-hash"
 # shellcheck source=scripts/tmux-runtime-config.sh
 source "$script_dir/tmux-runtime-config.sh"
 
@@ -75,7 +73,7 @@ ensure_helper_current() {
   local name="$1" recipe="$2" rebuild="$3"
   local stamp="$source_root/.$name-source.sha256"
   local expected
-  expected="$("$script_dir/$name-source-hash")"
+  expected="$("$script_dir/host-helper-source-hash" "$name")"
   if [[ -s "$stamp" && "$(read_trimmed_file "$stamp")" == "$expected" ]]; then
     return
   fi
@@ -102,8 +100,8 @@ render_manifest() {
   GENERATED_AT="$generated_at" \
   URL_PREFIX="$url_prefix" \
   PAYLOAD_ROOT="$payload_root" \
-  NOTIFY_SOURCE_HASH="$("$notify_source_hash_script")" \
-  CONNECTOR_SOURCE_HASH="$("$connector_source_hash_script")" \
+  NOTIFY_SOURCE_HASH="$("$script_dir/host-helper-source-hash" agentty-notify)" \
+  CONNECTOR_SOURCE_HASH="$("$script_dir/host-helper-source-hash" agentty-host-connector)" \
   python3 <<'PY'
 import hashlib
 import json
@@ -270,8 +268,8 @@ release_manifest_matches_payload() {
   [[ -f "$release_root/manifest.json" ]] || return 1
 
   EXPECTED_TARGETS="${TMUX_RUNTIME_TARGETS[*]}" \
-  EXPECTED_NOTIFY_SOURCE_HASH="$("$notify_source_hash_script")" \
-  EXPECTED_CONNECTOR_SOURCE_HASH="$("$connector_source_hash_script")" \
+  EXPECTED_NOTIFY_SOURCE_HASH="$("$script_dir/host-helper-source-hash" agentty-notify)" \
+  EXPECTED_CONNECTOR_SOURCE_HASH="$("$script_dir/host-helper-source-hash" agentty-host-connector)" \
   EXPECTED_URL_PREFIX="$base_url/releases/$runtime_version" \
   python3 - "$release_root" "$runtime_version" <<'PY'
 import hashlib
@@ -402,8 +400,8 @@ publish_latest_manifest() {
   runtime_hash="$(
     {
       printf '%s  %s\n' "$base_url" config/base-url
-      printf '%s  %s\n' "$("$notify_source_hash_script")" source/agentty-notify
-      printf '%s  %s\n' "$("$connector_source_hash_script")" source/agentty-host-connector
+      printf '%s  %s\n' "$("$script_dir/host-helper-source-hash" agentty-notify)" source/agentty-notify
+      printf '%s  %s\n' "$("$script_dir/host-helper-source-hash" agentty-host-connector)" source/agentty-host-connector
       for target in "${TMUX_RUNTIME_TARGETS[@]}"; do
         while IFS= read -r relative_path; do
           [[ -n "$relative_path" ]] || continue
