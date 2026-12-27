@@ -8,10 +8,6 @@ nonisolated struct EsmaGeminiDictationProvider: TranscriptionProvider {
     private let router: LLMRouter
     private let model: String
 
-    private var endpoint: URL {
-        router.origin.appending(path: "vendors/google/v1beta/models/\(model):generateContent")
-    }
-
     init(router: LLMRouter, model: String) {
         self.router = router
         self.model = model
@@ -33,10 +29,7 @@ nonisolated struct EsmaGeminiDictationProvider: TranscriptionProvider {
             )
         )
 
-        var urlRequest = URLRequest(url: endpoint)
-        urlRequest.httpMethod = "POST"
-        urlRequest.addValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.addValue(router.key, forHTTPHeaderField: "x-goog-api-key")
+        var urlRequest = router.generateContentRequest(model: model)
         urlRequest.httpBody = try JSONEncoder().encode(requestBody)
 
         let (data, response) = try await URLSession.shared.data(for: urlRequest)

@@ -1,10 +1,12 @@
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGETS = ("darwin-arm64", "darwin-x86_64", "linux-arm64", "linux-x86_64")
@@ -58,6 +60,34 @@ class PublishHostRuntimeTests(unittest.TestCase):
     def latest_release(self):
         manifest = json.loads((self.public / "latest.json").read_text())
         return self.public / "releases" / manifest["runtime_version"]
+
+    def test_retry_reuses_only_a_matching_published_manifest(self):
+        publish = runpy.run_path(str(ROOT / "scripts/publish-host-runtime-r2"))["publish_release"]
+        version = "latest-012345abcdef"
+        release = self.public / "releases" / version
+        release.mkdir(parents=True)
+        candidate = release / "manifest.json"
+        expected = {"runtime_version": version, "generated_at": "2026-01-02T00:00:00Z", "targets": {"test": "a"}}
+        existing = {**expected, "generated_at": "2026-01-01T00:00:00Z"}
+        published = self.public / "remote-manifest"
+        published.write_text(json.dumps(existing) + "\n")
+
+        def transfer(operation, *args, **kwargs):
+            if operation == "lsjson":
+                return '{"IsDir":false}'
+            if operation == "copyto":
+                shutil.copyfile(published, args[-1])
+            else:
+                self.assertEqual("check", operation)
+                self.assertEqual(published.read_bytes(), candidate.read_bytes())
+
+        with patch.dict(publish.__globals__, rclone=transfer, REMOTE="example:bucket"):
+            candidate.write_text(json.dumps(expected))
+            publish(version, self.public)
+            self.assertEqual(published.read_bytes(), candidate.read_bytes())
+            candidate.write_text(json.dumps({**expected, "targets": {"test": "b"}}))
+            with self.assertRaisesRegex(ValueError, "manifest differs"):
+                publish(version, self.public)
 
     def test_published_runtimes_are_immutable(self):
         first = self.publish()

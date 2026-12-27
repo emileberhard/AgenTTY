@@ -16,10 +16,10 @@ test("resolveBaseUrl accepts a local IPv6 override", () => {
   );
 });
 
-test("resolveBaseUrl accepts the legacy override", () => {
+test("resolveBaseUrl ignores the retired relay override", () => {
   assert.equal(
     resolveBaseUrl({ AGENTTY_NOTIFY_RELAY_URL: "http://127.0.0.1:5012" }).toString(),
-    "http://127.0.0.1:5012/"
+    resolveBaseUrl({}).toString()
   );
 });
 

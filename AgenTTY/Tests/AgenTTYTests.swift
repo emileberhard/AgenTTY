@@ -838,11 +838,15 @@ struct AgenTTYTests {
 
     @MainActor
     @Test
-    func tmuxCommandBuildersUseBundledWrapperPath() {
+    func tmuxCommandBuildersUseBundledWrapperPath() throws {
         #expect(AgenTTYHostRuntime.tmuxWrapperRemotePath == "$HOME/.agentty/bin/tmux")
         #expect(TerminalBridge.tmuxListWindowsCommand.contains(AgenTTYHostRuntime.tmuxWrapperShellLiteral))
-        #expect(SSHClientSession.tmuxDictationInsertCommand(for: "hello", paneID: 0)
-                .contains(AgenTTYHostRuntime.tmuxWrapperShellLiteral))
+        let pane = try #require(SSHClientSession.DictationPane("%0:2134\n"))
+        let paste = SSHClientSession.tmuxPasteCommand(for: "hello", target: .dictation(pane))
+        #expect(paste.contains(AgenTTYHostRuntime.tmuxWrapperShellLiteral))
+        #expect(paste.contains("#{pane_id}:#{pane_pid}"))
+        #expect(paste.contains("%0:2134"))
+        #expect(SSHClientSession.DictationPane("%0:") == nil)
     }
 
     @MainActor
@@ -1303,14 +1307,37 @@ struct AgenTTYTests {
                 idiom: .pad,
                 sceneSize: CGSize(width: 1210, height: 900),
                 inputMode: .system,
-                isHiddenByUser: false
+                isHiddenByUser: false,
+                isPresentingSheet: false
             ) == .hidden)
         #expect(KeyboardPresentationPolicy.resolve(
                 idiom: .pad,
                 sceneSize: CGSize(width: 900, height: 1210),
                 inputMode: .custom,
-                isHiddenByUser: false
+                isHiddenByUser: false,
+                isPresentingSheet: false
             ) == .customGrid)
+    }
+
+    @MainActor
+    @Test
+    func iPadSheetsTemporarilyHideOnlyTheCustomGrid() {
+        let sheets = SheetPresentation()
+        func mode(_ idiom: UIUserInterfaceIdiom, _ input: KeyboardInputMode) -> KeyboardSurfaceMode {
+            KeyboardPresentationPolicy.resolve(
+                idiom: idiom,
+                sceneSize: CGSize(width: 900, height: 1210),
+                inputMode: input,
+                isHiddenByUser: false,
+                isPresentingSheet: sheets.isPresentingSheet
+            )
+        }
+        sheets.showThemes = true
+        #expect(mode(.pad, .custom) == .hidden)
+        #expect(mode(.pad, .system) == .systemKeyboard)
+        #expect(mode(.phone, .custom) == .customGrid)
+        sheets.showThemes = false
+        #expect(mode(.pad, .custom) == .customGrid)
     }
 
     @MainActor
@@ -1321,19 +1348,22 @@ struct AgenTTYTests {
                 idiom: .phone,
                 sceneSize: phone,
                 inputMode: .custom,
-                isHiddenByUser: false
+                isHiddenByUser: false,
+                isPresentingSheet: false
             ) == .customGrid)
         #expect(KeyboardPresentationPolicy.resolve(
                 idiom: .phone,
                 sceneSize: phone,
                 inputMode: .system,
-                isHiddenByUser: false
+                isHiddenByUser: false,
+                isPresentingSheet: false
             ) == .systemKeyboard)
         #expect(KeyboardPresentationPolicy.resolve(
                 idiom: .phone,
                 sceneSize: phone,
                 inputMode: .system,
-                isHiddenByUser: true
+                isHiddenByUser: true,
+                isPresentingSheet: false
             ) == .hidden)
     }
 

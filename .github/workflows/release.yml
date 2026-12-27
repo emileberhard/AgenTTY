@@ -370,6 +370,7 @@ jobs:
           scripts/app-store-connect what-to-test "$VERSION" "$BUILD_NUMBER" "$RUNNER_TEMP/notes.md"
 
   screenshots:
+    name: ${{ matrix.builds && 'ios-build' || 'ipad-screenshots' }}
     needs: numbers
     strategy:
       matrix:
@@ -408,7 +409,7 @@ jobs:
       - name: Capture the screenshots
         env:
           GH_TOKEN: ${{ github.token }}
-        run: AppStore/capture app-store --display ${{ matrix.display }} --built-by-run
+        run: AppStore/capture app-store --display ${{ matrix.display }} ${{ matrix.builds && '--built-locally' || '--built-by-run' }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

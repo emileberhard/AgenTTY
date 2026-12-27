@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 @unsafe @preconcurrency import NIOCore
 @unsafe @preconcurrency import NIOSSH
 
@@ -59,6 +60,19 @@ nonisolated final class ShellChannelHandler: ChannelInboundHandler, @unchecked S
     func errorCaught(context: ChannelHandlerContext, error: Error) {
         EsmaLog.ssh.error("shell channel error: \(String(describing: error), privacy: .public)")
         context.close(promise: nil)
+    }
+}
+
+nonisolated final class SSHInboundActivity: ChannelInboundHandler, Sendable {
+    typealias InboundIn = ByteBuffer
+
+    private let reads = Mutex(0)
+
+    var count: Int { reads.withLock { $0 } }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        reads.withLock { $0 &+= 1 }
+        context.fireChannelRead(data)
     }
 }
 
@@ -130,6 +144,9 @@ nonisolated final class ExecCommandChannelHandler: ChannelInboundHandler, @unche
     }
 
     var result: SSHCommandResult {
+        if exitStatus == nil, capturedOutputBytes.isEmpty {
+            return .failure(.channelFailed)
+        }
         guard exitStatus == 0 else {
             return .failure(.remote(exitStatus: exitStatus, capturedOutput: outputText))
         }

@@ -35,7 +35,9 @@ from the committed project and lock only, in the checkout's
 changes. Headless commands allow compiler
 macros from those reviewed, locked package revisions. Never weaken strict
 concurrency to make a new toolchain compile. Public simulator tests select the
-newest installed iOS runtime with an available iPhone.
+newest installed iOS runtime with an available iPhone. When a local Mac
+has only custom-named devices, the test command creates a temporary iPhone
+and removes it on exit. Explicit device and runtime selections must exist.
 
 ## Tag release
 
@@ -91,8 +93,9 @@ backend deploy.
    never distributes to beta groups or submits for beta review.
 9. `screenshots` holds no credentials. Alongside `archive`, it captures each
    display's slides on its own runner and uploads them as artifacts. The
-   iPhone's runner builds the app for both; the iPad's boots meanwhile, because
-   a fresh iPad simulator takes four to nine minutes before it installs an app.
+   iPhone job (`ios-build`) captures its local build and publishes it for
+   the iPad job, which boots meanwhile. If the artifact is missing or expired
+   after the build job finishes, rerun the producer and consumers together.
    `app-store`, on Linux, downloads them and
    prepares the App Store version with manual release: it applies
    `AppStore/metadata/<locale>/*.txt` (description, keywords, promotional text,
@@ -175,6 +178,9 @@ readable only by the publisher. Self-hosters set
 `AGENTTY_HOST_RUNTIME_PUBLIC_ROOT` to publish to their own static host instead.
 The publisher serializes publication, checks existing release bytes, uploads and
 verifies every payload before its manifest, and replaces `latest.json` last.
+If an earlier run published the candidate but never updated the pointer, a
+retry compares all manifest fields except the generation timestamp, reuses
+the published manifest bytes and verifies the entire release before proceeding.
 `latest.json` uses no-cache and release objects are immutable. The latest
 channel retains its current and 16 previous releases, and publication reports
 an error if the bucket exceeds 20 GiB. It no longer writes versioned releases;

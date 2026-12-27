@@ -81,14 +81,14 @@ export async function provisionRelayConnector(
       throw new Error("Unable to read the existing relay connector configuration.");
     }
   }
+  const connectorBinary = await downloadConnectorBinary({
+    metadata: request.metadata,
+  });
   const connectorRegistration = await registerConnector({
     existingConnector,
     baseUrl: request.baseUrl,
     bootstrapToken: request.bootstrapToken,
     machineID: relayMachineID,
-    metadata: request.metadata,
-  });
-  const connectorBinary = await downloadConnectorBinary({
     metadata: request.metadata,
   });
 

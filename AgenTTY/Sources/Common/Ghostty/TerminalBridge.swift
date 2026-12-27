@@ -219,7 +219,7 @@ final class TerminalBridge {
     private let networkPathObserver = AgenTTYNetworkPathObserver()
     private var lastRetryFailure: AgenTTYSSHRetryFailure?
     private var connectionProgress: SSHClientSession.Progress?
-    private var livenessProbeInFlight = false
+    private var livenessTask: Task<Void, Never>?
     private var notificationPermissionDenied = false
     private var notificationHostSetupFailed = false
     private var preReadyFailureCircuitBreaker = AgenTTYPreReadyFailureCircuitBreaker()
@@ -291,11 +291,10 @@ final class TerminalBridge {
     /// of that mailbox — calling from main = self-deadlock.
     private nonisolated let terminalIOQueue = DispatchQueue(label: "dev.tuist.agentty.terminal-io", qos: .userInteractive)
     private nonisolated let terminalInboundDataRouter = TerminalInboundDataRouter()
-    var shellStateDidChange: ((_ windowCount: Int, _ activePosition: Int, _ windowIds: [Int]) -> Void)?
+    var shellStateDidChange: ((_ activePosition: Int, _ windowIds: [Int]) -> Void)?
     var shellTitleDidChange: ((_ windowID: Int, _ title: String) -> Void)?
     var shellWorkingDirectoryDidChange: ((_ windowID: Int, _ workingDirectoryPath: String) -> Void)?
     var activeShellContextDidChange: ((_ windowID: Int, _ workingDirectoryPath: String, _ branchName: String?) -> Void)?
-    var shellTitleGenerationDidFail: ((_ error: String) -> Void)?
     var terminalDataDidUpdate: (() -> Void)?
     var tmuxShellSwipesDidEnd: (() -> Void)?
     var hostConnectionPhaseDidChange: ((_ phase: AgenTTYHostConnectionPhase) -> Void)?
@@ -356,6 +355,7 @@ final class TerminalBridge {
         terminalInboundDataRouter.updateConnection(generation: connectionGeneration, acceptingData: false)
         terminalInboundDataRouter.setSwipeNotifyActive(false)
         networkPathObserver.stop()
+        livenessTask?.cancel()
         reconnectScreen.invalidate()
         reconnectWorkItem?.cancel()
         reconnectWorkItem = nil
@@ -553,36 +553,48 @@ final class TerminalBridge {
         trimPersistedShellTitles(to: normalizedLimit)
     }
 
-    private var activePaneID: Int? {
-        guard hostConnectionPhase.allowsHostInteraction, !tmuxShellSwipeInFlight else { return nil }
-        return lastPublishedShellStateSignature?.activePaneID
-    }
-
     var dictationDestination: DictationDestination? {
-        guard let activePaneID else { return nil }
-        return DictationDestination(bridge: self, generation: connectionGeneration, paneID: activePaneID)
+        guard hostConnectionPhase.allowsHostInteraction, !tmuxShellSwipeInFlight, let ssh else { return nil }
+        let expectedID = lastPublishedShellStateSignature?.activePaneID
+        let timeout = interactiveTmuxCommandTimeout
+        let swipe = shellSwipeRevision
+        let lookup = Task<SSHClientSession.DictationPane?, Never> { [weak self] in
+            guard case .success(let output) = await ssh.runCommand(SSHClientSession.DictationPane.lookup, timeout: timeout),
+                  self?.shellSwipeRevision == swipe,
+                  let pane = SSHClientSession.DictationPane(output),
+                  expectedID == nil || expectedID == pane.id else { return nil }
+            return pane
+        }
+        return DictationDestination(bridge: self, generation: connectionGeneration, lookup: lookup)
     }
 
     @MainActor
     struct DictationDestination {
         fileprivate weak var bridge: TerminalBridge?
         fileprivate let generation: Int
-        fileprivate let paneID: Int
+        fileprivate let lookup: Task<SSHClientSession.DictationPane?, Never>
 
-        private var ssh: SSHClientSession? {
-            guard let bridge, bridge.connectionGeneration == generation, bridge.activePaneID == paneID else { return nil }
-            return bridge.ssh
+        private func resolve() async -> (SSHClientSession, SSHClientSession.DictationPane)? {
+            guard let pane = await lookup.value, let bridge, bridge.connectionGeneration == generation,
+                  bridge.hostConnectionPhase.allowsHostInteraction, !bridge.tmuxShellSwipeInFlight,
+                  let ssh = bridge.ssh else { return nil }
+            if let activeID = bridge.lastPublishedShellStateSignature?.activePaneID, activeID != pane.id { return nil }
+            return (ssh, pane)
         }
 
         func captureContext(maxLines: Int) async -> String? {
-            let command = "\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) capture-pane -p -J -t %\(paneID) -S -\(maxLines)"
-            guard case .success(let output) = await ssh?.runCommand(command) else { return nil }
+            guard let (ssh, pane) = await resolve() else { return nil }
+            let command = """
+            \(pane.check)
+            \(AgenTTYHostRuntime.tmuxWrapperShellLiteral) capture-pane -p -J -t %\(pane.id) -S -\(maxLines)
+            """
+            guard case .success(let output) = await ssh.runCommand(command) else { return nil }
             return output
         }
 
         func insert(_ text: String) async -> Bool {
-            guard let ssh else { return false }
-            let command = SSHClientSession.tmuxDictationInsertCommand(for: text, paneID: paneID)
+            guard let (ssh, pane) = await resolve() else { return false }
+            let command = SSHClientSession.tmuxPasteCommand(for: text, target: .dictation(pane))
             if case .success = await ssh.runCommand(command) { return true }
             return false
         }
@@ -596,7 +608,7 @@ final class TerminalBridge {
         }
 
         Task { [weak self] in
-            let command = SSHClientSession.tmuxPasteCommand(for: text, target: AgenTTYConnection.tmuxSessionName)
+            let command = SSHClientSession.tmuxPasteCommand(for: text, target: .session)
             if case .failure = await ssh.runCommand(command) {
                 self?.sendFallbackBytes(fallbackBytes)
             }
@@ -887,10 +899,10 @@ final class TerminalBridge {
             return
         }
         #endif
-        startSSHConnection(reason: reason)
+        startSSHConnection(reason: reason, localCloseReason: "local_close")
     }
 
-    private func startSSHConnection(reason: String) {
+    private func startSSHConnection(reason: String, localCloseReason: String) {
         guard !isShuttingDown else { return }
         guard let activeConnectionTarget else {
             return
@@ -911,7 +923,7 @@ final class TerminalBridge {
         terminalInboundDataRouter.updateConnection(generation: generation, acceptingData: false)
         terminalInboundDataRouter.setSwipeNotifyActive(false)
 
-        closeAndClearSSH()
+        closeAndClearSSH(localCloseReason: localCloseReason)
         activeRouteMode = nil
         reconnectRetryDeadline = nil
         clearConnectionRecoveryRequest()
@@ -1006,34 +1018,38 @@ final class TerminalBridge {
         }
 
         if hostConnectionPhase == .connected {
-            verifyTransportLiveness(reason: "network path changed")
+            verifyTransportLiveness(.path)
         }
     }
 
     /// Probes the live transport end-to-end and reconnects when it is silently
     /// dead (typical after Wi-Fi <-> cellular transitions: the socket buffers
     /// writes for minutes before TCP gives up while the UI looks connected).
-    func verifyTransportLiveness(reason: String) {
-        guard !isShuttingDown, let ssh, hostConnectionPhase == .connected else { return }
-        guard !livenessProbeInFlight else { return }
-        livenessProbeInFlight = true
+    private func verifyTransportLiveness(_ trigger: SSHLivenessTrigger) {
+        guard !isShuttingDown, let ssh, hostConnectionPhase == .connected, livenessTask == nil else { return }
         let generation = connectionGeneration
-        EsmaLog.terminal.info("verifying transport liveness reason=\(reason, privacy: .public)")
-
-        Task { [weak self] in
-            let isAlive = await ssh.runLivenessProbe()
-            guard let self else { return }
-            self.livenessProbeInFlight = false
-            guard self.connectionGeneration == generation, !self.isShuttingDown else { return }
-            if isAlive {
-                EsmaLog.terminal.info("transport liveness confirmed reason=\(reason, privacy: .public)")
-                return
+        let baseline = ssh.inboundReadCount
+        let start = DispatchTime.now().uptimeNanoseconds
+        livenessTask = Task { [weak self] in
+            if trigger == .foreground {
+                try? await Task.sleep(for: .seconds(2))
             }
-
-            EsmaLog.terminal.error("transport liveness probe failed; reconnecting reason=\(reason, privacy: .public)")
+            guard let check = await SSHLivenessCheck.run(
+                receivedData: { ssh.inboundReadCount != baseline },
+                probe: { await ssh.runLivenessProbe() }
+            ), !Task.isCancelled, let self, self.connectionGeneration == generation, self.ssh === ssh else { return }
+            self.livenessTask = nil
+            let elapsed = EsmaDiagnostics.elapsedMilliseconds(since: start)
+            let inbound = ssh.inboundReadCount != baseline
+            let route = self.activeRouteMode == .relay ? "relay" : "direct"
+            EsmaLog.terminal.info(
+                "liveness trigger=\(trigger.rawValue, privacy: .public) generation=\(generation) route=\(route, privacy: .public) attempts=\(check.attempts) elapsed_ms=\(elapsed) inbound=\(inbound) outcome=\(check.outcome.rawValue, privacy: .public)"
+            )
+            guard check.outcome == .failed, !inbound else { return }
             self.emitStatusLine("[agentty] connection unresponsive; reconnecting...")
             self.reconnectAttempt = 0
-            self.maybeStartSSHConnection(reason: "liveness probe failed (\(reason))")
+            let reason = "liveness_probe_failed:\(trigger.rawValue)"
+            self.startSSHConnection(reason: reason, localCloseReason: reason)
         }
     }
 
@@ -1428,7 +1444,7 @@ final class TerminalBridge {
             reconnectAttempt = 0
             maybeStartSSHConnection(reason: reason)
         case .verifyTransportLiveness:
-            verifyTransportLiveness(reason: reason)
+            verifyTransportLiveness(.foreground)
         }
     }
 
@@ -1670,6 +1686,8 @@ final class TerminalBridge {
     }
 
     private func clearTransportState() {
+        livenessTask?.cancel()
+        livenessTask = nil
         terminalInboundDataRouter.setAcceptingData(false)
         terminalInboundDataRouter.setSwipeNotifyActive(false)
         connectPreflightTask?.cancel()
@@ -1778,7 +1796,7 @@ final class TerminalBridge {
             terminalDataDidUpdate?()
             // Same escalation as a failed poll: a failed interactive command on
             // a "connected" transport probes, and probe failure reconnects.
-            verifyTransportLiveness(reason: "shell swipe failed")
+            verifyTransportLiveness(.swipe)
             finishTmuxShellSwipe(shouldPollShellState: true)
             return
         }
@@ -1821,7 +1839,7 @@ final class TerminalBridge {
                 EsmaLog.terminal.info("selectTmuxWindow succeeded windowId=\(windowId)")
             } else {
                 EsmaLog.terminal.error("selectTmuxWindow failed windowId=\(windowId)")
-                self.verifyTransportLiveness(reason: "select window failed")
+                self.verifyTransportLiveness(.select)
             }
             self.pollShellState(includeLineCounts: false)
         }
@@ -1842,7 +1860,7 @@ final class TerminalBridge {
             guard let self, self.ssh === ssh else { return }
             guard case .success(let output) = result else {
                 EsmaLog.terminal.error("createTmuxWindowAndSelect failed")
-                self.verifyTransportLiveness(reason: "create window failed")
+                self.verifyTransportLiveness(.create)
                 self.pollShellState(includeLineCounts: false)
                 return
             }
@@ -2253,15 +2271,6 @@ final class TerminalBridge {
         emitStatusLine("[agentty] converted password bootstrap to key auth")
     }
 
-    private static func logDescription(for authentication: AgenTTYConnectionAuthentication) -> String {
-        switch authentication {
-        case .key(let keyID):
-            "key:\(keyID.uuidString)"
-        case .passwordBootstrap(let targetKeyID, let credentialID):
-            "passwordBootstrap:key=\(targetKeyID.uuidString):credential=\(credentialID.uuidString)"
-        }
-    }
-
     private static func analyticsAuthMode(
         for authentication: AgenTTYConnectionAuthentication
     ) -> AgenTTYAnalyticsSSHAuthMode {
@@ -2323,7 +2332,7 @@ final class TerminalBridge {
                 // A failed/timed-out poll on a "connected" transport is the
                 // first sign of a silently dead socket. Escalate to a probe;
                 // probe failure forces an immediate reconnect.
-                self.verifyTransportLiveness(reason: "shell poll failed")
+                self.verifyTransportLiveness(.poll)
             }
 
             self.scheduleNextShellPoll()
@@ -2344,7 +2353,7 @@ final class TerminalBridge {
     private func publishShellState(_ signature: ShellStateSignature) {
         guard lastPublishedShellStateSignature != signature else { return }
         lastPublishedShellStateSignature = signature
-        shellStateDidChange?(signature.windowIds.count, signature.activePosition, signature.windowIds)
+        shellStateDidChange?(signature.activePosition, signature.windowIds)
         publishKnownShellTitles(for: signature.windowIds)
     }
 
@@ -2716,7 +2725,6 @@ final class TerminalBridge {
             EsmaLog.terminal.error(
                 "shell title generation failed provider=gemini model=\(model, privacy: .public) error=\(errorSummary, privacy: .public)"
             )
-            shellTitleGenerationDidFail?("[gemini/\(model)] \(errorSummary)")
             NotificationCenter.default.post(
                 name: .shellTitleGenerationFailed,
                 object: nil,

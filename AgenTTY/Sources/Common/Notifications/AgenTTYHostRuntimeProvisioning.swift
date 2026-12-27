@@ -806,7 +806,7 @@ enum AgenTTYHostRuntimeProvisioner {
         let resolvedMetadataMatchesInstalled =
             installed.payloadVersion == resolvedArtifacts.runtimeVersion &&
             installed.hostPlatform == hostPlatform
-        if resolvedMetadataMatchesInstalled,
+        if installed.isPayloadIntact, resolvedMetadataMatchesInstalled,
            try await remoteRuntimePayloadMatches(
                integrityManifest: integrityManifest,
                ssh: ssh

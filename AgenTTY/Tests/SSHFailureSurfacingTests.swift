@@ -96,6 +96,11 @@ final class SSHFailureSurfacingTests {
         #expect(AgenTTYSSHRecoveryGuidance.guidance(for: outcome).suggestions.contains { $0.title.contains("shell") })
     }
 
+    @Test
+    func closingAnExecChannelWithoutAReplyIsAChannelFailure() {
+        #expect(ExecCommandChannelHandler().result == .failure(.channelFailed))
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func closeAnswersACommandTheHostNeverRepliesTo() async throws {
         let execRequests = AsyncStream<Void>.makeStream()

@@ -32,6 +32,9 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
     private let authDelegate: AgenTTYSSHAuthenticationDelegate
     private let hostDelegate: TOFUHostKeysDelegate
     private let failureRecorder = AgenTTYSSHFailureRecorder()
+    private let inboundActivity = SSHInboundActivity()
+    var inboundReadCount: Int { inboundActivity.count }
+
     private let pendingWork = SSHPendingWork()
     private let sshHandlerName = "agentty.ssh.handler"
     private static let remoteFileUploadChunkSize = 64 * 1024
@@ -95,7 +98,7 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
             self?.authenticationSucceeded(on: channel)
         }
         let bootstrap = ClientBootstrap(group: group)
-            .channelInitializer { [authDelegate, hostDelegate, failureRecorder, sshHandlerName] channel in
+            .channelInitializer { [authDelegate, hostDelegate, failureRecorder, sshHandlerName, inboundActivity] channel in
                 do {
                     let sshHandler = NIOSSHHandler(
                         role: .client(
@@ -108,6 +111,7 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
                         allocator: channel.allocator,
                         inboundChildChannelInitializer: nil
                     )
+                    try channel.pipeline.syncOperations.addHandler(inboundActivity)
                     try channel.pipeline.syncOperations.addHandler(sshHandler, name: sshHandlerName)
                     try channel.pipeline.syncOperations.addHandler(
                         RootSSHDiagnosticsHandler(failureRecorder: failureRecorder, authenticated: authenticated)
@@ -511,11 +515,8 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
                 runState.timeoutTask = rootChannel.eventLoop.scheduleTask(in: timeout) {
                     runState.didTimeOut = true
                     EsmaLog.ssh.error("\(logLabel, privacy: .public) timed out")
-                    guard let runningChildChannel = runState.runningChildChannel else {
-                        complete(.failure(.timedOut))
-                        return
-                    }
-                    runningChildChannel.close(promise: nil)
+                    complete(.failure(.timedOut))
+                    runState.runningChildChannel?.close(promise: nil)
                 }
             }
 
@@ -535,7 +536,9 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
                         EsmaLog.ssh.error(
                             "\(logLabel, privacy: .public) exec request failed: \(String(describing: error), privacy: .public)"
                         )
-                        complete(.failure(runState.didTimeOut ? .timedOut : .channelFailed))
+                        if !runState.didTimeOut {
+                            complete(.failure(.channelFailed))
+                        }
 
                     case .success(let (childChannel, execHandler)):
                         guard !runState.didTimeOut else {
@@ -545,10 +548,7 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
                         runState.runningChildChannel = childChannel
                         childChannel.closeFuture.whenComplete { _ in
                             runState.timeoutTask?.cancel()
-                            guard !runState.didTimeOut else {
-                                complete(.failure(.timedOut))
-                                return
-                            }
+                            guard !runState.didTimeOut else { return }
                             if execHandler.didTruncateOutput {
                                 EsmaLog.ssh.notice("\(logLabel, privacy: .public) output truncated at 1048576 bytes")
                             }

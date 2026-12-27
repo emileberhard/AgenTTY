@@ -40,6 +40,10 @@ final class SheetPresentation {
     var showThemes = false
     var pendingHostsRoute: HostsRoute?
 
+    var isPresentingSheet: Bool {
+        showSettings || showTips || showHosts || showSSHKeys || showThemes
+    }
+
     func presentHosts(route: HostsRoute) {
         pendingHostsRoute = route
         showHosts = true

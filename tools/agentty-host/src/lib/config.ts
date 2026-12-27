@@ -2,12 +2,9 @@ import type { Environment } from "./types.js";
 
 const DEFAULT_BASE_URL = "https://agentty.esmadil.se";
 const BASE_URL_ENVIRONMENT_KEY = "AGENTTY_BACKEND_URL";
-// Remove the legacy override key after the renamed backend build is distributed.
-const LEGACY_BASE_URL_ENVIRONMENT_KEY = "AGENTTY_NOTIFY_RELAY_URL";
 
 export function resolveBaseUrl(env: Environment = process.env): URL {
-  const override =
-    env[BASE_URL_ENVIRONMENT_KEY] ?? env[LEGACY_BASE_URL_ENVIRONMENT_KEY];
+  const override = env[BASE_URL_ENVIRONMENT_KEY];
   if (!override) {
     return new URL(DEFAULT_BASE_URL);
   }

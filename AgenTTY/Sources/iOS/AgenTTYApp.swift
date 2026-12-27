@@ -570,7 +570,8 @@ struct AgenTTYMainWindowView: View {
                 idiom: UIDevice.current.userInterfaceIdiom,
                 sceneSize: geo.size,
                 inputMode: keyboardInputMode,
-                isHiddenByUser: keyboardState.isKeyboardHidden
+                isHiddenByUser: keyboardState.isKeyboardHidden,
+                isPresentingSheet: sheetPresentation.isPresentingSheet
             )
 
             ZStack {
@@ -665,7 +666,7 @@ struct AgenTTYMainWindowView: View {
                     .ignoresSafeArea()
             }
             .onChange(of: keyboardSurfaceMode) { _, surfaceMode in
-                if surfaceMode != .customGrid {
+                if surfaceMode != .customGrid, !sheetPresentation.isPresentingSheet {
                     TerminalSurfaceViewIOS.claimFirstResponderForActiveSurface()
                 }
             }

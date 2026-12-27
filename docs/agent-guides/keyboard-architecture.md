@@ -4,7 +4,7 @@ Read this when working on the in-app keyboard, key routing, modifiers, repeat be
 
 ## Overview
 
-AgenTTY's own key grid is the default input surface, but it is no longer the only one. `KeyboardPresentationPolicy.resolve(idiom:sceneSize:inputMode:isHiddenByUser:)` returns exactly one `KeyboardSurfaceMode` per layout pass, and `AgenTTYMainWindowView` mounts that mode's content into the bottom safe area via `.safeAreaInset(edge: .bottom)`:
+AgenTTY's own key grid is the default input surface, but it is no longer the only one. `KeyboardPresentationPolicy.resolve(idiom:sceneSize:inputMode:isHiddenByUser:isPresentingSheet:)` returns exactly one `KeyboardSurfaceMode` per layout pass, and `AgenTTYMainWindowView` mounts that mode's content into the bottom safe area via `.safeAreaInset(edge: .bottom)`:
 
 | Mode | Bottom inset | Terminal input source |
 |------|--------------|-----------------------|
@@ -12,7 +12,7 @@ AgenTTY's own key grid is the default input surface, but it is no longer the onl
 | `.systemKeyboard` | `KeyboardHiddenShelfView` | iOS software keyboard → `UIKeyInput` on `TerminalSurfaceViewIOS` → `handleHardwareKey` |
 | `.hidden` | `KeyboardHiddenShelfView` | hardware keyboard via `pressesBegan`, or nothing |
 
-Resolution order is deliberate: iPad landscape is `.hidden` unconditionally (the Magic Keyboard path, decided from scene shape because a full-screen iPad reports regular/regular in both orientations), then a user-initiated hide wins, then the persisted `KeyboardInputMode` picks grid vs system keyboard.
+Resolution order is deliberate: iPad landscape is `.hidden` unconditionally (the Magic Keyboard path, decided from scene shape because a full-screen iPad reports regular/regular in both orientations), an iPad sheet temporarily hides the custom grid, then a user-initiated hide wins, then the persisted `KeyboardInputMode` picks grid vs system keyboard.
 
 `KeyboardInputMode` (`Common/Config/KeyboardInputMode.swift`) is app-group-persisted under `keyboardInputMode`, defaults to `.custom`, and is exposed as the Settings row **Keyboard Style** with the two options *AgenTTY Keyboard* and *System Keyboard*.
 
@@ -249,10 +249,11 @@ Model config is fail-fast: an invalid stored model or a provider without baked k
 
 **Provenance**: `DictationResultVersion` preserves the returned text before host trimming. Requests with terminal instructions are labelled `contextualOutput`, because the existing explicit development override can produce an answer; they are never labelled literal speech. Unconditioned transcription is `providerOutput`. Only context kind/use is recorded, never terminal scrollback. Model identifiers include provider, native model and transport, with explicit verbatim mode where needed. Each result has its own ID under the stable capture ID.
 
-**Insertion**: Arming captures the bridge, SSH generation and active tmux pane.
+**Insertion**: Arming starts a lookup of the active tmux pane ID and process ID on
+the current SSH generation alongside recording setup, independently of polling.
 Stop and an interruption that cannot resume both transcribe into that destination.
-Context capture and paste target the pane by ID. The host checks the active pane
-again before pasting from a named buffer. If the destination changed or the paste
+Context capture and paste verify both IDs. The shell cleans up its named
+buffer on normal exit, hangup, interrupt or termination. If the destination changed or the paste
 is unconfirmed, the alert offers Copy. Dictation never retries as raw keystrokes.
 
 ## Haptics
@@ -285,7 +286,7 @@ Unmounting `InAppKeyboardView` runs that same deactivation path, so any delibera
 | `TerminalParityKeyEncoder.swift` | Parity-oriented key encoding for character and non-character actions |
 | `KeyboardEncodingMode.swift` | Persisted keyboard encoding mode (`default_shortcuts` vs `strict_parity`) |
 | `KeyboardInputMode.swift` | Persisted keyboard style (`custom` grid vs `system` keyboard) + Settings row copy |
-| `KeyboardPresentationPolicy.swift` | Resolves `KeyboardSurfaceMode` from idiom, scene shape, input mode, and user-hidden state |
+| `KeyboardPresentationPolicy.swift` | Resolves `KeyboardSurfaceMode` from idiom, scene shape, input mode, sheet presentation and user-hidden state |
 | `KeyboardHiddenShelfView.swift` | Slim bottom shelf (shell dots + dir/branch chips) mounted for `.systemKeyboard` and `.hidden` |
 | `KeyboardModels.swift` | `KeyAction`, `KeyDefinition`, `ModifierKey` |
 | `KeyboardLayouts.swift` | Static layout tables for letters and symbols layers |

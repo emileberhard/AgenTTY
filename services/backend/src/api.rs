@@ -130,6 +130,10 @@ async fn healthz() -> Json<serde_json::Value> {
         "version": build_info.version,
         "git_sha": build_info.git_sha,
         "git_tag": build_info.git_tag,
+        "capabilities": {
+            "live_activity_priority": true,
+            "live_activity_relevance_score": true,
+        },
     }))
 }
 
@@ -635,6 +639,7 @@ fn analytics_alert_push_request(
         device_token: device.apns_token.clone(),
         topic: device.bundle_id.clone(),
         push_type: PushType::Alert,
+        priority: 10,
         collapse_id: Some(format!(
             "analytics-{}",
             &hash_text(&issue.signature_key)[..24]

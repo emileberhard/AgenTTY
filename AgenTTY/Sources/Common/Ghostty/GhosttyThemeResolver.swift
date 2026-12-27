@@ -17,7 +17,6 @@ extension GhosttyRuntime {
     }
 
     struct GhosttyConfigColorLookupResult {
-        let key: String
         let didResolve: Bool
         let color: ghostty_config_color_s
     }
@@ -36,7 +35,7 @@ extension GhosttyRuntime {
             key,
             UInt(key.lengthOfBytes(using: .utf8))
         )
-        return GhosttyConfigColorLookupResult(key: key, didResolve: didResolve, color: color)
+        return GhosttyConfigColorLookupResult(didResolve: didResolve, color: color)
     }
 
     func buildResolvedGhosttyTheme(from config: ghostty_config_t, themeName: String? = nil) -> AppTheme.GhosttyResolvedTheme {

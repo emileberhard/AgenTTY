@@ -157,6 +157,8 @@ async fn healthz_reports_build_metadata() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_json(response).await;
     assert_eq!(body["status"], "ok");
+    assert_eq!(body["capabilities"]["live_activity_priority"], true);
+    assert_eq!(body["capabilities"]["live_activity_relevance_score"], true);
     assert_eq!(body["version"], env!("AGENTTY_BUILD_VERSION"));
     assert_eq!(body["git_sha"], env!("AGENTTY_GIT_SHA"));
     let tag = env!("AGENTTY_GIT_TAG");
@@ -490,6 +492,20 @@ async fn internal_live_activity_derives_topic_and_returns_json() {
         });
         if event == "update" {
             request["stale_date"] = 20.into();
+            request["priority"] = 5.into();
+            request["relevance_score"] = 25.into();
+            let mut invalid = request.clone();
+            invalid["priority"] = 7.into();
+            let rejected = app
+                .clone()
+                .oneshot(json_request(
+                    "/v1/internal/live-activity",
+                    invalid,
+                    Some("Bearer token-remotecoder".to_owned()),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
             request["alert"] =
                 serde_json::json!({"title": "Active task", "body": "One task running"});
         } else {
@@ -522,9 +538,13 @@ async fn internal_live_activity_derives_topic_and_returns_json() {
         assert_eq!(aps["timestamp"], timestamp);
         assert_eq!(aps["content-state"]["activeTaskCount"], count);
         if event == "update" {
+            assert_eq!(push.priority, 5);
+            assert_eq!(aps["relevance-score"], 25);
             assert_eq!(aps["stale-date"], 20);
             assert_eq!(aps["alert"]["title"], "Active task");
         } else {
+            assert_eq!(push.priority, 10);
+            assert!(aps.get("relevance-score").is_none());
             assert_eq!(aps["dismissal-date"], 31);
             assert!(aps.get("alert").is_none());
         }
