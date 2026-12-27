@@ -93,7 +93,7 @@ private struct GhosttySurfaceRepresentableIOS: UIViewRepresentable {
         uiView.sizeDidChange(effectiveSize, reason: "swiftui-update")
         if themeDidChange {
             uiView.scheduleThemeResyncPasses(reason: "theme-deferred-resync")
-            uiView.sendSyntheticTerminalFocusRefresh(reason: "theme-change")
+            uiView.sendSyntheticTerminalFocusRefresh(reason: .themeChange)
         }
     }
 }

@@ -739,7 +739,7 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
         }
     }
 
-    func sendSyntheticTerminalFocusRefresh(reason: String) {
+    func sendSyntheticTerminalFocusRefresh(reason: SyntheticFocusRefreshReason) {
         bridge?.sendSyntheticTerminalFocusRefresh(reason: reason)
     }
 

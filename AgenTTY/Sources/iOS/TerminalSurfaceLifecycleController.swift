@@ -5,7 +5,7 @@ import GhosttyKit
 protocol TerminalSurfaceLifecycleHost: AnyObject {
     var ghosttySurface: ghostty_surface_t? { get }
     var isSurfaceAttachedToWindow: Bool { get }
-    func sendSyntheticTerminalFocusRefresh(reason: String)
+    func sendSyntheticTerminalFocusRefresh(reason: SyntheticFocusRefreshReason)
     func handleApplicationWillResignActive()
     func handleApplicationDidEnterBackground()
     func handleApplicationDidBecomeActive()
@@ -79,7 +79,7 @@ final class TerminalSurfaceLifecycleController {
         let attached = host.isSurfaceAttachedToWindow
         applySurfaceFocus(attached, reason: "didBecomeActive")
         if attached {
-            host.sendSyntheticTerminalFocusRefresh(reason: "didBecomeActive")
+            host.sendSyntheticTerminalFocusRefresh(reason: .didBecomeActive)
         }
     }
 

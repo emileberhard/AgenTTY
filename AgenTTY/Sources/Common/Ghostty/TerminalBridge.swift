@@ -31,22 +31,9 @@ nonisolated enum AgenTTYNotificationIssue: Equatable, Sendable {
     case hostSetupFailed
 }
 
-@MainActor
-private enum SyntheticFocusRefreshReason {
-    case themeChange
+enum SyntheticFocusRefreshReason: String {
+    case themeChange = "theme-change"
     case didBecomeActive
-    case other(String)
-
-    init(rawReason: String) {
-        switch rawReason {
-        case "theme-change":
-            self = .themeChange
-        case "didBecomeActive":
-            self = .didBecomeActive
-        default:
-            self = .other(rawReason)
-        }
-    }
 }
 
 private struct AgenTTYAnalyticsSSHSession {
@@ -512,28 +499,19 @@ final class TerminalBridge {
         )
     }
 
-    func sendSyntheticTerminalFocusRefresh(reason: String) {
+    func sendSyntheticTerminalFocusRefresh(reason: SyntheticFocusRefreshReason) {
         guard ssh != nil else {
             EsmaLog.terminal.debug(
-                "skip synthetic focus-refresh event: ssh unavailable reason=\(reason, privacy: .public)"
+                "skip synthetic focus-refresh event: ssh unavailable reason=\(reason.rawValue, privacy: .public)"
             )
             return
         }
-        let refreshReason = SyntheticFocusRefreshReason(rawReason: reason)
-        if !Self.shouldApplyRenderBeforeFocusPulse(refreshReason) {
-            emitSyntheticFocusPulse(reason: reason)
+        if reason == .didBecomeActive {
+            emitSyntheticFocusPulse(reason: reason.rawValue)
         }
         guard hasSizedSurface else { return }
-        guard Self.shouldForceRenderAfterSyntheticFocusRefresh(refreshReason) else { return }
-        performSyntheticFocusRefreshPass(
-            refreshReason: refreshReason,
-            rawReason: reason,
-            passLabel: "pass1"
-        )
-        scheduleSyntheticFocusRefreshFollowUpRender(
-            refreshReason: refreshReason,
-            rawReason: reason
-        )
+        performSyntheticFocusRefreshPass(reason: reason, passLabel: "pass1")
+        scheduleSyntheticFocusRefreshFollowUpRender(reason: reason)
     }
 
     func setShellTitleCharacterLimit(_ maxCharacters: Int) {
@@ -2004,22 +1982,6 @@ final class TerminalBridge {
     private static let terminalFocusLostSequence = Data("\u{1B}[O".utf8)
     private static let terminalFocusGainedSequence = Data("\u{1B}[I".utf8)
 
-    private static func shouldForceRenderAfterSyntheticFocusRefresh(_ reason: SyntheticFocusRefreshReason) -> Bool {
-        switch reason {
-        case .themeChange, .didBecomeActive:
-            true
-        case .other:
-            false
-        }
-    }
-
-    private static func shouldApplyRenderBeforeFocusPulse(_ reason: SyntheticFocusRefreshReason) -> Bool {
-        if case .themeChange = reason {
-            return true
-        }
-        return false
-    }
-
     private func injectTerminalOutputLocally(_ data: Data, source: String) {
         guard !data.isEmpty else { return }
         EsmaLog.terminal.debug(
@@ -2127,31 +2089,20 @@ final class TerminalBridge {
         unsafe runtime.render(surface: surface)
     }
 
-    private func scheduleSyntheticFocusRefreshFollowUpRender(
-        refreshReason: SyntheticFocusRefreshReason,
-        rawReason: String
-    ) {
+    private func scheduleSyntheticFocusRefreshFollowUpRender(reason: SyntheticFocusRefreshReason) {
         syntheticFocusRefreshRenderGeneration &+= 1
         let generation = syntheticFocusRefreshRenderGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + syntheticFocusRefreshFollowUpRenderDelay) { [weak self] in
             guard let self else { return }
             guard self.syntheticFocusRefreshRenderGeneration == generation else { return }
             guard self.hasSizedSurface, self.ssh != nil else { return }
-            guard Self.shouldForceRenderAfterSyntheticFocusRefresh(refreshReason) else { return }
-            self.performSyntheticFocusRefreshPass(
-                refreshReason: refreshReason,
-                rawReason: rawReason,
-                passLabel: "pass2"
-            )
+            self.performSyntheticFocusRefreshPass(reason: reason, passLabel: "pass2")
         }
     }
 
-    private func performSyntheticFocusRefreshPass(
-        refreshReason: SyntheticFocusRefreshReason,
-        rawReason: String,
-        passLabel: String
-    ) {
-        if Self.shouldApplyRenderBeforeFocusPulse(refreshReason) {
+    private func performSyntheticFocusRefreshPass(reason: SyntheticFocusRefreshReason, passLabel: String) {
+        let rawReason = reason.rawValue
+        if reason == .themeChange {
             sendSyntheticWindowSizeRefresh(reason: "\(rawReason)-\(passLabel)-pre")
             renderSurface(reason: "focus-refresh:\(rawReason)-\(passLabel)-pre")
             emitSyntheticFocusPulse(reason: "\(rawReason)-\(passLabel)-post")
