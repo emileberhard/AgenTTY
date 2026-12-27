@@ -90,22 +90,6 @@ nonisolated extension AgenTTYSSHTransportFailureClassifier {
     static func isAlgorithmNegotiationFailure(_ errorType: NIOSSHError.ErrorType) -> Bool {
         errorType == .keyExchangeNegotiationFailure
     }
-
-    static func containsAlgorithmNegotiationFailure(_ error: Error) -> Bool {
-        if let sshError = error as? NIOSSHError, isAlgorithmNegotiationFailure(sshError.type) {
-            return true
-        }
-
-        let userInfo = (error as NSError).userInfo
-        for value in userInfo.values {
-            if let nestedError = value as? Error,
-               containsAlgorithmNegotiationFailure(nestedError) {
-                return true
-            }
-        }
-
-        return false
-    }
 }
 
 extension SSHClientSession {
@@ -230,10 +214,6 @@ trap - 0 1 2 15
             return true
         }
 
-        if AgenTTYSSHTransportFailureClassifier.containsAlgorithmNegotiationFailure(error) {
-            return true
-        }
-
         let userInfo = (error as NSError).userInfo
         for value in userInfo.values {
             if let nestedError = value as? Error,
@@ -285,13 +265,6 @@ trap - 0 1 2 15
             let normalized = rawReason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if normalized.contains("timed out") || normalized.contains("timeout") {
                 category = .connectTimeout
-            } else if normalized.contains("network")
-                || normalized.contains("connection refused")
-                || normalized.contains("connection reset")
-                || normalized.contains("broken pipe")
-                || normalized.contains("no route to host")
-            {
-                category = .networkError
             } else {
                 // This outcome is produced only by ClientBootstrap.connect.
                 // Authentication and host-key failures are classified above;

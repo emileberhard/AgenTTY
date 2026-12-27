@@ -373,16 +373,6 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
         }
 
         let action = "set_font_size:\(TerminalFontSizeSetting.formattedValue(quantizedFontSize))"
-        // Swift 6.2 requires the outer acknowledgement; remove this split when releases use Swift 6.4+.
-        #if compiler(<6.4)
-        let actionApplied = unsafe action.withCString { actionPointer in
-            unsafe ghostty_surface_binding_action(
-                surface,
-                actionPointer,
-                UInt(action.lengthOfBytes(using: .utf8))
-            )
-        }
-        #else
         let actionApplied = action.withCString { actionPointer in
             unsafe ghostty_surface_binding_action(
                 surface,
@@ -390,7 +380,6 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
                 UInt(action.lengthOfBytes(using: .utf8))
             )
         }
-        #endif
 
         guard actionApplied else {
             EsmaLog.ghostty.error(
@@ -562,17 +551,10 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
             EsmaLog.terminal.info("in-app keyboard input routed directly to SSH byte stream")
         }
 
-        #if compiler(<6.4)
-        unsafe bytes.withUnsafeBufferPointer { buffer in
-            guard let base = buffer.baseAddress else { return }
-            unsafe bridge?.sendRawBytes(base, count: bytes.count)
-        }
-        #else
         bytes.withUnsafeBufferPointer { buffer in
             guard let base = buffer.baseAddress else { return }
             unsafe bridge?.sendRawBytes(base, count: bytes.count)
         }
-        #endif
     }
 
     var dictationDestination: TerminalBridge.DictationDestination? {

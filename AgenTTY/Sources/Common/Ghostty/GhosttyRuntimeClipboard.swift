@@ -25,16 +25,9 @@ enum GhosttyRuntimeClipboard {
 
             let text = UIPasteboard.general.string ?? ""
 
-            // Swift 6.2 requires the outer acknowledgement; remove this split when releases use Swift 6.4+.
-            #if compiler(<6.4)
-            unsafe text.withCString { ptr in
-                unsafe ghostty_surface_complete_clipboard_request(surface, ptr, resolvedState, false)
-            }
-            #else
             text.withCString { ptr in
                 unsafe ghostty_surface_complete_clipboard_request(surface, ptr, resolvedState, false)
             }
-            #endif
         }
     }
 
@@ -62,15 +55,9 @@ enum GhosttyRuntimeClipboard {
             let resolvedState = unsafe stateAddress.flatMap(UnsafeMutableRawPointer.init(bitPattern:))
             guard let surface = unsafe resolveSurface(from: view) else { return }
 
-            #if compiler(<6.4)
-            unsafe copiedText.withCString { copiedCString in
-                unsafe ghostty_surface_complete_clipboard_request(surface, copiedCString, resolvedState, true)
-            }
-            #else
             copiedText.withCString { copiedCString in
                 unsafe ghostty_surface_complete_clipboard_request(surface, copiedCString, resolvedState, true)
             }
-            #endif
         }
     }
 

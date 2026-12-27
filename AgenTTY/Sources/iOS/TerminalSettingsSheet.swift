@@ -63,17 +63,11 @@ struct TerminalSettingsSheet: View {
     }
 
     private var selectedKeyboardEncodingMode: KeyboardEncodingMode {
-        if let mode = KeyboardEncodingMode(rawValue: keyboardEncodingModeRawValue) {
-            return mode
-        }
-        return .defaultValue
+        KeyboardEncodingMode(rawValue: keyboardEncodingModeRawValue) ?? .defaultValue
     }
 
     private var selectedKeyboardInputMode: KeyboardInputMode {
-        if let mode = KeyboardInputMode(rawValue: keyboardInputModeRawValue) {
-            return mode
-        }
-        return .defaultValue
+        KeyboardInputMode(rawValue: keyboardInputModeRawValue) ?? .defaultValue
     }
 
     private var enhancedDictationSubtitle: String {

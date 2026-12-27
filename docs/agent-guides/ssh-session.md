@@ -167,7 +167,7 @@ For agent windows, bridge generates after completed turns 1, 2, 3, 4, 5, 10, 20,
 
 Ordinary shells retain the earlier milestone strategy but count tmux scrollback history only. The visible pane height is not treated as conversation progress. Alternate-screen windows without agent metadata skip this fallback because tmux capture exposes only their current viewport, not the full conversation.
 
-Shell-title AI is independently toggleable via `AGENTTY_ENABLE_SHELL_TITLE_AI` (legacy `AGENTTY_ENABLE_SHELL_TITLE_AI` still accepted). When disabled, title text is suppressed in UI consumers.
+Shell-title AI is independently toggleable via `AGENTTY_ENABLE_SHELL_TITLE_AI`. When disabled, title text is suppressed in UI consumers.
 
 On SSH reconnect, a title is reused only when the full v2 identity matches. The old window-ID-only v1 cache is discarded because tmux IDs collide across hosts and server lifetimes.
 

@@ -260,13 +260,6 @@ final class TerminalBridge {
     private let shellLineCountPollCadence = 4
     private var shellPollTicksSinceLineCountRefresh = 0
     // Ordinary shells use scrollback milestones. Agent windows use completed-turn milestones.
-    private let shellTitleInitialGenerationLineThreshold = 25
-    private let shellTitleSecondGenerationLineThreshold = 50
-    private let shellTitleEarlyRefreshLineCutoff = 500
-    private let shellTitleEarlyRefreshInterval = 100
-    private let shellTitleFrequentRefreshLineCutoff = 1_000
-    private let shellTitleFrequentRefreshInterval = 200
-    private let shellTitleSteadyRefreshInterval = 400
     private let shellTitleContextLineLimit = 5_000
     private let minimumShellTitleCharacterLimit = 12
     private let maximumShellTitleCharacterLimit = 120
@@ -999,16 +992,12 @@ final class TerminalBridge {
         }
     }
 
-    private var canPerformConnectionWorkNow: Bool {
-        isApplicationActive
-    }
-
     private func handleNetworkPathChange(isSatisfied: Bool) {
         AgenTTYConnectionRouteResolver.invalidateRouteMemory()
         refreshReconnectScreen()
         guard !isShuttingDown, activeConnectionTarget != nil, isSatisfied else { return }
 
-        if reconnectWorkItem != nil, canPerformConnectionWorkNow {
+        if reconnectWorkItem != nil, isApplicationActive {
             EsmaLog.terminal.info("network path changed; firing pending reconnect immediately")
             reconnectWorkItem?.cancel()
             reconnectWorkItem = nil
@@ -1351,7 +1340,7 @@ final class TerminalBridge {
             )
         }
 
-        if shouldReconnect, !isShuttingDown, canPerformConnectionWorkNow, activeConnectionTarget != nil {
+        if shouldReconnect, !isShuttingDown, isApplicationActive, activeConnectionTarget != nil {
             setHostConnectionPhase(.connecting)
         } else {
             setHostConnectionPhase(.disconnected)
@@ -1386,7 +1375,7 @@ final class TerminalBridge {
             emitStatusLine("[agentty] reconnect disabled until configuration is updated")
             return
         }
-        guard canPerformConnectionWorkNow else {
+        guard isApplicationActive else {
             EsmaLog.terminal.info("deferring reconnect until app becomes active")
             return
         }
@@ -2047,10 +2036,6 @@ final class TerminalBridge {
         }
     }
 
-    private func receiveRemoteData(_ data: Data, source: String) {
-        injectTerminalOutputLocally(data, source: source)
-    }
-
     private func emitStatusLine(_ line: String) {
         if !hasSizedSurface {
             pendingStatusLines.append(line)
@@ -2068,7 +2053,7 @@ final class TerminalBridge {
         EsmaLog.terminal.info("status line: \(line, privacy: .public)")
         let text = "\u{1B}[0m\(line)\u{1B}[0m\r\n"
         guard let data = text.data(using: .utf8) else { return }
-        receiveRemoteData(data, source: "status")
+        injectTerminalOutputLocally(data, source: "status")
     }
 
     private func emitNoHostsOnboardingIfNeeded(force: Bool, reason: String) {
@@ -2099,7 +2084,7 @@ final class TerminalBridge {
         EsmaLog.terminal.info(
             "rendered no-host onboarding screen reason=\(reason, privacy: .public) cols=\(columns) rows=\(rows)"
         )
-        receiveRemoteData(data, source: "onboarding")
+        injectTerminalOutputLocally(data, source: "onboarding")
     }
 
     private func flushPendingNoHostsOnboardingIfNeeded() {
@@ -2529,16 +2514,7 @@ final class TerminalBridge {
                     providerSessionID: "shell"
                 )
                 progress = max(window.lineCount, 0)
-                milestone = Self.shellTitleGenerationMilestone(
-                    for: progress,
-                    initialThreshold: shellTitleInitialGenerationLineThreshold,
-                    secondThreshold: shellTitleSecondGenerationLineThreshold,
-                    earlyRefreshLineCutoff: shellTitleEarlyRefreshLineCutoff,
-                    earlyRefreshInterval: shellTitleEarlyRefreshInterval,
-                    frequentRefreshLineCutoff: shellTitleFrequentRefreshLineCutoff,
-                    frequentRefreshInterval: shellTitleFrequentRefreshInterval,
-                    steadyRefreshInterval: shellTitleSteadyRefreshInterval
-                )
+                milestone = Self.shellTitleLineMilestone(for: progress)
                 sourceRevision = progress
                 contextCommand = Self.tmuxCapturePaneTailCommand(
                     windowID: window.id,

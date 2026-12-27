@@ -5,7 +5,7 @@ enum GhosttyRuntimeEnvironment {
     static func configureCoreLoggingEnvironment() {
         // Keep logging quiet by default for battery/CPU efficiency.
         // Debug diagnostics remain opt-in through launch env vars.
-        let keys = ["GHOSTTY_LOG", "AGENTTY_VERBOSE_LOGGING", "AGENTTY_VERBOSE_LOGGING"]
+        let keys = ["GHOSTTY_LOG", "AGENTTY_VERBOSE_LOGGING"]
         let resolvedEntries = keys.compactMap { key -> String? in
             guard let rawValue = unsafe getenv(key) else { return nil }
             return "\(key)=\(unsafe String(cString: rawValue))"

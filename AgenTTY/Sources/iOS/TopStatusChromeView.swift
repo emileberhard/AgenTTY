@@ -1,19 +1,12 @@
 import Combine
 import SwiftUI
 
-enum TopStatusHostSwitchDirection {
-    case previous
-    case next
-}
-
 @safe
 struct TopStatusChromeView: View {
     @Environment(TerminalInputRouter.self) private var inputRouter
     @Environment(AgenTTYHostStore.self) private var hostStore
     @Environment(SheetPresentation.self) private var sheetPresentation
     @Environment(KeyboardState.self) private var keyboardState
-    let onSelectHost: @MainActor (UUID) -> Void
-    let onSelectAdjacentHost: @MainActor (TopStatusHostSwitchDirection) -> Void
 
     private enum TopCutoutStyle {
         case dynamicIsland
@@ -22,14 +15,13 @@ struct TopStatusChromeView: View {
     }
 
     private enum HostConnectionStatusStyle {
-        case noHost
         case disconnected
         case connecting
         case connected
 
         var subtitle: String {
             switch self {
-            case .noHost, .disconnected:
+            case .disconnected:
                 return "not connected"
             case .connecting:
                 return "connecting to..."
@@ -40,7 +32,7 @@ struct TopStatusChromeView: View {
 
         var color: Color {
             switch self {
-            case .noHost, .disconnected:
+            case .disconnected:
                 return .orange.opacity(0.95)
             case .connecting:
                 return .yellow.opacity(0.95)
@@ -65,7 +57,6 @@ struct TopStatusChromeView: View {
         .system(size: (hostSecondaryBase + sizeOffset) * scale, weight: .semibold, design: .rounded)
     }
 
-    private let islandAdjacentPadding: CGFloat = 0
     private let hostQuickPickerOuterHorizontalInset: CGFloat = 3
     private let hostQuickPickerTrailingPadding: CGFloat = 5
     private let topChromeCapsuleHeight = AppTheme.chromeCapsuleHeight
@@ -181,7 +172,6 @@ struct TopStatusChromeView: View {
 
     private func leadingStatus(chromeScale: CGFloat) -> some View {
         TopStatusClockBatteryView(chromeScale: chromeScale)
-            .padding(.trailing, islandAdjacentPadding)
     }
 
     private var menuButton: some View {
@@ -234,7 +224,7 @@ struct TopStatusChromeView: View {
             } else {
                 ForEach(hostStore.hosts) { host in
                     Button {
-                        onSelectHost(host.id)
+                        hostStore.selectHost(id: host.id)
                     } label: {
                         if host.id == hostStore.activeHostID {
                             Label(host.label, systemImage: "checkmark")
@@ -267,13 +257,11 @@ struct TopStatusChromeView: View {
         if UIDevice.current.userInterfaceIdiom == .pad {
             hostStatusLabel(chromeScale: chromeScale)
                 .frame(height: topChromeCapsuleHeight, alignment: .leading)
-                .padding(.vertical, 0)
                 .contentShape(.rect)
         } else {
             hostStatusLabel(chromeScale: chromeScale)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: topChromeCapsuleHeight, alignment: .leading)
-                .padding(.vertical, 0)
                 .contentShape(.rect)
         }
     }
@@ -286,9 +274,7 @@ struct TopStatusChromeView: View {
                 guard abs(horizontal) > 28 else { return }
                 guard abs(horizontal) > (abs(vertical) * 1.3) else { return }
 
-                let direction: TopStatusHostSwitchDirection =
-                    horizontal > 0 ? .previous : .next
-                onSelectAdjacentHost(direction)
+                hostStore.selectAdjacentHost(direction: horizontal > 0 ? .previous : .next)
             }
     }
 
@@ -351,7 +337,7 @@ struct TopStatusChromeView: View {
     }
 
     private var hostConnectionStatusStyle: HostConnectionStatusStyle {
-        guard hostStore.activeHost != nil else { return .noHost }
+        guard hostStore.activeHost != nil else { return .disconnected }
         switch inputRouter.hostConnectionPhase {
         case .disconnected:
             return .disconnected

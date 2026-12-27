@@ -187,7 +187,7 @@ find Vendor/GhosttyKit.xcframework -name module.modulemap -print0 | xargs -0 rg 
 
 ## Debugging
 
-- Env-gated diagnostics: `GHOSTTY_LOG=true`, `AGENTTY_VERBOSE_LOGGING=1` (legacy `AGENTTY_VERBOSE_LOGGING=1` still accepted).
+- Env-gated diagnostics: `GHOSTTY_LOG=true`, `AGENTTY_VERBOSE_LOGGING=1`.
 - Native API probing: `AGENTTY_NATIVE_PROBE_MODE=1` logs Ghostty API discovery at startup.
 - Verify Ghostty C API semantics in upstream headers before changing behavior — do not infer from function names.
 - `ghostty_surface_mouse_button` returns whether the event was consumed by mouse reporting, not dispatch success.

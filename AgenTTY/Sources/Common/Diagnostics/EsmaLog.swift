@@ -11,17 +11,10 @@ nonisolated enum EsmaLog {
 
 nonisolated enum EsmaDiagnostics {
     private static let verboseLoggingKey = "AGENTTY_VERBOSE_LOGGING"
-    private static let legacyVerboseLoggingKey = "AGENTTY_VERBOSE_LOGGING"
 
     static var verboseLoggingEnabled: Bool {
         if let value = unsafe getenv(verboseLoggingKey) {
             let normalized = unsafe String(cString: value)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            return parseBooleanEnvironmentValue(normalized)
-        }
-        if let legacyValue = unsafe getenv(legacyVerboseLoggingKey) {
-            let normalized = unsafe String(cString: legacyValue)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
             return parseBooleanEnvironmentValue(normalized)

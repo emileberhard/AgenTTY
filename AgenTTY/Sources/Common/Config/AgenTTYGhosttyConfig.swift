@@ -1,16 +1,6 @@
 import Foundation
 
 enum AgenTTYGhosttyConfig {
-    // Pinned to the bundled Ghostty version documented in `ghostty.5.md`.
-    static let pinnedUpstreamCommit = "61e347a2c278263dd1392c324feaee5fb9712ee5"
-
-    enum Reference {
-        static let configOptions = "https://github.com/ghostty-org/ghostty/blob/\(AgenTTYGhosttyConfig.pinnedUpstreamCommit)/src/config/Config.zig"
-        static let surfaceConfigApplication = "https://github.com/ghostty-org/ghostty/blob/\(AgenTTYGhosttyConfig.pinnedUpstreamCommit)/src/Surface.zig"
-        static let viewportSizing = "https://github.com/ghostty-org/ghostty/blob/\(AgenTTYGhosttyConfig.pinnedUpstreamCommit)/src/renderer/size.zig"
-        static let configTemplate = "https://github.com/ghostty-org/ghostty/blob/\(AgenTTYGhosttyConfig.pinnedUpstreamCommit)/src/config/config-template"
-    }
-
     enum CursorStyle: String {
         case block
         case bar
@@ -106,66 +96,4 @@ enum AgenTTYGhosttyConfig {
             windowPaddingColor: .background
         )
     }()
-
-    @MainActor
-    private static var didCheckBundledReferenceVersion = false
-
-    @MainActor
-    static func logBundledReferenceDriftIfNeeded(bundle: Bundle = .main) {
-        #if DEBUG
-        guard !didCheckBundledReferenceVersion else { return }
-        didCheckBundledReferenceVersion = true
-
-        guard let bundledCommit = bundledGhosttyCommitHash(bundle: bundle) else {
-            EsmaLog.ghostty.error(
-                "ghostty doc version parse failed; pinned references may be stale commit=\(pinnedUpstreamCommit, privacy: .public)"
-            )
-            return
-        }
-
-        if !pinnedUpstreamCommit.hasPrefix(bundledCommit) {
-            EsmaLog.ghostty.error(
-                "ghostty reference drift detected pinned=\(pinnedUpstreamCommit, privacy: .public) bundled=\(bundledCommit, privacy: .public)"
-            )
-            return
-        }
-
-        EsmaLog.ghostty.info(
-            "ghostty reference commit confirmed bundled=\(bundledCommit, privacy: .public)"
-        )
-        #endif
-    }
-
-    private static func bundledGhosttyCommitHash(bundle: Bundle) -> String? {
-        guard let resourceURL = bundle.resourceURL else {
-            return nil
-        }
-        let docURL = resourceURL
-            .appendingPathComponent("ghostty", isDirectory: true)
-            .appendingPathComponent("doc", isDirectory: true)
-            .appendingPathComponent("ghostty.5.md", isDirectory: false)
-        let content: String
-        do {
-            content = try String(contentsOf: docURL, encoding: .utf8)
-        } catch {
-            EsmaLog.ghostty.error(
-                "failed to read bundled ghostty.5.md at \(docURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
-            )
-            return nil
-        }
-        guard let firstLine = content.split(whereSeparator: \.isNewline).first else {
-            return nil
-        }
-
-        let line = String(firstLine)
-        guard let plusIndex = line.firstIndex(of: "+") else {
-            return nil
-        }
-        let suffix = line[line.index(after: plusIndex)...]
-        let hashPrefix = suffix.prefix { $0.isHexDigit }
-        guard hashPrefix.count >= 8 else {
-            return nil
-        }
-        return String(hashPrefix)
-    }
 }

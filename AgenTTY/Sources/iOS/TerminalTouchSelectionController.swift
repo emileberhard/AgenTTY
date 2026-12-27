@@ -23,7 +23,6 @@ final class TerminalTouchSelectionController: NSObject, UIGestureRecognizerDeleg
     private var lastGesturePoint: CGPoint?
     private var selectionMenuAnchorPoint: CGPoint?
 
-    private weak var longPressGesture: UILongPressGestureRecognizer?
     private weak var tapGesture: UITapGestureRecognizer?
     private lazy var editMenuInteraction = UIEditMenuInteraction(delegate: self)
 
@@ -59,20 +58,12 @@ final class TerminalTouchSelectionController: NSObject, UIGestureRecognizerDeleg
         view.addGestureRecognizer(longPress)
         view.addInteraction(editMenuInteraction)
         tapGesture = tap
-        longPressGesture = longPress
     }
 
     func cancelInteraction() {
         selectionGestureActive = false
         selectionMenuAnchorPoint = nil
         dismissEditMenu()
-    }
-
-    func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-    ) -> Bool {
-        false
     }
 
     func gestureRecognizer(
@@ -138,12 +129,12 @@ final class TerminalTouchSelectionController: NSObject, UIGestureRecognizerDeleg
 
     private func beginSelection(at point: CGPoint) {
         guard let surface = unsafe host?.ghosttySurface else { return }
-        applyMousePosition(point, mods: selectionMods)
+        applyMousePosition(point, mods: GHOSTTY_MODS_SHIFT)
         let eventConsumed = unsafe ghostty_surface_mouse_button(
             surface,
             GHOSTTY_MOUSE_PRESS,
             GHOSTTY_MOUSE_LEFT,
-            selectionMods
+            GHOSTTY_MODS_SHIFT
         )
         // Ghostty returns whether the mouse event was consumed (for example,
         // by mouse reporting), not whether dispatch succeeded.
@@ -155,7 +146,7 @@ final class TerminalTouchSelectionController: NSObject, UIGestureRecognizerDeleg
 
     private func updateSelection(at point: CGPoint) {
         guard selectionGestureActive else { return }
-        applyMousePosition(point, mods: selectionMods)
+        applyMousePosition(point, mods: GHOSTTY_MODS_SHIFT)
     }
 
     private func endSelection(at point: CGPoint, cancelled: Bool) {
@@ -171,12 +162,12 @@ final class TerminalTouchSelectionController: NSObject, UIGestureRecognizerDeleg
             return
         }
 
-        applyMousePosition(point, mods: selectionMods)
+        applyMousePosition(point, mods: GHOSTTY_MODS_SHIFT)
         _ = unsafe ghostty_surface_mouse_button(
             surface,
             GHOSTTY_MOUSE_RELEASE,
             GHOSTTY_MOUSE_LEFT,
-            selectionMods
+            GHOSTTY_MODS_SHIFT
         )
 
         selectionGestureActive = false
@@ -230,16 +221,6 @@ final class TerminalTouchSelectionController: NSObject, UIGestureRecognizerDeleg
 
     private func performBindingAction(_ action: String) -> Bool {
         guard let surface = unsafe host?.ghosttySurface else { return false }
-        // Swift 6.2 requires the outer acknowledgement; remove this split when releases use Swift 6.4+.
-        #if compiler(<6.4)
-        return unsafe action.withCString { ptr in
-            unsafe ghostty_surface_binding_action(
-                surface,
-                ptr,
-                UInt(action.lengthOfBytes(using: .utf8))
-            )
-        }
-        #else
         return action.withCString { ptr in
             unsafe ghostty_surface_binding_action(
                 surface,
@@ -247,7 +228,6 @@ final class TerminalTouchSelectionController: NSObject, UIGestureRecognizerDeleg
                 UInt(action.lengthOfBytes(using: .utf8))
             )
         }
-        #endif
     }
 
     private func currentSelectionSnapshot() -> SelectionSnapshot? {
@@ -298,32 +278,24 @@ final class TerminalTouchSelectionController: NSObject, UIGestureRecognizerDeleg
 
     private func clearSelection(at point: CGPoint) {
         guard let surface = unsafe host?.ghosttySurface else { return }
-        applyMousePosition(point, mods: noMods)
+        applyMousePosition(point, mods: GHOSTTY_MODS_NONE)
         _ = unsafe ghostty_surface_mouse_button(
             surface,
             GHOSTTY_MOUSE_PRESS,
             GHOSTTY_MOUSE_LEFT,
-            noMods
+            GHOSTTY_MODS_NONE
         )
         _ = unsafe ghostty_surface_mouse_button(
             surface,
             GHOSTTY_MOUSE_RELEASE,
             GHOSTTY_MOUSE_LEFT,
-            noMods
+            GHOSTTY_MODS_NONE
         )
     }
 
     func hasSelection() -> Bool {
         guard let surface = unsafe host?.ghosttySurface else { return false }
         return unsafe ghostty_surface_has_selection(surface)
-    }
-
-    private var selectionMods: ghostty_input_mods_e {
-        GHOSTTY_MODS_SHIFT
-    }
-
-    private var noMods: ghostty_input_mods_e {
-        GHOSTTY_MODS_NONE
     }
 }
 

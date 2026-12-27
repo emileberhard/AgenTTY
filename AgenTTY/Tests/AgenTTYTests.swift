@@ -1149,7 +1149,7 @@ struct AgenTTYTests {
         #expect(TmuxWindowIDParsing.parse("42") == 42)
         #expect(TmuxWindowIDParsing.parse("  ") == nil)
         #expect(TmuxWindowIDParsing.parse("window-42") == nil)
-        #expect(TerminalBridge.parseTmuxWindowID(Substring("@7")) == 7)
+        #expect(TmuxWindowIDParsing.parse(Substring("@7")) == 7)
     }
 
     @Test

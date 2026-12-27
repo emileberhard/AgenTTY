@@ -37,7 +37,6 @@ final class GhosttyRuntime {
         GhosttyRuntimeEnvironment.configureCoreLoggingEnvironment()
         if !Self.didInitGhostty {
             Self.configureIOSEmbeddedEnvironment()
-            AgenTTYGhosttyConfig.logBundledReferenceDriftIfNeeded()
             if unsafe Self.retainedInitArgv.isEmpty {
                 let initArguments = AgenTTYGhosttyConfig.iOSInitialization.cliArguments
                 Self.logGhosttyInitializationArguments(initArguments)
@@ -276,16 +275,9 @@ final class GhosttyRuntime {
             UInt("palette".lengthOfBytes(using: .utf8))
         )
         if didResolvePalette {
-            // Swift 6.2 requires the outer acknowledgement; remove this split when releases use Swift 6.4+.
-            #if compiler(<6.4)
-            let colors = unsafe withUnsafeBytes(of: palette.colors) { raw in
-                unsafe Array(raw.bindMemory(to: ghostty_config_color_s.self))
-            }
-            #else
             let colors = withUnsafeBytes(of: palette.colors) { raw in
                 unsafe Array(raw.bindMemory(to: ghostty_config_color_s.self))
             }
-            #endif
             if colors.count >= 2 {
                 let first = colors[0]
                 let second = colors[1]
@@ -356,15 +348,9 @@ final class GhosttyRuntime {
 
         defer { unsafe ghostty_config_free(newConfig) }
 
-        #if compiler(<6.4)
-        unsafe configString.withCString { ptr in
-            unsafe ghostty_config_load_string(newConfig, ptr, UInt(configString.utf8.count))
-        }
-        #else
         configString.withCString { ptr in
             unsafe ghostty_config_load_string(newConfig, ptr, UInt(configString.utf8.count))
         }
-        #endif
         unsafe ghostty_config_finalize(newConfig)
 
         guard unsafe logConfigDiagnostics(config: newConfig, context: "theme switch", failOnDiagnostics: true) else {

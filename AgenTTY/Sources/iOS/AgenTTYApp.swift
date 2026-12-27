@@ -509,17 +509,11 @@ struct AgenTTYiOSApp: App {
     }
 
     private var keyboardEncodingMode: KeyboardEncodingMode {
-        if let mode = KeyboardEncodingMode(rawValue: keyboardEncodingModeRawValue) {
-            return mode
-        }
-        return .defaultValue
+        KeyboardEncodingMode(rawValue: keyboardEncodingModeRawValue) ?? .defaultValue
     }
 
     private var keyboardInputMode: KeyboardInputMode {
-        if let mode = KeyboardInputMode(rawValue: keyboardInputModeRawValue) {
-            return mode
-        }
-        return .defaultValue
+        KeyboardInputMode(rawValue: keyboardInputModeRawValue) ?? .defaultValue
     }
 }
 
@@ -974,19 +968,7 @@ struct AgenTTYMainWindowView: View {
     @ViewBuilder
     private func topChromeOverlay(statusBarBlackoutHeight: CGFloat) -> some View {
         if lifetimeAccessController.shouldRenderInteractiveContent {
-            TopStatusChromeView(
-                onSelectHost: { hostID in
-                    hostStore.selectHost(id: hostID)
-                },
-                onSelectAdjacentHost: { direction in
-                    switch direction {
-                    case .previous:
-                        hostStore.selectAdjacentHost(direction: .previous)
-                    case .next:
-                        hostStore.selectAdjacentHost(direction: .next)
-                    }
-                }
-            )
+            TopStatusChromeView()
             .environment(inputRouter)
             .environment(hostStore)
             .environment(sheetPresentation)

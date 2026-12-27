@@ -7,7 +7,7 @@ extension TerminalBridge {
             .compactMap { line in
                 let columns = line.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false)
                 guard columns.count == 4 else { return nil }
-                guard let windowID = parseTmuxWindowID(columns[0]) else { return nil }
+                guard let windowID = TmuxWindowIDParsing.parse(columns[0]) else { return nil }
                 guard let windowIndex = Int(columns[1]) else { return nil }
                 let workingDirectoryPath = String(columns[3]).trimmingCharacters(in: .whitespacesAndNewlines)
                 return TmuxWindowState(
@@ -27,7 +27,7 @@ extension TerminalBridge {
             .compactMap { line in
                 let columns = line.split(separator: "\t", maxSplits: 10, omittingEmptySubsequences: false)
                 guard columns.count == 11 else { return nil }
-                guard let windowID = parseTmuxWindowID(columns[0]) else { return nil }
+                guard let windowID = TmuxWindowIDParsing.parse(columns[0]) else { return nil }
                 guard let windowIndex = Int(columns[1]) else { return nil }
                 let historySize = Int(columns[3]) ?? 0
                 let alternateScreenActive = String(columns[4]).trimmingCharacters(in: .whitespaces) == "1"
@@ -53,10 +53,6 @@ extension TerminalBridge {
             }
             // Keep indicator/swipe order as oldest -> newest creation order, independent of tmux index gaps/reuse.
             .sorted { ($0.id, $0.index) < ($1.id, $1.index) }
-    }
-
-    static func parseTmuxWindowID(_ rawValue: Substring) -> Int? {
-        TmuxWindowIDParsing.parse(rawValue)
     }
 
     private static func nonEmptyString(_ rawValue: Substring) -> String? {
@@ -108,46 +104,15 @@ fi
         return "'\(escapedValue)'"
     }
 
-    static func shellTitleGenerationMilestone(
-        for lineCount: Int,
-        initialThreshold: Int,
-        secondThreshold: Int,
-        earlyRefreshLineCutoff: Int,
-        earlyRefreshInterval: Int,
-        frequentRefreshLineCutoff: Int,
-        frequentRefreshInterval: Int,
-        steadyRefreshInterval: Int
-    ) -> Int {
-        let normalizedLineCount = max(lineCount, 0)
-        guard normalizedLineCount >= initialThreshold else { return 0 }
-
-        let safeSecondThreshold = max(secondThreshold, initialThreshold + 1)
-        if normalizedLineCount < safeSecondThreshold {
-            return initialThreshold
+    static func shellTitleLineMilestone(for lineCount: Int) -> Int {
+        switch lineCount {
+        case ..<25: 0
+        case ..<50: 25
+        case ..<100: 50
+        case ...500: lineCount / 100 * 100
+        case ..<1_000: 500 + (lineCount - 500) / 200 * 200
+        default: 900 + (lineCount - 1_000) / 400 * 400
         }
-
-        if normalizedLineCount < 100 {
-            return safeSecondThreshold
-        }
-
-        let safeEarlyCutoff = max(earlyRefreshLineCutoff, 100)
-        let safeEarlyInterval = max(earlyRefreshInterval, 1)
-        if normalizedLineCount <= safeEarlyCutoff {
-            return (normalizedLineCount / safeEarlyInterval) * safeEarlyInterval
-        }
-
-        let milestoneAtEarlyCutoff = (safeEarlyCutoff / safeEarlyInterval) * safeEarlyInterval
-        let safeFrequentInterval = max(frequentRefreshInterval, 1)
-        if normalizedLineCount < frequentRefreshLineCutoff {
-            let normalizedFrequentDelta = normalizedLineCount - safeEarlyCutoff
-            return milestoneAtEarlyCutoff + (normalizedFrequentDelta / safeFrequentInterval) * safeFrequentInterval
-        }
-
-        let milestoneAtFrequentCutoff = milestoneAtEarlyCutoff +
-            ((frequentRefreshLineCutoff - safeEarlyCutoff) / safeFrequentInterval) * safeFrequentInterval
-        let safeSteadyInterval = max(steadyRefreshInterval, 1)
-        let normalizedSteadyDelta = normalizedLineCount - frequentRefreshLineCutoff
-        return milestoneAtFrequentCutoff + (normalizedSteadyDelta / safeSteadyInterval) * safeSteadyInterval
     }
 
     static func shellTitleTurnMilestone(for completedTurnCount: Int) -> Int {

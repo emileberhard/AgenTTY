@@ -12,33 +12,15 @@ protocol TerminalTouchScrollHost: AnyObject {
 
 @MainActor
 final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate {
-    private struct TapClickAttempt {
-        let mods: ghostty_input_mods_e
-    }
-
-    enum TapClickMode {
-        case plain
-        case bypass
-    }
-
-    private static let plainTapClickAttempts: [TapClickAttempt] = [
-        .init(mods: GHOSTTY_MODS_SUPER),
-        .init(mods: GHOSTTY_MODS_NONE)
-    ]
+    private static let plainTapMods = [GHOSTTY_MODS_SUPER, GHOSTTY_MODS_NONE]
 
     // In mouse-capture/alternate-screen contexts (e.g. tmux), prefer link-bypass
     // combinations before falling back to a normal click.
-    private static let bypassTapClickAttemptPrefix: [TapClickAttempt] = [
-        .init(
-            mods: combinedTapMods(GHOSTTY_MODS_SHIFT, GHOSTTY_MODS_SUPER)
-        ),
-        .init(
-            mods: combinedTapMods(GHOSTTY_MODS_SHIFT, GHOSTTY_MODS_CTRL)
-        ),
-        .init(mods: GHOSTTY_MODS_SHIFT),
-    ]
-    private static let bypassTapClickAttempts =
-        bypassTapClickAttemptPrefix + plainTapClickAttempts
+    private static let bypassTapMods = [
+        combinedTapMods(GHOSTTY_MODS_SHIFT, GHOSTTY_MODS_SUPER),
+        combinedTapMods(GHOSTTY_MODS_SHIFT, GHOSTTY_MODS_CTRL),
+        GHOSTTY_MODS_SHIFT,
+    ] + plainTapMods
 
     private let touchScrollSensitivity: Double = 1.05
     private let touchScrollVelocityBoostMax: Double = 0.08
@@ -57,7 +39,6 @@ final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate
     private let touchScrollMomentumHighSpeedThresholdPxPerSecond: Double = 6800
     private let touchScrollMomentumCarryoverRetention: Double = 0.86
     private let touchScrollMomentumMaxSpeedPxPerSecond: Double = 45000
-    private let touchScrollMaxEventDeltaPx: Double = 24
 
     private weak var host: TerminalTouchScrollHost?
     private weak var tapGesture: UITapGestureRecognizer?
@@ -84,15 +65,7 @@ final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate
 
     isolated deinit {
         panDisplayLink?.invalidate()
-        panDisplayLink = nil
-        panLastTimestamp = nil
-        pendingPanScrollPxY = 0
-
         momentumDisplayLink?.invalidate()
-        momentumDisplayLink = nil
-        momentumLastTimestamp = nil
-        momentumVelocityPxPerSecond = .zero
-        momentumCarryoverPxPerSecond = .zero
     }
 
     func installGestures(on view: UIView) {
@@ -115,7 +88,7 @@ final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate
     }
 
     func cancelMomentum() {
-        stopPanScrollLoop(flushPending: false)
+        stopPanScrollLoop()
         stopMomentumScroll()
     }
 
@@ -138,7 +111,7 @@ final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate
             host?.setSurfaceFocus(true, reason: "scrollPanBegan")
             captureMomentumCarryover()
             stopMomentumScroll()
-            stopPanScrollLoop(flushPending: false)
+            stopPanScrollLoop()
             scrollPixelAccumulator = 0
             startPanScrollLoop()
             isPanGestureActive = true
@@ -170,16 +143,12 @@ final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate
             isPanGestureActive = false
             momentumCarryoverPxPerSecond = .zero
             scrollPixelAccumulator = 0
-            stopPanScrollLoop(flushPending: false)
+            stopPanScrollLoop()
             stopMomentumScroll()
 
         default:
             break
         }
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        false
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -227,11 +196,7 @@ final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate
         panLastTimestamp = nil
     }
 
-    private func stopPanScrollLoop(flushPending: Bool) {
-        if flushPending {
-            flushPendingPanScroll()
-        }
-
+    private func stopPanScrollLoop() {
         panDisplayLink?.invalidate()
         panDisplayLink = nil
         panLastTimestamp = nil
@@ -241,7 +206,7 @@ final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate
 
     @objc private func handlePanTick(_ link: CADisplayLink) {
         guard unsafe host?.ghosttySurface != nil else {
-            stopPanScrollLoop(flushPending: false)
+            stopPanScrollLoop()
             return
         }
 
@@ -266,7 +231,7 @@ final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate
         sendScrollPixels(CGPoint(x: 0, y: CGFloat(step)))
 
         if !isPanGestureActive && abs(pendingPanScrollPxY) < 0.0001 {
-            stopPanScrollLoop(flushPending: false)
+            stopPanScrollLoop()
         }
     }
 
@@ -283,11 +248,6 @@ final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate
         )
         pendingPanScrollPxY -= step
         sendScrollPixels(CGPoint(x: 0, y: CGFloat(step)))
-    }
-
-    private func flushPendingPanScroll() {
-        guard abs(pendingPanScrollPxY) >= 0.0001 else { return }
-        sendScrollPixels(CGPoint(x: 0, y: CGFloat(pendingPanScrollPxY)))
     }
 
     private func touchScrollVelocityBoost(for velocity: CGPoint) -> Double {
@@ -380,13 +340,8 @@ final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate
 
         let mouseCaptured = unsafe ghostty_surface_mouse_captured(surface)
         let alternateScreen = unsafe ghostty_surface_is_alternate_screen(surface)
-        let mode: TapClickMode = mouseCaptured || alternateScreen ? .bypass : .plain
-        _ = Self.dispatchTapClickAttempts(for: mode) { mods in
-            unsafe dispatchMouseClick(
-                on: surface,
-                location: location,
-                mods: mods
-            )
+        for mods in mouseCaptured || alternateScreen ? Self.bypassTapMods : Self.plainTapMods {
+            if unsafe dispatchMouseClick(on: surface, location: location, mods: mods) { return }
         }
     }
 
@@ -444,32 +399,6 @@ final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate
         _ rhs: ghostty_input_mods_e
     ) -> ghostty_input_mods_e {
         ghostty_input_mods_e(lhs.rawValue | rhs.rawValue)
-    }
-
-    static func tapClickAttemptModValues(for mode: TapClickMode) -> [UInt32] {
-        tapClickAttempts(for: mode).map(\.mods.rawValue)
-    }
-
-    @discardableResult
-    static func dispatchTapClickAttempts(
-        for mode: TapClickMode,
-        send: (_ mods: ghostty_input_mods_e) -> Bool
-    ) -> ghostty_input_mods_e? {
-        for attempt in tapClickAttempts(for: mode) {
-            if send(attempt.mods) {
-                return attempt.mods
-            }
-        }
-        return nil
-    }
-
-    private static func tapClickAttempts(for mode: TapClickMode) -> [TapClickAttempt] {
-        switch mode {
-        case .plain:
-            plainTapClickAttempts
-        case .bypass:
-            bypassTapClickAttempts
-        }
     }
 
     private static func tapClickAttemptLabel(for mods: ghostty_input_mods_e) -> String {

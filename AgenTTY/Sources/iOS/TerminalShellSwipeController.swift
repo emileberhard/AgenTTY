@@ -12,7 +12,6 @@ protocol TerminalShellSwipeHost: AnyObject {
 @MainActor
 final class TerminalShellSwipeController: NSObject, UIGestureRecognizerDelegate {
     private weak var host: TerminalShellSwipeHost?
-    private weak var panGesture: UIPanGestureRecognizer?
 
     private var isPanning = false
 
@@ -28,7 +27,6 @@ final class TerminalShellSwipeController: NSObject, UIGestureRecognizerDelegate 
         pan.allowedScrollTypesMask = .all
         pan.delegate = self
         view.addGestureRecognizer(pan)
-        panGesture = pan
     }
 
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
@@ -53,13 +51,6 @@ final class TerminalShellSwipeController: NSObject, UIGestureRecognizerDelegate 
         default:
             break
         }
-    }
-
-    func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-    ) -> Bool {
-        false
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
