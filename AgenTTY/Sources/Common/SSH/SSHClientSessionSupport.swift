@@ -119,22 +119,54 @@ extension SSHClientSession {
         }
         return text
     }
-    nonisolated static func tmuxDictationInsertCommand(for text: String, paneID: Int) -> String {
-        let target = "%\(paneID)"
-        return """
-[ "$(\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) display-message -p -t \(AgenTTYConnection.tmuxSessionName): '#{pane_id}')" = "\(target)" ] || exit 1
-\(tmuxPasteCommand(for: text, target: target))
-"""
+
+    nonisolated struct DictationPane: Sendable {
+        static let lookup = "\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) display-message -p -t \(AgenTTYConnection.tmuxSessionName): '#{pane_id}:#{pane_pid}'"
+        let id: Int
+        private let pid: Int
+
+        init?(_ output: String) {
+            let fields = output.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":", omittingEmptySubsequences: false)
+            guard fields.count == 2, fields[0].first == "%",
+                  let id = Int(fields[0].dropFirst()), id >= 0,
+                  let pid = Int(fields[1]), pid > 0 else { return nil }
+            self.id = id
+            self.pid = pid
+        }
+
+        var check: String {
+            #"[ "$(\#(Self.lookup))" = "%\#(id):\#(pid)" ] || exit 1"#
+        }
     }
 
-    nonisolated static func tmuxPasteCommand(for text: String, target: String) -> String {
+    nonisolated enum PasteTarget {
+        case session
+        case dictation(DictationPane)
+    }
+
+    nonisolated static func tmuxPasteCommand(for text: String, target: PasteTarget) -> String {
         let encodedText = shellSingleQuoted(Data(text.utf8).base64EncodedString())
         let tmuxCommand = AgenTTYHostRuntime.tmuxWrapperShellLiteral
+        let destination: String
+        let check: String
+        switch target {
+        case .session:
+            destination = AgenTTYConnection.tmuxSessionName
+            check = ""
+        case .dictation(let pane):
+            destination = "%\(pane.id)"
+            check = pane.check
+        }
         return """
 set -e
-\(tmuxCommand) if-shell -F -t \(target) '#{pane_in_mode}' 'send-keys -X -t \(target) cancel' ''
+\(check)
+\(tmuxCommand) if-shell -F -t \(destination) '#{pane_in_mode}' 'send-keys -X -t \(destination) cancel' ''
+trap '\(tmuxCommand) delete-buffer -b agentty-$$ 2>/dev/null || true' EXIT
+trap 'exit 1' HUP INT TERM
 printf %s \(encodedText) | { base64 --decode 2>/dev/null || base64 -d 2>/dev/null || base64 -D; } | \(tmuxCommand) load-buffer -b agentty-$$ -
-\(tmuxCommand) paste-buffer -p -d -b agentty-$$ -t \(target) || { \(tmuxCommand) delete-buffer -b agentty-$$; exit 1; }
+\(check)
+\(tmuxCommand) paste-buffer -p -d -b agentty-$$ -t \(destination)
+trap - EXIT
 """
     }
 

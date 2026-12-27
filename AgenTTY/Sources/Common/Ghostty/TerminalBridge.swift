@@ -553,36 +553,48 @@ final class TerminalBridge {
         trimPersistedShellTitles(to: normalizedLimit)
     }
 
-    private var activePaneID: Int? {
-        guard hostConnectionPhase.allowsHostInteraction, !tmuxShellSwipeInFlight else { return nil }
-        return lastPublishedShellStateSignature?.activePaneID
-    }
-
     var dictationDestination: DictationDestination? {
-        guard let activePaneID else { return nil }
-        return DictationDestination(bridge: self, generation: connectionGeneration, paneID: activePaneID)
+        guard hostConnectionPhase.allowsHostInteraction, !tmuxShellSwipeInFlight, let ssh else { return nil }
+        let expectedID = lastPublishedShellStateSignature?.activePaneID
+        let timeout = interactiveTmuxCommandTimeout
+        let swipe = shellSwipeRevision
+        let lookup = Task<SSHClientSession.DictationPane?, Never> { [weak self] in
+            guard case .success(let output) = await ssh.runCommand(SSHClientSession.DictationPane.lookup, timeout: timeout),
+                  self?.shellSwipeRevision == swipe,
+                  let pane = SSHClientSession.DictationPane(output),
+                  expectedID == nil || expectedID == pane.id else { return nil }
+            return pane
+        }
+        return DictationDestination(bridge: self, generation: connectionGeneration, lookup: lookup)
     }
 
     @MainActor
     struct DictationDestination {
         fileprivate weak var bridge: TerminalBridge?
         fileprivate let generation: Int
-        fileprivate let paneID: Int
+        fileprivate let lookup: Task<SSHClientSession.DictationPane?, Never>
 
-        private var ssh: SSHClientSession? {
-            guard let bridge, bridge.connectionGeneration == generation, bridge.activePaneID == paneID else { return nil }
-            return bridge.ssh
+        private func resolve() async -> (SSHClientSession, SSHClientSession.DictationPane)? {
+            guard let pane = await lookup.value, let bridge, bridge.connectionGeneration == generation,
+                  bridge.hostConnectionPhase.allowsHostInteraction, !bridge.tmuxShellSwipeInFlight,
+                  let ssh = bridge.ssh else { return nil }
+            if let activeID = bridge.lastPublishedShellStateSignature?.activePaneID, activeID != pane.id { return nil }
+            return (ssh, pane)
         }
 
         func captureContext(maxLines: Int) async -> String? {
-            let command = "\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) capture-pane -p -J -t %\(paneID) -S -\(maxLines)"
-            guard case .success(let output) = await ssh?.runCommand(command) else { return nil }
+            guard let (ssh, pane) = await resolve() else { return nil }
+            let command = """
+            \(pane.check)
+            \(AgenTTYHostRuntime.tmuxWrapperShellLiteral) capture-pane -p -J -t %\(pane.id) -S -\(maxLines)
+            """
+            guard case .success(let output) = await ssh.runCommand(command) else { return nil }
             return output
         }
 
         func insert(_ text: String) async -> Bool {
-            guard let ssh else { return false }
-            let command = SSHClientSession.tmuxDictationInsertCommand(for: text, paneID: paneID)
+            guard let (ssh, pane) = await resolve() else { return false }
+            let command = SSHClientSession.tmuxPasteCommand(for: text, target: .dictation(pane))
             if case .success = await ssh.runCommand(command) { return true }
             return false
         }
@@ -596,7 +608,7 @@ final class TerminalBridge {
         }
 
         Task { [weak self] in
-            let command = SSHClientSession.tmuxPasteCommand(for: text, target: AgenTTYConnection.tmuxSessionName)
+            let command = SSHClientSession.tmuxPasteCommand(for: text, target: .session)
             if case .failure = await ssh.runCommand(command) {
                 self?.sendFallbackBytes(fallbackBytes)
             }

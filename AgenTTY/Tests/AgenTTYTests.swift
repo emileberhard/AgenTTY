@@ -838,11 +838,15 @@ struct AgenTTYTests {
 
     @MainActor
     @Test
-    func tmuxCommandBuildersUseBundledWrapperPath() {
+    func tmuxCommandBuildersUseBundledWrapperPath() throws {
         #expect(AgenTTYHostRuntime.tmuxWrapperRemotePath == "$HOME/.agentty/bin/tmux")
         #expect(TerminalBridge.tmuxListWindowsCommand.contains(AgenTTYHostRuntime.tmuxWrapperShellLiteral))
-        #expect(SSHClientSession.tmuxDictationInsertCommand(for: "hello", paneID: 0)
-                .contains(AgenTTYHostRuntime.tmuxWrapperShellLiteral))
+        let pane = try #require(SSHClientSession.DictationPane("%0:2134\n"))
+        let paste = SSHClientSession.tmuxPasteCommand(for: "hello", target: .dictation(pane))
+        #expect(paste.contains(AgenTTYHostRuntime.tmuxWrapperShellLiteral))
+        #expect(paste.contains("#{pane_id}:#{pane_pid}"))
+        #expect(paste.contains("%0:2134"))
+        #expect(SSHClientSession.DictationPane("%0:") == nil)
     }
 
     @MainActor

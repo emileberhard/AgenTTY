@@ -249,10 +249,11 @@ Model config is fail-fast: an invalid stored model or a provider without baked k
 
 **Provenance**: `DictationResultVersion` preserves the returned text before host trimming. Requests with terminal instructions are labelled `contextualOutput`, because the existing explicit development override can produce an answer; they are never labelled literal speech. Unconditioned transcription is `providerOutput`. Only context kind/use is recorded, never terminal scrollback. Model identifiers include provider, native model and transport, with explicit verbatim mode where needed. Each result has its own ID under the stable capture ID.
 
-**Insertion**: Arming captures the bridge, SSH generation and active tmux pane.
+**Insertion**: Arming starts a lookup of the active tmux pane ID and process ID on
+the current SSH generation alongside recording setup, independently of polling.
 Stop and an interruption that cannot resume both transcribe into that destination.
-Context capture and paste target the pane by ID. The host checks the active pane
-again before pasting from a named buffer. If the destination changed or the paste
+Context capture and paste verify both IDs. The shell cleans up its named
+buffer on normal exit, hangup, interrupt or termination. If the destination changed or the paste
 is unconfirmed, the alert offers Copy. Dictation never retries as raw keystrokes.
 
 ## Haptics
