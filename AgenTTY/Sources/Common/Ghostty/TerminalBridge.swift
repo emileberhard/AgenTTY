@@ -291,11 +291,10 @@ final class TerminalBridge {
     /// of that mailbox — calling from main = self-deadlock.
     private nonisolated let terminalIOQueue = DispatchQueue(label: "dev.tuist.agentty.terminal-io", qos: .userInteractive)
     private nonisolated let terminalInboundDataRouter = TerminalInboundDataRouter()
-    var shellStateDidChange: ((_ windowCount: Int, _ activePosition: Int, _ windowIds: [Int]) -> Void)?
+    var shellStateDidChange: ((_ activePosition: Int, _ windowIds: [Int]) -> Void)?
     var shellTitleDidChange: ((_ windowID: Int, _ title: String) -> Void)?
     var shellWorkingDirectoryDidChange: ((_ windowID: Int, _ workingDirectoryPath: String) -> Void)?
     var activeShellContextDidChange: ((_ windowID: Int, _ workingDirectoryPath: String, _ branchName: String?) -> Void)?
-    var shellTitleGenerationDidFail: ((_ error: String) -> Void)?
     var terminalDataDidUpdate: (() -> Void)?
     var tmuxShellSwipesDidEnd: (() -> Void)?
     var hostConnectionPhaseDidChange: ((_ phase: AgenTTYHostConnectionPhase) -> Void)?
@@ -2253,15 +2252,6 @@ final class TerminalBridge {
         emitStatusLine("[agentty] converted password bootstrap to key auth")
     }
 
-    private static func logDescription(for authentication: AgenTTYConnectionAuthentication) -> String {
-        switch authentication {
-        case .key(let keyID):
-            "key:\(keyID.uuidString)"
-        case .passwordBootstrap(let targetKeyID, let credentialID):
-            "passwordBootstrap:key=\(targetKeyID.uuidString):credential=\(credentialID.uuidString)"
-        }
-    }
-
     private static func analyticsAuthMode(
         for authentication: AgenTTYConnectionAuthentication
     ) -> AgenTTYAnalyticsSSHAuthMode {
@@ -2344,7 +2334,7 @@ final class TerminalBridge {
     private func publishShellState(_ signature: ShellStateSignature) {
         guard lastPublishedShellStateSignature != signature else { return }
         lastPublishedShellStateSignature = signature
-        shellStateDidChange?(signature.windowIds.count, signature.activePosition, signature.windowIds)
+        shellStateDidChange?(signature.activePosition, signature.windowIds)
         publishKnownShellTitles(for: signature.windowIds)
     }
 
@@ -2716,7 +2706,6 @@ final class TerminalBridge {
             EsmaLog.terminal.error(
                 "shell title generation failed provider=gemini model=\(model, privacy: .public) error=\(errorSummary, privacy: .public)"
             )
-            shellTitleGenerationDidFail?("[gemini/\(model)] \(errorSummary)")
             NotificationCenter.default.post(
                 name: .shellTitleGenerationFailed,
                 object: nil,

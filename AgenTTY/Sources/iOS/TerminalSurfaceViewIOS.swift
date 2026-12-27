@@ -511,7 +511,7 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
         guard shellState !== state else { return }
         shellState = state
         state.finishSwipes()
-        bridge?.shellStateDidChange = { [weak state] _, activePosition, windowIds in
+        bridge?.shellStateDidChange = { [weak state] activePosition, windowIds in
             state?.update(ShellSelection(windowIds: windowIds, activePosition: activePosition))
         }
         bridge?.tmuxShellSwipesDidEnd = { [weak state] in

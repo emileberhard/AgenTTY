@@ -332,7 +332,7 @@ actor AgenTTYHostRuntimeArtifactStore {
     ) async throws -> AgenTTYHostRuntimeArtifactManifest {
         let channel = try manifestChannel(for: buildFlavor)
         let manifestURL = baseURL(for: buildFlavor).appending(path: channel.manifestPath)
-        let cacheURL = try manifestCacheURL(for: channel)
+        let cacheURL = manifestCacheURL(for: channel)
 
         do {
             let (data, response) = try await urlSession.data(from: manifestURL)
@@ -393,7 +393,7 @@ actor AgenTTYHostRuntimeArtifactStore {
         runtimeVersion: String,
         hostPlatform: AgenTTYRemoteHostPlatform
     ) async throws -> Data {
-        let cacheURL = try artifactCacheURL(
+        let cacheURL = artifactCacheURL(
             runtimeVersion: runtimeVersion,
             hostPlatform: hostPlatform,
             relativePath: relativePath
@@ -464,7 +464,7 @@ actor AgenTTYHostRuntimeArtifactStore {
         return overrideURL
     }
 
-    private func cacheRootURL() throws -> URL {
+    private func cacheRootURL() -> URL {
         let rootURL: URL
         if let containerURL = fileManager.containerURL(
             forSecurityApplicationGroupIdentifier: AgenTTYSharedDefaults.appGroupIdentifier
@@ -482,8 +482,8 @@ actor AgenTTYHostRuntimeArtifactStore {
 
     private func manifestCacheURL(
         for channel: AgenTTYHostRuntimeArtifactChannel
-    ) throws -> URL {
-        try cacheRootURL()
+    ) -> URL {
+        cacheRootURL()
             .appendingPathComponent("manifests", isDirectory: true)
             .appendingPathComponent("\(channel.cacheKey).json")
     }
@@ -492,8 +492,8 @@ actor AgenTTYHostRuntimeArtifactStore {
         runtimeVersion: String,
         hostPlatform: AgenTTYRemoteHostPlatform,
         relativePath: String
-    ) throws -> URL {
-        try cacheRootURL()
+    ) -> URL {
+        cacheRootURL()
             .appendingPathComponent("releases", isDirectory: true)
             .appendingPathComponent(runtimeVersion, isDirectory: true)
             .appendingPathComponent(hostPlatform.rawValue, isDirectory: true)
