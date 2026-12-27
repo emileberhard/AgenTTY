@@ -78,10 +78,6 @@ final class AgenTTYNotifyRelayClient {
         self.userDefaults = userDefaults
     }
 
-    var baseURL: URL {
-        AgenTTYRelayConfiguration.baseURL
-    }
-
     func registerPendingDeviceIfPossible(force: Bool = false) async throws -> Bool {
         guard let requestBody = try await currentRegistrationRequest() else {
             EsmaLog.notifications.notice("event=relay_register_skip reason=no_apns_token")
@@ -101,7 +97,7 @@ final class AgenTTYNotifyRelayClient {
         )
 
         let request = try AgenTTYRelayTransport.makeJSONRequest(
-            baseURL: baseURL,
+            baseURL: AgenTTYRelayConfiguration.baseURL,
             path: "v1/devices/register",
             body: requestBody
         )
@@ -120,10 +116,10 @@ final class AgenTTYNotifyRelayClient {
 
         let requestBody = AgenTTYRelayTransport.currentSessionRequest()
         EsmaLog.notifications.notice(
-            "event=relay_session_start base_url=\(self.baseURL.absoluteString, privacy: .public)"
+            "event=relay_session_start base_url=\(AgenTTYRelayConfiguration.baseURL.absoluteString, privacy: .public)"
         )
         let request = try AgenTTYRelayTransport.makeJSONRequest(
-            baseURL: baseURL,
+            baseURL: AgenTTYRelayConfiguration.baseURL,
             path: "v1/relay-sessions",
             body: requestBody
         )
