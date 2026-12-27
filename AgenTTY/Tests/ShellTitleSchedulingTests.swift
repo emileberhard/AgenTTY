@@ -1,10 +1,21 @@
 import Foundation
+import SpeechKit
 import Testing
 @testable import AgenTTY_iOS
 
 @Suite("Shell title scheduling")
 @MainActor
 struct ShellTitleSchedulingTests {
+    @Test
+    func titleAndDictationRequestsUseTheRouterGenerationEndpoint() throws {
+        let origin = try #require(URL(string: "https://router.example.test"))
+        let router = try LLMRouter(origin: origin, key: "test-key")
+        let request = router.generateContentRequest(model: "sample")
+        #expect(request.url?.absoluteString == "https://router.example.test/v1beta/models/sample:generateContent")
+        #expect(request.httpMethod == "POST")
+        #expect(request.value(forHTTPHeaderField: "x-goog-api-key") == "test-key")
+    }
+
     @Test
     func parsesAgentMetadataWithoutCountingTheVisiblePaneAsHistory() {
         let output = "@7\t3\t%12\t42\t1\t1782935379\tclaude\tsession-1\t5\t9\t/tmp/project"

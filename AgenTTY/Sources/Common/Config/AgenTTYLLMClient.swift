@@ -76,11 +76,7 @@ Based on the current title and terminal context above, return the best title now
 
     private static func respond(to prompt: String, model: String) async throws -> String {
         let router = try AgenTTYDictation.router()
-        var request = URLRequest(url: router.origin.appending(path: "vendors/google/v1beta/models/\(model):generateContent"))
-        request.httpMethod = "POST"
-        request.setValue(router.key, forHTTPHeaderField: "x-goog-api-key")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var request = router.generateContentRequest(model: model)
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "contents": [["role": "user", "parts": [["text": prompt]]]],
             "generationConfig": [
@@ -106,5 +102,16 @@ Based on the current title and terminal context above, return the best title now
         }
         let json = candidate.content.parts?.compactMap(\.text).joined() ?? ""
         return try JSONDecoder().decode(ShellTitle.self, from: Data(json.utf8)).title
+    }
+}
+
+extension LLMRouter {
+    nonisolated func generateContentRequest(model: String) -> URLRequest {
+        var request = URLRequest(url: origin.appending(path: "v1beta/models/\(model):generateContent"))
+        request.httpMethod = "POST"
+        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        return request
     }
 }
