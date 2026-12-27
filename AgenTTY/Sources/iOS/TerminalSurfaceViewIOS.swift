@@ -92,7 +92,7 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
         refreshKeyboardFocus()
     }
 
-    private func refreshKeyboardFocus() {
+    @objc private func refreshKeyboardFocus() {
         guard window != nil else { return }
         if shouldOwnKeyboardFocus {
             if isFirstResponder {
@@ -105,10 +105,6 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
         if isFirstResponder {
             _ = resignFirstResponder()
         }
-    }
-
-    @objc private func handleHardwareKeyboardAvailabilityChanged() {
-        refreshKeyboardFocus()
     }
 
     private lazy var touchScrollController = TerminalTouchScrollController(host: self)
@@ -224,13 +220,13 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
         // attached or detached after attach has to re-evaluate first responder.
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(handleHardwareKeyboardAvailabilityChanged),
+            selector: #selector(refreshKeyboardFocus),
             name: .GCKeyboardDidConnect,
             object: nil
         )
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(handleHardwareKeyboardAvailabilityChanged),
+            selector: #selector(refreshKeyboardFocus),
             name: .GCKeyboardDidDisconnect,
             object: nil
         )

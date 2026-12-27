@@ -1724,8 +1724,7 @@ final class TerminalBridge {
                         ?? (current.wasReady ? .postReadySession : nil),
                     hadTerminalInput: current.hadTerminalInput,
                     inputEventCount: current.inputEventCount,
-                    authMode: current.authMode,
-                    hostKeyHash: nil
+                    authMode: current.authMode
                 )
             )
         }

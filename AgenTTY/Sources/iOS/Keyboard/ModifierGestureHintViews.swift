@@ -5,20 +5,6 @@ enum ModifierGestureHintIcon {
     case modifierSymbolPlus(String)
 }
 
-struct SpacebarOverlayVisibilityModifier: ViewModifier {
-    let opacity: Double
-    let scaleX: CGFloat
-    let scaleY: CGFloat
-    let riseOffset: CGFloat
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(opacity)
-            .scaleEffect(x: scaleX, y: scaleY, anchor: .bottom)
-            .offset(y: riseOffset)
-    }
-}
-
 struct ModifierGestureHintSymbol: View {
     let icon: ModifierGestureHintIcon
     let arrowName: String

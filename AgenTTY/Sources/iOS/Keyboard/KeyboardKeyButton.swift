@@ -1194,12 +1194,8 @@ struct KeyButton: View {
         return displayLabel
     }
 
-    private var supportsKeyCallout: Bool {
-        calloutLabel != nil
-    }
-
     private var shouldShowKeyCallout: Bool {
-        supportsKeyCallout && isPressed && renderInput.isInputEnabled
+        calloutLabel != nil && isPressed && renderInput.isInputEnabled
     }
 
     private var keyZIndex: Double {
@@ -1269,20 +1265,19 @@ struct KeyButton: View {
     }
 
     private var spacebarOverlayVisibilityTransition: AnyTransition {
-        AnyTransition.modifier(
-            active: SpacebarOverlayVisibilityModifier(
-                opacity: 0,
-                scaleX: 1,
-                scaleY: 1,
-                riseOffset: SpacebarQuickShellOverlayLayout.hiddenRiseOffset
-            ),
-            identity: SpacebarOverlayVisibilityModifier(
-                opacity: 1,
-                scaleX: 1,
-                scaleY: 1,
-                riseOffset: 0
-            )
+        .modifier(
+            active: SpacebarOverlayVisibility(opacity: 0, offset: SpacebarQuickShellOverlayLayout.hiddenRiseOffset),
+            identity: SpacebarOverlayVisibility(opacity: 1, offset: 0)
         )
+    }
+}
+
+private struct SpacebarOverlayVisibility: ViewModifier {
+    let opacity: Double
+    let offset: CGFloat
+
+    func body(content: Content) -> some View {
+        content.opacity(opacity).offset(y: offset)
     }
 }
 

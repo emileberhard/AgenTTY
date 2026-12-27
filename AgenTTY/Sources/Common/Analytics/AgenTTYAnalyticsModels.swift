@@ -224,7 +224,6 @@ nonisolated struct AgenTTYAnalyticsSSHSessionInfoPayload: Codable, Equatable, Se
 
 nonisolated struct AgenTTYAnalyticsHostReferencePayload: Codable, Equatable, Sendable {
     let idHash: String?
-    let keyHash: String?
     let savedHostCount: Int?
 }
 
@@ -372,7 +371,6 @@ nonisolated struct AgenTTYAnalyticsSSHSessionCompletedEvent: Sendable {
     let hadTerminalInput: Bool
     let inputEventCount: Int
     let authMode: AgenTTYAnalyticsSSHAuthMode
-    let hostKeyHash: String?
 }
 
 nonisolated struct AgenTTYAnalyticsAccessStateSnapshotPayload: Codable, Sendable {

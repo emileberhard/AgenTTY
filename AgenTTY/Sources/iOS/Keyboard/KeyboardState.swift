@@ -205,7 +205,6 @@ final class KeyboardState {
     }
 
     func beginPendingSpacePress() {
-        guard !hasPendingSpacePress else { return }
         hasPendingSpacePress = true
     }
 
@@ -216,7 +215,6 @@ final class KeyboardState {
     }
 
     func clearPendingSpacePress() {
-        guard hasPendingSpacePress else { return }
         hasPendingSpacePress = false
     }
 

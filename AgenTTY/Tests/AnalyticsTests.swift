@@ -59,8 +59,7 @@ final class AnalyticsTests: Sendable {
                 failureStage: nil,
                 hadTerminalInput: true,
                 inputEventCount: 3,
-                authMode: .key,
-                hostKeyHash: nil
+                authMode: .key
             )
         )
         await client.flushPendingEvents()
@@ -233,8 +232,7 @@ final class AnalyticsTests: Sendable {
                 failureStage: nil,
                 hadTerminalInput: true,
                 inputEventCount: 5,
-                authMode: .key,
-                hostKeyHash: nil
+                authMode: .key
             )
         )
 

@@ -269,7 +269,6 @@ actor AgenTTYAnalyticsClient {
             flow: event.flow,
             host: makeHostReferencePayload(
                 hostID: event.hostID,
-                hostKeyHash: nil,
                 savedHostCount: event.savedHostCount
             ),
             detectedUsername: event.detectedUsername,
@@ -333,7 +332,6 @@ actor AgenTTYAnalyticsClient {
             ),
             host: makeHostReferencePayload(
                 hostID: event.hostID,
-                hostKeyHash: event.hostKeyHash,
                 savedHostCount: nil
             ),
             auth: AgenTTYAnalyticsSSHAuthPayload(mode: event.authMode),
@@ -730,28 +728,24 @@ actor AgenTTYAnalyticsClient {
 
     private func makeHostReferencePayload(
         hostID: UUID,
-        hostKeyHash: String?,
         savedHostCount: Int?
     ) -> AgenTTYAnalyticsHostReferencePayload {
         AgenTTYAnalyticsHostReferencePayload(
             idHash: AgenTTYAnalyticsHashing.sha256Hex(hostID.uuidString.lowercased()),
-            keyHash: hostKeyHash,
             savedHostCount: savedHostCount
         )
     }
 
     private func makeHostReferencePayload(
         hostID: UUID?,
-        hostKeyHash: String?,
         savedHostCount: Int?
     ) -> AgenTTYAnalyticsHostReferencePayload? {
         let idHash = hostID.map { AgenTTYAnalyticsHashing.sha256Hex($0.uuidString.lowercased()) }
-        guard idHash != nil || hostKeyHash != nil || savedHostCount != nil else {
+        guard idHash != nil || savedHostCount != nil else {
             return nil
         }
         return AgenTTYAnalyticsHostReferencePayload(
             idHash: idHash,
-            keyHash: hostKeyHash,
             savedHostCount: savedHostCount
         )
     }
