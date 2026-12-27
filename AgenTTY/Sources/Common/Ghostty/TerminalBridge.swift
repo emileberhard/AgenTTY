@@ -1207,7 +1207,7 @@ final class TerminalBridge {
                 return
             }
 
-            let result = try await AgenTTYNotificationHostProvisioner.provision(
+            try await AgenTTYNotificationHostProvisioner.provision(
                 ssh: ssh,
                 relaySession: relaySession
             )
@@ -1220,7 +1220,7 @@ final class TerminalBridge {
                 generation: generation
             )
             EsmaLog.notifications.notice(
-                "event=provision_success generation=\(generation) claude_installed=\(result.claudeInstalled) codex_installed=\(result.codexInstalled) expires_at=\(relaySession.expiresAtEpochSeconds)"
+                "event=provision_success generation=\(generation) expires_at=\(relaySession.expiresAtEpochSeconds)"
             )
         } catch {
             guard !Task.isCancelled, connectionGeneration == generation else { return }

@@ -80,7 +80,7 @@ final class SSHFailureSurfacingTests {
         let server = try await LoopbackSSHServer.start(
             hostKey: NIOSSHPrivateKey(ed25519Key: .init()),
             acceptsAuthentication: true,
-            execRequestReceived: {}
+            execStatus: { _ in nil }
         )
         let probe = SessionProbe()
         let outcome = try await connect(to: server, trustedHostKeyStore: makeTrustedHostKeyStore(), probe: probe) { _ in
@@ -102,12 +102,40 @@ final class SSHFailureSurfacingTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func notificationProvisioningSucceedsWhenOnlyTheConfigWriteIsAllowed() async throws {
+        let requests = Mutex<[Bool]>([])
+        let server = try await LoopbackSSHServer.start(
+            hostKey: NIOSSHPrivateKey(ed25519Key: .init()),
+            acceptsAuthentication: true,
+            execStatus: { command in
+                let writesConfig = command.contains("$HOME/.agentty/config/notify.json")
+                requests.withLock { $0.append(writesConfig) }
+                return writesConfig ? 0 : 1
+            }
+        )
+        _ = try await connect(to: server, trustedHostKeyStore: makeTrustedHostKeyStore(), probe: SessionProbe()) { ssh in
+            await #expect(throws: Never.self) {
+                try await AgenTTYNotificationHostProvisioner.provision(
+                    ssh: ssh,
+                    relaySession: .init(relayToken: "test", expiresAtEpochSeconds: 2_000_000_000)
+                )
+            }
+            throw CancellationError()
+        }
+        try await server.shutdown()
+        #expect(requests.withLock { $0 } == [true])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func closeAnswersACommandTheHostNeverRepliesTo() async throws {
         let execRequests = AsyncStream<Void>.makeStream()
         let server = try await LoopbackSSHServer.start(
             hostKey: NIOSSHPrivateKey(ed25519Key: .init()),
             acceptsAuthentication: true,
-            execRequestReceived: { execRequests.continuation.yield() }
+            execStatus: { _ in
+                execRequests.continuation.yield()
+                return nil
+            }
         )
         let results = AsyncStream<SSHCommandResult>.makeStream()
         _ = try await connect(to: server, trustedHostKeyStore: makeTrustedHostKeyStore(), probe: SessionProbe()) { ssh in
@@ -451,21 +479,27 @@ private final class FixedUserAuthenticationDelegate: NIOSSHServerUserAuthenticat
     }
 }
 
-private final class UnansweredExecHandler: ChannelInboundHandler {
+private final class LoopbackExecHandler: ChannelInboundHandler {
     typealias InboundIn = SSHChannelData
 
-    private let execRequestReceived: @Sendable () -> Void
+    private let execStatus: @Sendable (String) -> Int?
 
-    init(execRequestReceived: @escaping @Sendable () -> Void) {
-        self.execRequestReceived = execRequestReceived
+    init(execStatus: @escaping @Sendable (String) -> Int?) {
+        self.execStatus = execStatus
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
-        guard event is SSHChannelRequestEvent.ExecRequest else {
+        guard let request = event as? SSHChannelRequestEvent.ExecRequest else {
             context.fireUserInboundEventTriggered(event)
             return
         }
-        execRequestReceived()
+        guard let status = execStatus(request.command) else { return }
+        let channel = context.channel
+        if request.wantReply {
+            channel.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil)
+        }
+        channel.triggerUserOutboundEvent(SSHChannelRequestEvent.ExitStatus(exitStatus: status))
+            .whenComplete { _ in channel.close(promise: nil) }
     }
 }
 
@@ -475,13 +509,13 @@ private struct LoopbackSSHServer {
     let port: Int
 
     static func start(hostKey: NIOSSHPrivateKey) async throws -> LoopbackSSHServer {
-        try await start(hostKey: hostKey, acceptsAuthentication: false, execRequestReceived: {})
+        try await start(hostKey: hostKey, acceptsAuthentication: false, execStatus: { _ in nil })
     }
 
     static func start(
         hostKey: NIOSSHPrivateKey,
         acceptsAuthentication: Bool,
-        execRequestReceived: @escaping @Sendable () -> Void
+        execStatus: @escaping @Sendable (String) -> Int?
     ) async throws -> LoopbackSSHServer {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let channel = try await ServerBootstrap(group: group)
@@ -499,7 +533,7 @@ private struct LoopbackSSHServer {
                             inboundChildChannelInitializer: { sessionChannel, _ in
                                 sessionChannel.eventLoop.makeCompletedFuture {
                                     try sessionChannel.pipeline.syncOperations.addHandler(
-                                        UnansweredExecHandler(execRequestReceived: execRequestReceived)
+                                        LoopbackExecHandler(execStatus: execStatus)
                                     )
                                 }
                             }

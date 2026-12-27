@@ -1,11 +1,6 @@
 import CryptoKit
 import Foundation
 
-struct AgenTTYNotificationProvisionResult: Sendable {
-    let claudeInstalled: Bool
-    let codexInstalled: Bool
-}
-
 enum AgenTTYHostRuntimeProvisionError: LocalizedError {
     case missingAsset(String)
     case remoteWriteFailed(String)
@@ -743,13 +738,6 @@ enum AgenTTYHostRuntimeProvisioner {
         _ = try await ssh.runCommand(command).get()
     }
 
-    fileprivate static func resolveCommandPaths(
-        ssh: SSHClientSession
-    ) async throws -> [AgenTTYWrappedCommand: String] {
-        let output = try await ssh.runCommand("set -e\n\(commandLookupScript)").get()
-        return commandPaths(in: parseKeyValues(output), keyPrefix: "")
-    }
-
     private static func syncAssetsIfNeeded(
         _ loadedAssets: AgenTTYLoadedHostRuntimeAssets,
         installed: AgenTTYInstalledHostRuntime,
@@ -955,7 +943,7 @@ enum AgenTTYNotificationHostProvisioner {
     static func provision(
         ssh: SSHClientSession,
         relaySession: AgenTTYNotifyRelaySession
-    ) async throws -> AgenTTYNotificationProvisionResult {
+    ) async throws {
         try await AgenTTYHostRuntimeProvisioner.writeRemoteFile(
             try notifyConfigData(relaySession: relaySession),
             remotePath: AgenTTYHostRuntime.notifyConfigRemotePath,
@@ -963,12 +951,6 @@ enum AgenTTYNotificationHostProvisioner {
         )
         EsmaLog.terminal.info(
             "notifications host wrote notify.json expires_at=\(relaySession.expiresAtEpochSeconds)"
-        )
-
-        let commandPaths = try await AgenTTYHostRuntimeProvisioner.resolveCommandPaths(ssh: ssh)
-        return AgenTTYNotificationProvisionResult(
-            claudeInstalled: commandPaths[.claude] != nil,
-            codexInstalled: commandPaths[.codex] != nil
         )
     }
 
