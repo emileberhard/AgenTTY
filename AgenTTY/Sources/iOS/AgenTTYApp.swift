@@ -180,14 +180,7 @@ final class AgenTTYAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
             if elapsed >= minimumDuration {
                 presentNotification(notification)
             } else {
-                NotificationTraceLogger.log(
-                    .bannerQueued,
-                    context: notification.traceContext,
-                    fields: .banner(
-                        activeWindowID: shellState?.activeWindowId,
-                        reason: .minDisplayDuration
-                    )
-                )
+                trace(.bannerQueued, notification, reason: .minDisplayDuration)
                 pendingQueue.append(notification)
                 dismissTask?.cancel()
                 let remaining = minimumDuration - elapsed
@@ -205,28 +198,23 @@ final class AgenTTYAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
     }
 
     @MainActor
+    private func trace(_ event: NotificationTraceEvent, _ notification: InAppNotification, reason: NotificationTraceReason?) {
+        NotificationTraceLogger.log(
+            event,
+            context: notification.traceContext,
+            fields: .banner(activeWindowID: shellState?.activeWindowId, reason: reason)
+        )
+    }
+
+    @MainActor
     private func presentNotification(_ notification: InAppNotification) {
         dismissTask?.cancel()
         if let current = inAppNotification {
-            NotificationTraceLogger.log(
-                .bannerDismissed,
-                context: current.traceContext,
-                fields: .banner(
-                    activeWindowID: shellState?.activeWindowId,
-                    reason: .replaced
-                )
-            )
+            trace(.bannerDismissed, current, reason: .replaced)
         }
         inAppNotification = notification
         currentShownAt = .now
-        NotificationTraceLogger.log(
-            .bannerPresented,
-            context: notification.traceContext,
-            fields: .banner(
-                activeWindowID: shellState?.activeWindowId,
-                reason: nil
-            )
-        )
+        trace(.bannerPresented, notification, reason: nil)
         let id = notification.id
         let duration = pendingQueue.isEmpty ? defaultDuration : minimumDuration
         dismissTask = Task { @MainActor in
@@ -240,14 +228,7 @@ final class AgenTTYAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
     @MainActor
     private func showNext(dismissReason: NotificationTraceReason) {
         if let current = inAppNotification {
-            NotificationTraceLogger.log(
-                .bannerDismissed,
-                context: current.traceContext,
-                fields: .banner(
-                    activeWindowID: shellState?.activeWindowId,
-                    reason: dismissReason
-                )
-            )
+            trace(.bannerDismissed, current, reason: dismissReason)
         }
         if let next = pendingQueue.first {
             pendingQueue.removeFirst()
@@ -263,14 +244,7 @@ final class AgenTTYAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
     @MainActor
     func dismissNotification(reason: NotificationTraceReason = .manual) {
         if let current = inAppNotification {
-            NotificationTraceLogger.log(
-                .bannerDismissed,
-                context: current.traceContext,
-                fields: .banner(
-                    activeWindowID: shellState?.activeWindowId,
-                    reason: reason
-                )
-            )
+            trace(.bannerDismissed, current, reason: reason)
         }
         dismissTask?.cancel()
         pendingQueue.removeAll()
