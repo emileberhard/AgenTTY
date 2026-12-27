@@ -108,8 +108,9 @@ the Linux host. There, `docker logs agentty-backend-1` against the rootless daem
 reasons, rejected SSH relay requests) plus the SQLite analytics database (production
 `AgenTTY-iOS` only — dev/exp builds and side-loaded main builds do not emit analytics,
 so their connection history is only visible in device logs and Sentry). The macOS connector writes
-`~/.agentty/logs/host-connector.log` after reinstalling the service. Older launchd
-jobs still use `host-connector.{stdout,stderr}.log` until replaced. Linux uses the journal.
+`~/.agentty/logs/host-connector.log` even after a binary-only update under an older
+launchd job. It recognizes the inherited `host-connector.stdout.log` descriptor and
+leaves both legacy files in place. Linux uses the journal.
 
 ## Host load matters
 

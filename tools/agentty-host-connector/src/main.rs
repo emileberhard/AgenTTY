@@ -5,7 +5,10 @@ mod host_log;
 
 use std::env;
 use std::fs;
+use std::os::fd::AsFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -78,25 +81,44 @@ struct ControlConnectionAttempt {
     connected_duration: Option<Duration>,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    if env::args().nth(1).as_deref() == Some("--version") {
-        println!("{}", env!("AGENTTY_BUILD_VERSION"));
-        return Ok(());
+impl ParsedArgs {
+    fn managed_log(&self) -> Option<PathBuf> {
+        if let Some(path) = env::var_os("AGENTTY_CONNECTOR_LOG") {
+            return Some(path.into());
+        }
+        if self.mode != CommandMode::Run || !cfg!(target_os = "macos") {
+            return None;
+        }
+        let logs = self.config_path.parent()?.parent()?.join("logs");
+        let legacy = fs::metadata(logs.join("host-connector.stdout.log")).ok()?;
+        let stdout = fs::File::from(std::io::stdout().as_fd().try_clone_to_owned().ok()?);
+        let output = stdout.metadata().ok()?;
+        (legacy.is_file() && legacy.dev() == output.dev() && legacy.ino() == output.ino())
+            .then(|| logs.join("host-connector.log"))
     }
-    let managed_log = env::var_os("AGENTTY_CONNECTOR_LOG").map(PathBuf::from);
-    init_tracing(managed_log.clone());
-    let result = run().await;
-    if managed_log.is_some()
-        && let Err(error) = &result
-    {
-        error!(%error, "connector exited");
-    }
-    result
 }
 
-async fn run() -> Result<()> {
-    let parsed_args = parse_args()?;
+#[tokio::main]
+async fn main() -> Result<ExitCode> {
+    if env::args().nth(1).as_deref() == Some("--version") {
+        println!("{}", env!("AGENTTY_BUILD_VERSION"));
+        return Ok(ExitCode::SUCCESS);
+    }
+    let args = parse_args()?;
+    let log = args.managed_log();
+    let managed = log.is_some();
+    init_tracing(log);
+    match run(args).await {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(error) if managed => {
+            error!(%error, "connector exited");
+            Ok(ExitCode::FAILURE)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn run(parsed_args: ParsedArgs) -> Result<()> {
     let config = load_config(&parsed_args.config_path)?;
     let http_client = Client::builder()
         .user_agent("agentty-host-connector")
