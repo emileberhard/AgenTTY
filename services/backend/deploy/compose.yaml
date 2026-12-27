@@ -11,6 +11,8 @@ services:
     security_opt:
       - no-new-privileges:true
     stop_grace_period: 60s
+    environment:
+      AGENTTY_BACKEND_TRUST_CLOUDFLARE_CLIENT_IP: "true"
     ports:
       - 127.0.0.1:${AGENTTY_PORT:?}:${AGENTTY_CONTAINER_PORT:?}
     volumes:

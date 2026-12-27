@@ -45,7 +45,7 @@ pub async fn create_app(settings: Settings, relay_broker: RelayBroker) -> Result
     let speech = Arc::new(RouterSpeechUpstream::new(&settings)?);
     let relay_tokens = Arc::new(RelayTokenManager::new(&settings.public_base_url)?);
 
-    Ok(build_router(AppState {
+    let app = build_router(AppState {
         admission: Arc::new(admission::Admission::new(settings.dictation_limits)),
         database,
         push_sender,
@@ -54,7 +54,12 @@ pub async fn create_app(settings: Settings, relay_broker: RelayBroker) -> Result
         analytics_alerts: Arc::new(settings.analytics_alerts),
         relay_broker,
         relay_tokens,
-    }))
+    });
+    if settings.trust_cloudflare_client_ip {
+        Ok(app.layer(axum::Extension(admission::CloudflareTunnel)))
+    } else {
+        Ok(app)
+    }
 }
 
 pub fn create_test_app(

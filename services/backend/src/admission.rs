@@ -1,12 +1,13 @@
 use crate::{AppState, config::DictationLimits};
 use axum::{
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State},
     http::StatusCode,
     middleware::Next,
     response::{IntoResponse, Response},
 };
 use std::{
     collections::{HashMap, HashSet},
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -17,7 +18,7 @@ pub struct Admission {
     pub dictation_limits: DictationLimits,
     requests: Semaphore,
     dictation: Semaphore,
-    windows: Mutex<[(Instant, u32); 2]>,
+    windows: Mutex<RequestWindows>,
     devices: Mutex<HashMap<String, (Instant, u32)>>,
     sockets: Arc<Semaphore>,
     dictation_streams: Arc<Semaphore>,
@@ -49,7 +50,7 @@ impl Admission {
             dictation: Semaphore::new(limits.concurrency),
             dictation_limits: limits,
             devices: Mutex::new(HashMap::new()),
-            windows: Mutex::new([(Instant::now(), 0); 2]),
+            windows: Mutex::new(RequestWindows::new(Instant::now())),
         }
     }
 
@@ -96,22 +97,83 @@ impl Admission {
         true
     }
 
-    fn admit_rate(&self, provision: bool) -> bool {
-        let mut windows = self.windows.lock().expect("admission lock poisoned");
-        let now = Instant::now();
-        for (started, count) in windows.iter_mut() {
-            if now.duration_since(*started) >= Duration::from_secs(60) {
-                *started = now;
-                *count = 0;
-            }
+    fn admit_rate(&self, request: &Request) -> bool {
+        self.windows
+            .lock()
+            .expect("admission lock poisoned")
+            .admit(request, Instant::now())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CloudflareTunnel;
+
+fn client_ip(request: &Request) -> Option<IpAddr> {
+    if request.extensions().get::<CloudflareTunnel>().is_some() {
+        let mut values = request.headers().get_all("cf-connecting-ip").iter();
+        if let (Some(value), None) = (values.next(), values.next())
+            && let Some(ip) = value
+                .to_str()
+                .ok()
+                .and_then(|value| value.parse::<IpAddr>().ok())
+        {
+            return Some(ip.to_canonical());
         }
-        if windows[0].1 >= 600 || (provision && windows[1].1 >= 60) {
+    }
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|peer| peer.0.ip().to_canonical())
+}
+
+struct RequestWindows {
+    started: Instant,
+    requests: u32,
+    provisioning: HashMap<Option<IpAddr>, (Instant, u32)>,
+}
+
+impl RequestWindows {
+    fn new(started: Instant) -> Self {
+        Self {
+            started,
+            requests: 0,
+            provisioning: HashMap::new(),
+        }
+    }
+
+    fn admit(&mut self, request: &Request, now: Instant) -> bool {
+        const MINUTE: Duration = Duration::from_secs(60);
+        if now.duration_since(self.started) >= MINUTE {
+            self.started = now;
+            self.requests = 0;
+            self.provisioning
+                .retain(|_, (start, _)| now.duration_since(*start) < MINUTE);
+        }
+        if self.requests >= 600 {
             return false;
         }
-        windows[0].1 += 1;
-        if provision {
-            windows[1].1 += 1;
+        if matches!(
+            request.uri().path(),
+            "/v1/pairing-sessions"
+                | "/v1/pairing-sessions/claim"
+                | "/v1/devices/ensure"
+                | "/v1/devices/register"
+                | "/v1/relay-sessions"
+                | "/v1/dictation/sessions"
+        ) {
+            let window = self
+                .provisioning
+                .entry(client_ip(request))
+                .or_insert((now, 0));
+            if now.duration_since(window.0) >= MINUTE {
+                *window = (now, 0);
+            }
+            if window.1 >= 60 {
+                return false;
+            }
+            window.1 += 1;
         }
+        self.requests += 1;
         true
     }
 }
@@ -134,16 +196,7 @@ pub async fn limit(State(state): State<AppState>, request: Request, next: Next) 
     if path == "/healthz" || trusted_internal {
         return next.run(request).await;
     }
-    let provision = matches!(
-        path,
-        "/v1/pairing-sessions"
-            | "/v1/pairing-sessions/claim"
-            | "/v1/devices/ensure"
-            | "/v1/devices/register"
-            | "/v1/relay-sessions"
-            | "/v1/dictation/sessions"
-    );
-    if !admission.admit_rate(provision) {
+    if !admission.admit_rate(&request) {
         if path == crate::api::DICTATION_STREAM_PATH {
             return crate::api::StreamRejection::Busy.into_response();
         }
@@ -175,4 +228,69 @@ pub async fn limit(State(state): State<AppState>, request: Request, next: Next) 
 
 fn busy() -> Response {
     (StatusCode::SERVICE_UNAVAILABLE, axum::Json(serde_json::json!({"code":"relay_busy","detail":"Dictation or relay capacity is busy. Please try again shortly."}))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+
+    fn pairing(peer: &str) -> Request {
+        axum::http::Request::builder()
+            .uri("/v1/pairing-sessions")
+            .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    #[test]
+    fn provisioning_windows_follow_client_addresses_and_expire_independently() {
+        let start = Instant::now();
+        let mut windows = RequestWindows::new(start);
+        let first = pairing("192.0.2.1:1234");
+        let second = pairing("192.0.2.2:1234");
+        for _ in 0..60 {
+            assert!(windows.admit(&first, start));
+        }
+        let later = start + Duration::from_secs(20);
+        let mut registration = pairing("[::ffff:192.0.2.1]:5678");
+        *registration.uri_mut() = "/v1/devices/register".parse().unwrap();
+        assert!(!windows.admit(&registration, later));
+        for _ in 0..60 {
+            assert!(windows.admit(&second, later));
+        }
+        let next = start + Duration::from_secs(60);
+        assert!(windows.admit(&first, next));
+        assert!(!windows.admit(&second, next));
+        assert!(windows.admit(&second, later + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn only_a_configured_tunnel_uses_a_single_valid_client_address() {
+        let mut request = pairing("127.0.0.1:1234");
+        let peer = Some("127.0.0.1".parse().unwrap());
+        request
+            .headers_mut()
+            .insert("cf-connecting-ip", "2001:db8::1".parse().unwrap());
+        assert_eq!(client_ip(&request), peer);
+        request.extensions_mut().insert(CloudflareTunnel);
+        let now = Instant::now();
+        let mut windows = RequestWindows::new(now);
+        for _ in 0..60 {
+            assert!(windows.admit(&request, now));
+        }
+        assert!(!windows.admit(&request, now));
+        request
+            .headers_mut()
+            .insert("cf-connecting-ip", "2001:db8::2".parse().unwrap());
+        assert!(windows.admit(&request, now));
+        request
+            .headers_mut()
+            .append("cf-connecting-ip", "192.0.2.1".parse().unwrap());
+        assert_eq!(client_ip(&request), peer);
+        request
+            .headers_mut()
+            .insert("cf-connecting-ip", "invalid".parse().unwrap());
+        assert_eq!(client_ip(&request), peer);
+    }
 }
