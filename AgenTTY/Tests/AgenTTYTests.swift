@@ -31,7 +31,8 @@ private struct TestTerminalClipboardItemProvider: TerminalClipboardItemProvider 
     }
 
     func loadFileRepresentation(for contentType: UTType) async -> URL? {
-        fileRepresentations[contentType.identifier]
+        guard let source = fileRepresentations[contentType.identifier] else { return nil }
+        return TerminalClipboard.createOwnedTemporaryFileCopy(from: source, suggestedName: suggestedName, contentType: contentType)
     }
 }
 
@@ -851,13 +852,6 @@ struct AgenTTYTests {
 
     @MainActor
     @Test
-    func clipboardImagePasteEventDelayIsOnlyUsedForMultiImagePaste() {
-        #expect(TerminalBridge.clipboardImagePasteEventDelayNanoseconds(forImageCount: 1) == nil)
-        #expect(TerminalBridge.clipboardImagePasteEventDelayNanoseconds(forImageCount: 3) == 500_000_000)
-    }
-
-    @MainActor
-    @Test
     func clipboardPlainTextStillResolvesAsText() async {
         let pasteboard = TestTerminalClipboardPasteboard(
             hasImages: false,
@@ -910,9 +904,8 @@ struct AgenTTYTests {
             Issue.record("expected resolved file payload")
             return
         }
-        let filename = filePayload.filename
         let byteCount = filePayload.byteCount
-        #expect(filename == "notes.txt")
+        #expect(filePayload.remotePath.hasSuffix("-notes.txt"))
         #expect(byteCount == 5)
         TerminalClipboard.removeTemporaryFile(at: filePayload.localFileURL)
     }
@@ -1012,26 +1005,17 @@ struct AgenTTYTests {
 
     @MainActor
     @Test
-    func remoteClipboardFilePathPreservesFilenameExtension() {
-        let path = TerminalClipboard.remoteClipboardFilePath(
-            filename: "My Report 2026.final.pdf",
-            preferredExtension: nil
-        )
-
-        #expect(path.hasPrefix("/tmp/agentty-clipboard-"))
-        #expect(path.hasSuffix(".pdf"))
-        #expect(path.contains("-MyReport2026final"))
-    }
-
-    @MainActor
-    @Test
-    func remoteClipboardFilePathFallsBackToPreferredExtension() {
-        let path = TerminalClipboard.remoteClipboardFilePath(
-            filename: "video",
-            preferredExtension: "mp4"
-        )
-
-        #expect(path.hasSuffix(".mp4"))
+    func clipboardUploadUsesTheSanitizedOwnedFilename() throws {
+        let source = try makeTemporaryClipboardTestFile(named: "source", contents: Data("sample".utf8))
+        defer { try? FileManager.default.removeItem(at: source.deletingLastPathComponent()) }
+        for (name, type, suffix) in [("My Report 2026.final.pdf", UTType.pdf, "-MyReport2026final.pdf"), ("video", UTType.mpeg4Movie, "-video.mp4")] {
+            let copy = try #require(TerminalClipboard.createOwnedTemporaryFileCopy(from: source, suggestedName: name, contentType: type))
+            defer { TerminalClipboard.removeTemporaryFile(at: copy) }
+            let payload = TerminalClipboardFilePayload(localFileURL: copy, byteCount: 6)
+            #expect(payload.remotePath == "/tmp/\(copy.lastPathComponent)")
+            #expect(payload.remotePath.hasPrefix("/tmp/agentty-clipboard-"))
+            #expect(payload.remotePath.hasSuffix(suffix))
+        }
     }
 
     @MainActor
@@ -1043,14 +1027,7 @@ struct AgenTTYTests {
         )
         defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
 
-        let payload = TerminalClipboardFilePayload(
-            localFileURL: fileURL,
-            contentType: .plainText,
-            filename: "cleanup.txt",
-            byteCount: 3
-        )
-
-        TerminalClipboard.removeTemporaryFiles(for: [payload])
+        TerminalClipboard.removeTemporaryFile(at: fileURL)
 
         #expect(!FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)))
     }

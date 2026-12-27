@@ -601,7 +601,7 @@ final class TerminalBridge {
     private static let maximumConcurrentClipboardImageUploads = 2
     // Pace multi-image path pastes so terminal clients that collapse rapid
     // successive paste events still treat each remote path as a separate image.
-    private static let clipboardImagePasteEventDelayNanosecondsValue: UInt64 = 500_000_000
+    private static let clipboardImagePasteEventDelayNanoseconds: UInt64 = 500_000_000
 
     func insertClipboardImages(_ imagePayloads: [TerminalClipboardImagePayload], fallbackBytes: [UInt8]) {
         guard !imagePayloads.isEmpty else { return }
@@ -618,9 +618,6 @@ final class TerminalBridge {
             var failedCount = 0
             var nextResultIndex = 0
             var pendingResults: [Int: ClipboardImageUploadResult] = [:]
-            let remotePathPasteEventDelayNanoseconds = Self.clipboardImagePasteEventDelayNanoseconds(
-                forImageCount: imagePayloads.count
-            )
 
             let uploadPlans = imagePayloads.enumerated().map { index, imagePayload in
                 ClipboardImageUploadPlan(
@@ -672,8 +669,8 @@ final class TerminalBridge {
                         if readyResult.success {
                             ssh.send(Self.bracketedPasteData(for: readyResult.plan.remotePath))
                             uploadedCount += 1
-                            if let remotePathPasteEventDelayNanoseconds, nextResultIndex < uploadPlans.count - 1 {
-                                try? await Task.sleep(nanoseconds: remotePathPasteEventDelayNanoseconds)
+                            if nextResultIndex < uploadPlans.count - 1 {
+                                try? await Task.sleep(nanoseconds: Self.clipboardImagePasteEventDelayNanoseconds)
                             }
                             EsmaLog.terminal.info(
                                 "clipboard image uploaded bytes=\(readyResult.plan.data.count) remote_path=\(readyResult.plan.remotePath, privacy: .public)"
@@ -740,7 +737,7 @@ final class TerminalBridge {
                     return
                 }
 
-                let remotePath = filePayload.makeRemotePath()
+                let remotePath = filePayload.remotePath
                 let didUpload = await activeSSH.writeRemoteFile(
                     from: filePayload.localFileURL,
                     remotePath: remotePath,
@@ -763,7 +760,7 @@ final class TerminalBridge {
                 } else {
                     failedCount += 1
                     EsmaLog.terminal.error(
-                        "clipboard file upload failed filename=\(filePayload.filename, privacy: .public)"
+                        "clipboard file upload failed bytes=\(filePayload.byteCount, privacy: .public)"
                     )
                 }
             }
@@ -1925,11 +1922,6 @@ final class TerminalBridge {
         }
         let ext = filteredScalars.isEmpty ? "png" : String(String.UnicodeScalarView(filteredScalars))
         return "/tmp/agentty-clipboard-\(UUID().uuidString).\(ext)"
-    }
-
-    static func clipboardImagePasteEventDelayNanoseconds(forImageCount imageCount: Int) -> UInt64? {
-        guard imageCount > 1 else { return nil }
-        return clipboardImagePasteEventDelayNanosecondsValue
     }
 
     private static func bracketedPasteData(for text: String) -> Data {

@@ -2,102 +2,13 @@ import Foundation
 import GhosttyKit
 import UIKit
 
-enum GhosttyRuntimeClipboard {
-    nonisolated static func read(
-        userdata: UnsafeMutableRawPointer?,
-        location: ghostty_clipboard_e,
-        state: UnsafeMutableRawPointer?
-    ) {
-        guard let userdata = unsafe userdata else { return }
-        unsafe complete(userdata: userdata, state: state, confirmed: false) { UIPasteboard.general.string ?? "" }
-    }
-
-    nonisolated static func confirmRead(
-        userdata: UnsafeMutableRawPointer?,
-        string: UnsafePointer<CChar>?,
-        state: UnsafeMutableRawPointer?,
-        request: ghostty_clipboard_request_e
-    ) {
-        _ = request
-        guard let userdata = unsafe userdata, let string = unsafe string else { return }
-
-        let copiedText = unsafe String(cString: string)
-        unsafe complete(userdata: userdata, state: state, confirmed: true) { copiedText }
-    }
-
-    nonisolated private static func complete(
-        userdata: UnsafeMutableRawPointer,
-        state: UnsafeMutableRawPointer?,
-        confirmed: Bool,
-        text: @escaping @MainActor @Sendable () -> String
-    ) {
-        let retainedView = unsafe Unmanaged<AnyObject>.fromOpaque(userdata).retain()
-        let retainedUserdataAddress = unsafe UInt(bitPattern: retainedView.toOpaque())
-        let stateAddress = unsafe state.map { UInt(bitPattern: $0) }
-
-        Task { @MainActor in
-            guard
-                let resolvedUserdata = unsafe UnsafeMutableRawPointer(bitPattern: retainedUserdataAddress)
-            else {
-                return
-            }
-            let view = unsafe Unmanaged<AnyObject>.fromOpaque(resolvedUserdata).takeRetainedValue()
-            let resolvedState = unsafe stateAddress.flatMap(UnsafeMutableRawPointer.init(bitPattern:))
-            guard let surface = unsafe resolveSurface(from: view) else { return }
-
-            text().withCString { copiedCString in
-                unsafe ghostty_surface_complete_clipboard_request(surface, copiedCString, resolvedState, confirmed)
-            }
-        }
-    }
-
-    nonisolated static func write(
-        userdata: UnsafeMutableRawPointer?,
-        location: ghostty_clipboard_e,
-        content: UnsafePointer<ghostty_clipboard_content_s>?,
-        len: Int,
-        confirm: Bool
-    ) {
-        _ = unsafe userdata
-        _ = location
-        guard !confirm else { return }
-        guard let content = unsafe content, len > 0 else { return }
-
-        guard let text = unsafe extractPlainText(from: content, count: len) else { return }
-        Task { @MainActor in
-            UIPasteboard.general.string = text
-        }
-    }
-
-    nonisolated private static func extractPlainText(
-        from content: UnsafePointer<ghostty_clipboard_content_s>,
-        count: Int
-    ) -> String? {
-        let items = unsafe UnsafeBufferPointer(start: content, count: count)
-        for index in 0..<items.count {
-            let item = unsafe items[index]
-            guard let mime = unsafe item.mime else { continue }
-            if unsafe String(cString: mime) == "text/plain" {
-                guard let itemData = unsafe item.data else { continue }
-                return unsafe String(cString: itemData)
-            }
-        }
-        return nil
-    }
-
-    @MainActor
-    private static func resolveSurface(from view: AnyObject) -> ghostty_surface_t? {
-        guard let provider = view as? GhosttySurfaceProvider else { return nil }
-        return unsafe provider.ghosttySurface
-    }
-}
-
 nonisolated func ghosttyRuntimeClipboardReadCallback(
     _ userdata: UnsafeMutableRawPointer?,
     _ location: ghostty_clipboard_e,
     _ state: UnsafeMutableRawPointer?
 ) {
-    unsafe GhosttyRuntimeClipboard.read(userdata: userdata, location: location, state: state)
+    guard let userdata = unsafe userdata else { return }
+    unsafe complete(userdata: userdata, state: state, confirmed: false) { UIPasteboard.general.string ?? "" }
 }
 
 nonisolated func ghosttyRuntimeClipboardConfirmReadCallback(
@@ -106,7 +17,37 @@ nonisolated func ghosttyRuntimeClipboardConfirmReadCallback(
     _ state: UnsafeMutableRawPointer?,
     _ request: ghostty_clipboard_request_e
 ) {
-    unsafe GhosttyRuntimeClipboard.confirmRead(userdata: userdata, string: string, state: state, request: request)
+    _ = request
+    guard let userdata = unsafe userdata, let string = unsafe string else { return }
+
+    let copiedText = unsafe String(cString: string)
+    unsafe complete(userdata: userdata, state: state, confirmed: true) { copiedText }
+}
+
+nonisolated private func complete(
+    userdata: UnsafeMutableRawPointer,
+    state: UnsafeMutableRawPointer?,
+    confirmed: Bool,
+    text: @escaping @MainActor @Sendable () -> String
+) {
+    let retainedView = unsafe Unmanaged<AnyObject>.fromOpaque(userdata).retain()
+    let retainedUserdataAddress = unsafe UInt(bitPattern: retainedView.toOpaque())
+    let stateAddress = unsafe state.map { UInt(bitPattern: $0) }
+
+    Task { @MainActor in
+        guard
+            let resolvedUserdata = unsafe UnsafeMutableRawPointer(bitPattern: retainedUserdataAddress)
+        else {
+            return
+        }
+        let view = unsafe Unmanaged<AnyObject>.fromOpaque(resolvedUserdata).takeRetainedValue()
+        let resolvedState = unsafe stateAddress.flatMap(UnsafeMutableRawPointer.init(bitPattern:))
+        guard let surface = unsafe resolveSurface(from: view) else { return }
+
+        text().withCString { copiedCString in
+            unsafe ghostty_surface_complete_clipboard_request(surface, copiedCString, resolvedState, confirmed)
+        }
+    }
 }
 
 nonisolated func ghosttyRuntimeClipboardWriteCallback(
@@ -116,11 +57,35 @@ nonisolated func ghosttyRuntimeClipboardWriteCallback(
     _ len: Int,
     _ confirm: Bool
 ) {
-    unsafe GhosttyRuntimeClipboard.write(
-        userdata: userdata,
-        location: location,
-        content: content,
-        len: len,
-        confirm: confirm
-    )
+    _ = unsafe userdata
+    _ = location
+    guard !confirm else { return }
+    guard let content = unsafe content, len > 0 else { return }
+
+    guard let text = unsafe extractPlainText(from: content, count: len) else { return }
+    Task { @MainActor in
+        UIPasteboard.general.string = text
+    }
+}
+
+nonisolated private func extractPlainText(
+    from content: UnsafePointer<ghostty_clipboard_content_s>,
+    count: Int
+) -> String? {
+    let items = unsafe UnsafeBufferPointer(start: content, count: count)
+    for index in 0..<items.count {
+        let item = unsafe items[index]
+        guard let mime = unsafe item.mime else { continue }
+        if unsafe String(cString: mime) == "text/plain" {
+            guard let itemData = unsafe item.data else { continue }
+            return unsafe String(cString: itemData)
+        }
+    }
+    return nil
+}
+
+@MainActor
+private func resolveSurface(from view: AnyObject) -> ghostty_surface_t? {
+    guard let provider = view as? GhosttySurfaceProvider else { return nil }
+    return unsafe provider.ghosttySurface
 }

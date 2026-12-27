@@ -33,23 +33,10 @@ struct TerminalClipboardImagePayload: Sendable {
 
 struct TerminalClipboardFilePayload: Sendable {
     let localFileURL: URL
-    let contentType: UTType
-    let filename: String
     let byteCount: Int
 
-    var preferredExtension: String? {
-        let ext = URL(fileURLWithPath: filename).pathExtension
-        if !ext.isEmpty {
-            return ext
-        }
-        return contentType.preferredFilenameExtension
-    }
-
-    func makeRemotePath() -> String {
-        TerminalClipboard.remoteClipboardFilePath(
-            filename: filename,
-            preferredExtension: preferredExtension
-        )
+    var remotePath: String {
+        "/tmp/\(localFileURL.lastPathComponent)"
     }
 }
 
@@ -90,10 +77,9 @@ extension TerminalClipboardItemProvider {
     func loadFilePayload() async -> TerminalClipboardFilePayload? {
         for contentType in orderedFileContentTypes {
             if let ownedFileURL = await loadFileRepresentation(for: contentType) {
-                return TerminalClipboard.filePayload(
-                    fromOwnedLocalFileURL: ownedFileURL,
-                    contentType: contentType,
-                    suggestedName: suggestedName
+                return TerminalClipboardFilePayload(
+                    localFileURL: ownedFileURL,
+                    byteCount: TerminalClipboard.fileByteCount(at: ownedFileURL)
                 )
             }
         }
@@ -305,25 +291,6 @@ enum TerminalClipboard {
         return true
     }
 
-    nonisolated static func filePayload(
-        fromOwnedLocalFileURL localFileURL: URL,
-        contentType: UTType,
-        suggestedName: String?
-    ) -> TerminalClipboardFilePayload? {
-        let filename = preferredClipboardFilename(
-            suggestedName: suggestedName,
-            sourceURL: localFileURL,
-            contentType: contentType
-        )
-        let byteCount = fileByteCount(at: localFileURL)
-        return TerminalClipboardFilePayload(
-            localFileURL: localFileURL,
-            contentType: contentType,
-            filename: filename,
-            byteCount: byteCount
-        )
-    }
-
     nonisolated static func createOwnedTemporaryFileCopy(
         from sourceURL: URL,
         suggestedName: String?,
@@ -380,18 +347,7 @@ enum TerminalClipboard {
             contentType: contentType
         )
 
-        let pathURL = URL(fileURLWithPath: preferredFilename)
-        let basename = pathURL.deletingPathExtension().lastPathComponent
-        let ext = pathURL.pathExtension
-
-        var generatedFilename = "agentty-clipboard-\(UUID().uuidString)"
-        if !basename.isEmpty {
-            generatedFilename += "-\(basename)"
-        }
-        if !ext.isEmpty {
-            generatedFilename += ".\(ext)"
-        }
-
+        let generatedFilename = "agentty-clipboard-\(UUID().uuidString)-\(preferredFilename)"
         return temporaryDirectory.appendingPathComponent(generatedFilename, isDirectory: false)
     }
 
@@ -489,37 +445,9 @@ enum TerminalClipboard {
         return sanitized.isEmpty ? nil : sanitized
     }
 
-    nonisolated private static func fileByteCount(at url: URL) -> Int {
+    nonisolated fileprivate static func fileByteCount(at url: URL) -> Int {
         let values = try? url.resourceValues(forKeys: [.fileSizeKey])
         return values?.fileSize ?? 0
-    }
-
-    nonisolated static func remoteClipboardFilePath(
-        filename: String,
-        preferredExtension: String?
-    ) -> String {
-        let filenameURL = URL(fileURLWithPath: filename)
-        let stem = sanitizedClipboardFilenameStem(from: filenameURL.deletingPathExtension().lastPathComponent)
-        let ext = sanitizedClipboardPathExtension(
-            filenameURL.pathExtension.isEmpty ? preferredExtension : filenameURL.pathExtension
-        )
-
-        var remoteFilename = "agentty-clipboard-\(UUID().uuidString)"
-        if let stem {
-            remoteFilename += "-\(stem)"
-        }
-        if let ext {
-            remoteFilename += ".\(ext)"
-        }
-        return "/tmp/\(remoteFilename)"
-    }
-
-    nonisolated static func removeTemporaryFiles(
-        for filePayloads: [TerminalClipboardFilePayload]
-    ) {
-        for filePayload in filePayloads {
-            removeTemporaryFile(at: filePayload.localFileURL)
-        }
     }
 
     nonisolated static func removeTemporaryFile(at url: URL) {
