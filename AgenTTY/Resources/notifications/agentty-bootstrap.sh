@@ -48,7 +48,7 @@ if ! "$tmux_cmd" has-session -t "$session_name" 2>/dev/null; then
     previous_manifest="$logs_dir/shell-manifest-$(date +%Y%m%d-%H%M%S).tsv"
     mv -f "$manifest_file" "$previous_manifest" 2>/dev/null || previous_manifest="none"
   fi
-  echo "$(date '+%Y-%m-%dT%H:%M:%S%z') server-start session=$session_name previous_manifest=$previous_manifest" >> "$logs_dir/tmux-server.log" 2>/dev/null || true
+  "$HOME/.agentty/libexec/agentty-notify" host-log server "server-start session=$session_name previous_manifest=$previous_manifest" 2>/dev/null || true
   ls -t "$logs_dir"/shell-manifest-*.tsv 2>/dev/null | tail -n +21 | while IFS= read -r old_manifest; do
     rm -f "$old_manifest"
   done

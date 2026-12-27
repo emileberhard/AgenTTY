@@ -31,6 +31,7 @@ done < <(
       "$build_config_path" \
       "$toolchain_check_path" \
       "$rust_toolchain_path" \
+      "$repo_root/tools/host_log.rs" \
       "$repo_root/scripts/rust-build-identity.rs" \
       "$repo_root/scripts/resolve-build-metadata"
     find "$crate_root" \

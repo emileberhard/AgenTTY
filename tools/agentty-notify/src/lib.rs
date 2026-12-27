@@ -349,16 +349,6 @@ pub fn normalize_notification(
     }
 }
 
-pub fn trim_log_contents(contents: &str, max_lines: usize) -> String {
-    let mut lines = contents.lines().rev().take(max_lines).collect::<Vec<_>>();
-    lines.reverse();
-    if lines.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", lines.join("\n"))
-    }
-}
-
 pub fn truncate_chars(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }
@@ -575,13 +565,6 @@ notify = ["python3", 1]
         let payload = json!({ "message": format!("{prefix}界more") });
         let notification = normalize_notification(&payload, None, "attempt".to_owned());
         assert_eq!(notification.body, format!("{prefix}界"));
-    }
-
-    #[test]
-    fn trims_log_to_last_lines() {
-        let contents = "1\n2\n3\n4\n";
-
-        assert_eq!(trim_log_contents(contents, 2), "3\n4\n");
     }
 
     #[test]

@@ -52,6 +52,8 @@ Local Mac crash reports (tmux, simulators, helpers) land in
 
 ## Host runtime (per SSH host, under `~/.agentty/`)
 
+The host tools cap each operational log at 256 KiB and keep recent complete lines.
+
 - `logs/notify.log` — notification helper activity, keyed by `attempt_id`.
 - `logs/wrappers.log` — claude/codex wrapper and shell wrapper events.
 - `logs/tmux-server.log` — one line per managed tmux server start. A start while shells
@@ -105,9 +107,9 @@ the Linux host. There, `docker logs agentty-backend-1` against the rootless daem
 (`DOCKER_HOST=unix:///run/agentty-docker/docker.sock`, rotated at three 10 MB files) holds structured connection logs (connector websocket durations, disconnect
 reasons, rejected SSH relay requests) plus the SQLite analytics database (production
 `AgenTTY-iOS` only — dev/exp builds and side-loaded main builds do not emit analytics,
-so their connection history is only visible in device logs and Sentry). Host-connector
-logs on each SSH host: `~/.agentty/logs/host-connector.{stdout,stderr}.log` where the
-connector is operator-managed.
+so their connection history is only visible in device logs and Sentry). The macOS connector writes
+`~/.agentty/logs/host-connector.log` after reinstalling the service. Older launchd
+jobs still use `host-connector.{stdout,stderr}.log` until replaced. Linux uses the journal.
 
 ## Host load matters
 

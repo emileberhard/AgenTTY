@@ -1,10 +1,6 @@
 #!/bin/sh
 set -eu
 
-logs_dir="$HOME/.agentty/logs"
-mkdir -p "$logs_dir"
-log_file="$logs_dir/wrappers.log"
-max_log_bytes=262144
 . "$HOME/.agentty/bin/agentty-log"
 
 agentty_log_line "event=wrapper_start tool=claude args=$# tmux_pane=${TMUX_PANE:-none}"

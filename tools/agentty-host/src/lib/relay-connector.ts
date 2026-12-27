@@ -389,10 +389,11 @@ async function installLaunchDaemon({
   <true/>
   <key>UserName</key>
   <string>${username}</string>
-  <key>StandardOutPath</key>
-  <string>${path.join(logDirectory, "host-connector.stdout.log")}</string>
-  <key>StandardErrorPath</key>
-  <string>${path.join(logDirectory, "host-connector.stderr.log")}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>AGENTTY_CONNECTOR_LOG</key>
+    <string>${path.join(logDirectory, "host-connector.log")}</string>
+  </dict>
 </dict>
 </plist>
 `;

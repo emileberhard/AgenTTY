@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[path = "../../host_log.rs"]
+mod host_log;
+
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -13,7 +16,7 @@ use agentty_notify::{
     AgentEvent, ShellTitleHostState, apply_agent_event, is_codex_turn_complete,
     normalize_notification, notification_source, parse_claude_prompt_event,
     parse_completed_agent_turn, parse_notify_config, preserved_codex_notify,
-    should_skip_preserved_codex_notify_command, trim_log_contents, truncate_chars,
+    should_skip_preserved_codex_notify_command, truncate_chars,
 };
 use reqwest::blocking::Client;
 use time::OffsetDateTime;
@@ -22,8 +25,6 @@ use time::format_description::FormatItem;
 use time::format_description::well_known::iso8601;
 use time::macros::format_description;
 
-const LOG_MAX_BYTES: u64 = 262_144;
-const LOG_MAX_LINES: usize = 1_000;
 const NOTIFY_CONFIG_RELATIVE_PATH: &str = "config/notify.json";
 const TMUX_SESSION_NAME_RELATIVE_PATH: &str = "config/tmux-session-name";
 const ORIGINAL_CODEX_NOTIFY_RELATIVE_PATH: &str = "state/codex-original-notify.json";
@@ -54,11 +55,8 @@ impl Logger {
             let _ = fs::create_dir_all(parent);
         }
 
-        trim_log_file(path);
-
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(file, "{} {}", timestamp_now(), message);
-        }
+        let line = format!("{} {}\n", timestamp_now(), message);
+        let _ = host_log::append(path, line.as_bytes());
     }
 
     fn log_skip(&self, attempt_id: &str, source: &str, reason: &str, details: Vec<(&str, String)>) {
@@ -106,6 +104,19 @@ fn dispatch() -> Result<(), String> {
     let _program_name = args.next();
 
     match args.next() {
+        Some(command) if command == "host-log" => {
+            let name = match args.next().as_deref().and_then(|v| v.to_str()) {
+                Some("server") => "tmux-server.log",
+                Some("wrapper") => "wrappers.log",
+                _ => return Err("unknown log destination".into()),
+            };
+            let message = args.next().ok_or("missing log message")?;
+            Logger {
+                path: agentty_dir().map(|dir| dir.join("logs").join(name)),
+            }
+            .log(&message.to_string_lossy());
+            Ok(())
+        }
         Some(command) if command == "preserve-codex-notify" => {
             if args.next().is_some() {
                 return Err("preserve-codex-notify does not accept arguments".to_owned());
@@ -486,7 +497,12 @@ fn read_notify_config(
     match parse_notify_config(&raw_config) {
         Ok(config) => Some(config),
         Err(error) => {
-            logger.log_skip(attempt_id, source, "invalid_notify_config", vec![("detail", error)]);
+            logger.log_skip(
+                attempt_id,
+                source,
+                "invalid_notify_config",
+                vec![("detail", error)],
+            );
             None
         }
     }
@@ -750,22 +766,6 @@ where
         .args(args)
         .status()
         .is_ok_and(|status| status.success())
-}
-
-fn trim_log_file(path: &Path) {
-    let Ok(metadata) = fs::metadata(path) else {
-        return;
-    };
-    if metadata.len() <= LOG_MAX_BYTES {
-        return;
-    }
-
-    let Ok(contents) = fs::read_to_string(path) else {
-        return;
-    };
-
-    let trimmed = trim_log_contents(&contents, LOG_MAX_LINES);
-    let _ = fs::write(path, trimmed);
 }
 
 fn timestamp_now() -> String {

@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[path = "../../host_log.rs"]
+mod host_log;
+
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -81,8 +84,18 @@ async fn main() -> Result<()> {
         println!("{}", env!("AGENTTY_BUILD_VERSION"));
         return Ok(());
     }
-    init_tracing();
+    let managed_log = env::var_os("AGENTTY_CONNECTOR_LOG").map(PathBuf::from);
+    init_tracing(managed_log.clone());
+    let result = run().await;
+    if managed_log.is_some()
+        && let Err(error) = &result
+    {
+        error!(%error, "connector exited");
+    }
+    result
+}
 
+async fn run() -> Result<()> {
     let parsed_args = parse_args()?;
     let config = load_config(&parsed_args.config_path)?;
     let http_client = Client::builder()
@@ -146,14 +159,34 @@ async fn main() -> Result<()> {
     }
 }
 
-fn init_tracing() {
+struct ConnectorLog(PathBuf);
+
+impl std::io::Write for ConnectorLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        host_log::append(&self.0, buf)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn init_tracing(log: Option<PathBuf>) {
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("agentty_host_connector=info"));
-    tracing_subscriber::fmt()
+    let subscriber = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(false)
-        .compact()
-        .init();
+        .compact();
+    if let Some(path) = log {
+        subscriber
+            .with_ansi(false)
+            .with_writer(move || ConnectorLog(path.clone()))
+            .init();
+    } else {
+        subscriber.init();
+    }
 }
 
 fn parse_args() -> Result<ParsedArgs> {
