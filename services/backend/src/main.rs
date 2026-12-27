@@ -3,6 +3,7 @@
 mod operator_control;
 
 use std::future::IntoFuture;
+use std::net::SocketAddr;
 
 use anyhow::{Context, Result};
 use tokio::net::TcpListener;
@@ -39,12 +40,15 @@ async fn main() -> Result<()> {
     tracing::info!("agentty_backend listening addr={bind_address}");
 
     let (drained, received) = tokio::sync::oneshot::channel();
-    let server = axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            shutdown_signal(relay_broker).await;
-            let _ = drained.send(());
-        })
-        .into_future();
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown_signal(relay_broker).await;
+        let _ = drained.send(());
+    })
+    .into_future();
     tokio::select! {
         result = server => result.context("relay server exited unexpectedly"),
         _ = async {

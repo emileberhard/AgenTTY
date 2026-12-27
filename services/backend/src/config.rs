@@ -13,6 +13,7 @@ const BACKEND_DATABASE_PATH_DEFAULT: &str = "~/.agentty/backend.sqlite3";
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub bind_address: std::net::SocketAddr,
+    pub trust_cloudflare_client_ip: bool,
     pub database_path: PathBuf,
     pub control_socket_path: PathBuf,
     pub apns_key_path: PathBuf,
@@ -311,6 +312,13 @@ impl Settings {
             dictation_limits,
             database_path,
             bind_address,
+            trust_cloudflare_client_ip: optional_env_string(
+                "AGENTTY_BACKEND_TRUST_CLOUDFLARE_CLIENT_IP",
+            )
+            .map(|value| value.parse())
+            .transpose()
+            .context("AGENTTY_BACKEND_TRUST_CLOUDFLARE_CLIENT_IP must be true or false")?
+            .unwrap_or(false),
             control_socket_path,
             apns_key_path,
             apns_key_id,
