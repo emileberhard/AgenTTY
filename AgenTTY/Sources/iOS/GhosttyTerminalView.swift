@@ -19,23 +19,7 @@ struct GhosttyTerminalViewIOS: View {
 
     var body: some View {
         GeometryReader { geo in
-            GhosttySurfaceRepresentableIOS(
-                ghostty: ghostty,
-                inputRouter: inputRouter,
-                shellState: shellState,
-                keyStore: keyStore,
-                passwordStore: passwordStore,
-                hostStore: hostStore,
-                trustedHostKeyStore: trustedHostKeyStore,
-                analyticsClient: analyticsClient,
-                activeHost: activeHost,
-                hasNoHosts: hasNoHosts,
-                terminalFontSize: terminalFontSize,
-                themeNonce: themeNonce,
-                systemKeyboardIsActive: systemKeyboardIsActive,
-                shortcutExecutionContext: shortcutExecutionContext,
-                size: geo.size
-            )
+            GhosttySurfaceRepresentableIOS(terminal: self, size: geo.size)
         }
     }
 }
@@ -46,20 +30,7 @@ private struct GhosttySurfaceRepresentableIOS: UIViewRepresentable {
         var lastThemeNonce: Int?
     }
 
-    let ghostty: GhosttyRuntime
-    let inputRouter: TerminalInputRouter
-    let shellState: ShellIndicatorState
-    let keyStore: AgenTTYSSHKeyStore
-    let passwordStore: AgenTTYSSHPasswordStore
-    let hostStore: AgenTTYHostStore
-    let trustedHostKeyStore: AgenTTYTrustedHostKeyStore
-    let analyticsClient: AgenTTYAnalyticsClient
-    let activeHost: AgenTTYHost?
-    let hasNoHosts: Bool
-    let terminalFontSize: Double
-    let themeNonce: Int
-    let systemKeyboardIsActive: Bool
-    let shortcutExecutionContext: AgenTTYShortcutExecutionContext
+    let terminal: GhosttyTerminalViewIOS
     let size: CGSize
 
     func makeCoordinator() -> Coordinator {
@@ -68,29 +39,29 @@ private struct GhosttySurfaceRepresentableIOS: UIViewRepresentable {
 
     func makeUIView(context: Context) -> TerminalSurfaceViewIOS {
         let view = TerminalSurfaceViewIOS(
-            ghostty: ghostty,
-            keyStore: keyStore,
-            passwordStore: passwordStore,
-            hostStore: hostStore,
-            trustedHostKeyStore: trustedHostKeyStore,
-            analyticsClient: analyticsClient
+            ghostty: terminal.ghostty,
+            keyStore: terminal.keyStore,
+            passwordStore: terminal.passwordStore,
+            hostStore: terminal.hostStore,
+            trustedHostKeyStore: terminal.trustedHostKeyStore,
+            analyticsClient: terminal.analyticsClient
         )
-        view.attachInputRouter(inputRouter)
-        view.attachShellState(shellState)
-        view.updateHostAvailability(hasNoHosts)
-        view.updateActiveHost(activeHost)
-        view.updateSystemKeyboardActive(systemKeyboardIsActive)
+        view.attachInputRouter(terminal.inputRouter)
+        view.attachShellState(terminal.shellState)
+        view.updateHostAvailability(terminal.hasNoHosts)
+        view.updateActiveHost(terminal.activeHost)
+        view.updateSystemKeyboardActive(terminal.systemKeyboardIsActive)
         return view
     }
 
     func updateUIView(_ uiView: TerminalSurfaceViewIOS, context: Context) {
         let themeDidChange = if let previousThemeNonce = context.coordinator.lastThemeNonce {
-            previousThemeNonce != themeNonce
+            previousThemeNonce != terminal.themeNonce
         } else {
             false
         }
-        context.coordinator.lastThemeNonce = themeNonce
-        let targetBackgroundColor = ghostty.terminalBackgroundUIColor
+        context.coordinator.lastThemeNonce = terminal.themeNonce
+        let targetBackgroundColor = terminal.ghostty.terminalBackgroundUIColor
         let boundsSize = uiView.bounds.size
         let hasUsableBounds = boundsSize.width > 0 && boundsSize.height > 0
         let effectiveSize = hasUsableBounds ? boundsSize : size
@@ -102,20 +73,20 @@ private struct GhosttySurfaceRepresentableIOS: UIViewRepresentable {
             )
         }
 
-        uiView.attachInputRouter(inputRouter)
-        uiView.attachShellState(shellState)
-        uiView.updateHostAvailability(hasNoHosts)
-        uiView.updateActiveHost(activeHost)
-        uiView.updateSystemKeyboardActive(systemKeyboardIsActive)
-        if let request = shortcutExecutionContext.pendingForegroundCommand {
+        uiView.attachInputRouter(terminal.inputRouter)
+        uiView.attachShellState(terminal.shellState)
+        uiView.updateHostAvailability(terminal.hasNoHosts)
+        uiView.updateActiveHost(terminal.activeHost)
+        uiView.updateSystemKeyboardActive(terminal.systemKeyboardIsActive)
+        if let request = terminal.shortcutExecutionContext.pendingForegroundCommand {
             uiView.handleShortcutShellCommand(request) { succeeded in
-                shortcutExecutionContext.completeForegroundCommand(
+                terminal.shortcutExecutionContext.completeForegroundCommand(
                     id: request.id,
                     succeeded: succeeded
                 )
             }
         }
-        uiView.applyTerminalFontSize(terminalFontSize)
+        uiView.applyTerminalFontSize(terminal.terminalFontSize)
         if themeDidChange || uiView.backgroundColor?.isEqual(targetBackgroundColor) != true {
             uiView.backgroundColor = targetBackgroundColor
         }
