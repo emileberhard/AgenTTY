@@ -1303,14 +1303,37 @@ struct AgenTTYTests {
                 idiom: .pad,
                 sceneSize: CGSize(width: 1210, height: 900),
                 inputMode: .system,
-                isHiddenByUser: false
+                isHiddenByUser: false,
+                isPresentingSheet: false
             ) == .hidden)
         #expect(KeyboardPresentationPolicy.resolve(
                 idiom: .pad,
                 sceneSize: CGSize(width: 900, height: 1210),
                 inputMode: .custom,
-                isHiddenByUser: false
+                isHiddenByUser: false,
+                isPresentingSheet: false
             ) == .customGrid)
+    }
+
+    @MainActor
+    @Test
+    func iPadSheetsTemporarilyHideOnlyTheCustomGrid() {
+        let sheets = SheetPresentation()
+        func mode(_ idiom: UIUserInterfaceIdiom, _ input: KeyboardInputMode) -> KeyboardSurfaceMode {
+            KeyboardPresentationPolicy.resolve(
+                idiom: idiom,
+                sceneSize: CGSize(width: 900, height: 1210),
+                inputMode: input,
+                isHiddenByUser: false,
+                isPresentingSheet: sheets.isPresentingSheet
+            )
+        }
+        sheets.showThemes = true
+        #expect(mode(.pad, .custom) == .hidden)
+        #expect(mode(.pad, .system) == .systemKeyboard)
+        #expect(mode(.phone, .custom) == .customGrid)
+        sheets.showThemes = false
+        #expect(mode(.pad, .custom) == .customGrid)
     }
 
     @MainActor
@@ -1321,19 +1344,22 @@ struct AgenTTYTests {
                 idiom: .phone,
                 sceneSize: phone,
                 inputMode: .custom,
-                isHiddenByUser: false
+                isHiddenByUser: false,
+                isPresentingSheet: false
             ) == .customGrid)
         #expect(KeyboardPresentationPolicy.resolve(
                 idiom: .phone,
                 sceneSize: phone,
                 inputMode: .system,
-                isHiddenByUser: false
+                isHiddenByUser: false,
+                isPresentingSheet: false
             ) == .systemKeyboard)
         #expect(KeyboardPresentationPolicy.resolve(
                 idiom: .phone,
                 sceneSize: phone,
                 inputMode: .system,
-                isHiddenByUser: true
+                isHiddenByUser: true,
+                isPresentingSheet: false
             ) == .hidden)
     }
 

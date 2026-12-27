@@ -44,7 +44,7 @@ When library sharing is enabled, app launch and foreground activation retry the 
 ## Keyboard Surface Mode and iPad Adaptation
 
 `AgenTTYMainWindowView` computes one `KeyboardSurfaceMode` per layout pass via
-`KeyboardPresentationPolicy.resolve(idiom:sceneSize:inputMode:isHiddenByUser:)`
+`KeyboardPresentationPolicy.resolve(idiom:sceneSize:inputMode:isHiddenByUser:isPresentingSheet:)`
 and switches on it inside the existing `.safeAreaInset(edge: .bottom)` call:
 `.customGrid` mounts `InAppKeyboardView`, while `.systemKeyboard` and `.hidden`
 both mount the slim `KeyboardHiddenShelfView` so the shell dots and dir/branch
@@ -54,7 +54,7 @@ not re-derive keyboard visibility anywhere else.
 iPad landscape resolves to `.hidden` unconditionally and uses the
 hardware-keyboard path. That check reads scene shape (`height < width`) rather
 than size classes, because full-screen iPads report regular width and regular
-height in both orientations. iPad portrait then follows the same rules as
+height in both orientations. An iPad sheet temporarily hides the custom grid without changing the user’s selection. Otherwise iPad portrait follows the same rules as
 iPhone: user-hidden wins next, otherwise the persisted `KeyboardInputMode`
 selects the AgenTTY grid or the iOS software keyboard.
 

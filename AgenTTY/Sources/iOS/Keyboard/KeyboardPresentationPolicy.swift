@@ -14,7 +14,8 @@ enum KeyboardPresentationPolicy {
         idiom: UIUserInterfaceIdiom,
         sceneSize: CGSize,
         inputMode: KeyboardInputMode,
-        isHiddenByUser: Bool
+        isHiddenByUser: Bool,
+        isPresentingSheet: Bool
     ) -> KeyboardSurfaceMode {
         // iPad landscape keeps its existing hardware-keyboard path. Size classes
         // are useless here because full-screen iPads report regular/regular in
@@ -22,7 +23,7 @@ enum KeyboardPresentationPolicy {
         if idiom == .pad, sceneSize.width > 0, sceneSize.height > 0, sceneSize.height < sceneSize.width {
             return .hidden
         }
-        if isHiddenByUser {
+        if isHiddenByUser || (idiom == .pad && isPresentingSheet && inputMode == .custom) {
             return .hidden
         }
         return inputMode == .system ? .systemKeyboard : .customGrid
