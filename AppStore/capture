@@ -268,14 +268,14 @@ def stop():
     print(json.dumps({"stopped": stopped}))
 
 
-def app_store(displays, built_by_run):
+def app_store(displays, source):
     runtime = latest_runtime([APP_STORE_DISPLAYS[display] for display in displays])
     started = time.monotonic()
 
     def done(phase):
         print(f"{phase} done after {time.monotonic() - started:.0f} s", flush=True)
 
-    if not built_by_run:
+    if source == "build":
         build()
         done("build")
     for display in displays:
@@ -283,7 +283,7 @@ def app_store(displays, built_by_run):
         try:
             run("xcrun", "simctl", "bootstatus", udid, "-b")
             done(f"{display} boot")
-            if built_by_run:
+            if source == "artifact":
                 run(ROOT / "scripts/await-simulator-build", PRODUCTS)
                 done("build by another job")
             run("xcrun", "simctl", "install", udid, APP)
@@ -312,7 +312,10 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     app_store_parser = commands.add_parser("app-store", help="capture the App Store slides into .local/screenshots on fresh simulators")
     app_store_parser.add_argument("--display", choices=tuple(APP_STORE_DISPLAYS), help="the only display to capture; all when omitted")
-    app_store_parser.add_argument("--built-by-run", action="store_true", help="boot first and take the app from this workflow run's simulator-build artifact")
+    app_store_parser.set_defaults(source="build")
+    source = app_store_parser.add_mutually_exclusive_group()
+    source.add_argument("--built-by-run", dest="source", action="store_const", const="artifact", help="boot first and fetch this run's simulator-build")
+    source.add_argument("--built-locally", dest="source", action="store_const", const="local", help="use the app built earlier in this job")
     commands.add_parser("build", help="build the app that app-store captures")
     previews_parser = commands.add_parser(
         "previews", help="capture screens into .local/ui-previews in the warm simulator this Mac's apps share")
@@ -322,7 +325,7 @@ def main():
     commands.add_parser("stop", help="shut down the shared warm simulators")
     args = parser.parse_args()
     if args.command == "app-store":
-        app_store([args.display] if args.display else list(APP_STORE_DISPLAYS), args.built_by_run)
+        app_store([args.display] if args.display else list(APP_STORE_DISPLAYS), args.source)
     elif args.command == "build":
         build()
     elif args.command == "previews":

@@ -4,9 +4,14 @@ products="${1:?Name the build products directory to fill from this workflow run}
 staging="$(mktemp -d)"
 trap 'rm -rf "$staging"' EXIT
 run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-until [[ $(gh api "$run/artifacts?name=simulator-build" --jq .total_count) =~ ^[1-9] ]]; do
-  build=$(gh api "$run/jobs?per_page=100" --jq '.jobs[] | select(.name == "ios-build") | .conclusion // empty') || build=
-  [[ -z $build || $build == success ]] || { echo "ios-build ended with $build, so there is nothing to run." >&2; exit 1; }
+while true; do
+  build=$(gh api "$run/jobs?per_page=100" --jq '.jobs[] | select(.name == "ios-build") | .conclusion // "pending"')
+  available=$(gh api "$run/artifacts?name=simulator-build" --jq 'any(.artifacts[]; .expired == false)')
+  [[ "$available" == true ]] && break
+  if [[ "$build" != pending ]]; then
+    echo "No usable simulator-build artifact (ios-build: ${build:-missing}). Rerun ios-build and its consumers in this run." >&2
+    exit 1
+  fi
   sleep 15
 done
 gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name simulator-build --dir "$staging"
