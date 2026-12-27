@@ -2684,6 +2684,8 @@ pub struct InternalLiveActivityRequest {
     pub event: LiveActivityEvent,
     pub timestamp: i64,
     pub content_state: Value,
+    pub priority: Option<u8>,
+    pub relevance_score: Option<u8>,
     pub stale_date: Option<i64>,
     pub dismissal_date: Option<i64>,
     pub alert: Option<InternalLiveActivityAlert>,
@@ -2773,6 +2775,9 @@ impl InternalLiveActivityRequest {
             return Err(InternalRequestValidationError::NonPositiveTimestamp(
                 TimestampField::DismissalDate,
             ));
+        }
+        if !matches!(self.priority, None | Some(5 | 10)) {
+            return Err(InternalRequestValidationError::InvalidLiveActivityPriority);
         }
         if !self.content_state.is_object() {
             return Err(InternalRequestValidationError::ContentStateMustBeObject);
@@ -3061,6 +3066,8 @@ pub enum InternalRequestValidationError {
     NonPositiveTimestamp(TimestampField),
     #[error("content_state must be a JSON object")]
     ContentStateMustBeObject,
+    #[error("priority must be 5 or 10")]
+    InvalidLiveActivityPriority,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

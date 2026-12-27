@@ -86,6 +86,12 @@ They include:
 - `POST /v1/internal/location`
 - `POST /v1/internal/voip`
 
+The live activity endpoint accepts an optional numeric `priority` (5 or 10,
+default 10) for the APNs header and an optional `relevance_score` (0–255)
+for `aps.relevance-score`. Check `capabilities.live_activity_priority` and
+`capabilities.live_activity_relevance_score` on `/healthz` before sending
+the corresponding fields to older deployments.
+
 The location endpoint derives the APNs topic as `<bundle-id>.location-query`,
 sets push type `location`, requires an explicit expiration, and reserves `aps`
 for the broker-generated empty dictionary. Callers provide only their typed

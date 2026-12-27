@@ -31,6 +31,7 @@ pub struct ApnsPushRequest {
     pub device_token: String,
     pub topic: String,
     pub push_type: PushType,
+    pub priority: u8,
     pub collapse_id: Option<String>,
     pub expiration: Option<i64>,
     pub payload: Value,
@@ -47,6 +48,7 @@ impl ApnsPushRequest {
             device_token: request.device_token.into_inner(),
             topic: format!("{}.voip", request.bundle_id),
             push_type: PushType::Voip,
+            priority: 10,
             collapse_id: None,
             // A ring is ephemeral: APNs must never store it for later delivery.
             expiration: Some(0),
@@ -71,6 +73,7 @@ impl ApnsPushRequest {
             device_token: device.apns_token,
             topic: device.bundle_id,
             push_type: PushType::Alert,
+            priority: 10,
             collapse_id: None,
             expiration: None,
             payload: build_notification_payload(&notification),
@@ -100,6 +103,7 @@ impl ApnsPushRequest {
             device_token: device_token.into_inner(),
             topic: topic.into_inner(),
             push_type: PushType::Alert,
+            priority: 10,
             collapse_id: collapse_id.map(NonEmptyString::into_inner),
             expiration: None,
             payload: build_internal_alert_payload_parts(
@@ -128,6 +132,8 @@ impl ApnsPushRequest {
             event,
             timestamp,
             content_state,
+            priority,
+            relevance_score,
             stale_date,
             dismissal_date,
             alert,
@@ -139,12 +145,14 @@ impl ApnsPushRequest {
             device_token: device_token.into_inner(),
             topic,
             push_type: PushType::LiveActivity,
+            priority: priority.unwrap_or(10),
             collapse_id: None,
             expiration: None,
             payload: build_live_activity_payload_parts(
                 event,
                 timestamp,
                 content_state,
+                relevance_score,
                 stale_date,
                 dismissal_date,
                 alert,
@@ -171,6 +179,7 @@ impl ApnsPushRequest {
             device_token: device_token.into_inner(),
             topic,
             push_type: PushType::Location,
+            priority: 10,
             collapse_id: None,
             expiration: Some(expiration),
             payload: build_location_payload(custom_data),
@@ -300,7 +309,7 @@ impl PushSender for ApnsPushSender {
                 .header("authorization", format!("bearer {token}"))
                 .header("apns-topic", &request.topic)
                 .header("apns-push-type", request.push_type.as_str())
-                .header("apns-priority", "10")
+                .header("apns-priority", request.priority.to_string())
                 .json(&request.payload);
 
             if let Some(collapse_id) = request.collapse_id.as_ref() {
@@ -463,6 +472,7 @@ fn build_live_activity_payload_parts(
     event: crate::models::LiveActivityEvent,
     timestamp: i64,
     content_state: Value,
+    relevance_score: Option<u8>,
     stale_date: Option<i64>,
     dismissal_date: Option<i64>,
     alert: Option<crate::models::InternalLiveActivityAlert>,
@@ -471,6 +481,9 @@ fn build_live_activity_payload_parts(
     aps.insert("timestamp".to_owned(), Value::from(timestamp));
     aps.insert("event".to_owned(), Value::String(event.as_str().to_owned()));
     aps.insert("content-state".to_owned(), content_state);
+    if let Some(score) = relevance_score {
+        aps.insert("relevance-score".to_owned(), Value::from(score));
+    }
     if let Some(stale_date) = stale_date {
         aps.insert("stale-date".to_owned(), Value::from(stale_date));
     }
