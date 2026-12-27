@@ -225,7 +225,7 @@ final class TerminalBridge {
     private var didLogFirstKeyboardWrite = false
     private var isDirectionalPadCursorStyleActive = false
     static let maxTmuxShellCount = 10
-    private var shellSwipeRevision = 0
+    private var shellSelectionRevision = 0
     private var tmuxShellSwipeInFlight: Bool { !queuedTmuxShellSwipes.isEmpty }
     private var queuedTmuxShellSwipes: [TerminalShellSwipeDirection] = []
     private var pendingShortcutShellCommands: [AgenTTYPendingShortcutShellCommand] = []
@@ -528,10 +528,10 @@ final class TerminalBridge {
         guard hostConnectionPhase.allowsHostInteraction, !tmuxShellSwipeInFlight, let ssh else { return nil }
         let expectedID = lastPublishedShellStateSignature?.activePaneID
         let timeout = interactiveTmuxCommandTimeout
-        let swipe = shellSwipeRevision
+        let selectionRevision = shellSelectionRevision
         let lookup = Task<SSHClientSession.DictationPane?, Never> { [weak self] in
             guard case .success(let output) = await ssh.runCommand(SSHClientSession.DictationPane.lookup, timeout: timeout),
-                  self?.shellSwipeRevision == swipe,
+                  let self, !self.tmuxShellSwipeInFlight, self.shellSelectionRevision == selectionRevision,
                   let pane = SSHClientSession.DictationPane(output),
                   expectedID == nil || expectedID == pane.id else { return nil }
             return pane
@@ -572,16 +572,12 @@ final class TerminalBridge {
     }
 
     func insertClipboardText(_ text: String, fallbackBytes: [UInt8]) {
-        guard !text.isEmpty else { return }
-        guard let ssh else {
-            sendFallbackBytes(fallbackBytes)
-            return
-        }
+        guard !text.isEmpty, let ssh else { return }
 
         Task { [weak self] in
             let command = SSHClientSession.tmuxPasteCommand(for: text, target: .session)
             if case .failure = await ssh.runCommand(command) {
-                self?.sendFallbackBytes(fallbackBytes)
+                self?.sendFallbackBytes(fallbackBytes, for: ssh)
             }
         }
     }
@@ -607,7 +603,6 @@ final class TerminalBridge {
         guard !imagePayloads.isEmpty else { return }
         guard let ssh else {
             EsmaLog.terminal.error("clipboard image insert failed: ssh unavailable")
-            sendFallbackBytes(fallbackBytes)
             return
         }
 
@@ -688,7 +683,7 @@ final class TerminalBridge {
 
             guard uploadedCount > 0 else {
                 EsmaLog.terminal.error("clipboard image batch upload failed count=\(failedCount)")
-                self.sendFallbackBytes(fallbackBytes)
+                self.sendFallbackBytes(fallbackBytes, for: ssh)
                 return
             }
 
@@ -702,7 +697,6 @@ final class TerminalBridge {
         guard !fileProviders.isEmpty else { return }
         guard let ssh else {
             EsmaLog.terminal.error("clipboard file insert failed: ssh unavailable")
-            sendFallbackBytes(fallbackBytes)
             return
         }
 
@@ -767,11 +761,7 @@ final class TerminalBridge {
 
             guard !uploadedRemotePaths.isEmpty else {
                 EsmaLog.terminal.error("clipboard file batch upload failed count=\(failedCount)")
-                guard self.connectionGeneration == generation,
-                      self.ssh === activeSSH else {
-                    return
-                }
-                self.sendFallbackBytes(fallbackBytes)
+                self.sendFallbackBytes(fallbackBytes, for: activeSSH)
                 return
             }
 
@@ -826,7 +816,7 @@ final class TerminalBridge {
             sendTmuxShellSwipe(next, using: ssh)
             return
         }
-        shellSwipeRevision &+= 1
+        shellSelectionRevision &+= 1
         terminalInboundDataRouter.setSwipeNotifyActive(false)
         tmuxShellSwipesDidEnd?()
         if shouldPollShellState {
@@ -1778,11 +1768,12 @@ final class TerminalBridge {
             EsmaLog.terminal.error("selectTmuxWindow failed: ssh unavailable")
             return
         }
+        shellSelectionRevision &+= 1
         let command = Self.tmuxSelectWindowCommand(windowID: windowId)
         let timeout = interactiveTmuxCommandTimeout
         Task { [weak self] in
             let result = await ssh.runCommand(command, timeout: timeout)
-            guard let self else { return }
+            guard let self, self.ssh === ssh else { return }
             if case .success = result {
                 EsmaLog.terminal.info("selectTmuxWindow succeeded windowId=\(windowId)")
             } else {
@@ -1799,6 +1790,7 @@ final class TerminalBridge {
             return
         }
 
+        shellSelectionRevision &+= 1
         let command = Self.tmuxCreateWindowAndSelectCommand(
             reuseRightmostWorkingDirectory: NewShellWorkingDirectorySetting.persistedValue()
         )
@@ -1854,6 +1846,7 @@ final class TerminalBridge {
         }
 
         pendingShortcutShellCommands.removeFirst()
+        shellSelectionRevision &+= 1
         shortcutShellCommandExecution = request
         let command = Self.tmuxCreateWindowAndRunCommand(
             request.command,
@@ -1910,9 +1903,9 @@ final class TerminalBridge {
         }
     }
 
-    private func sendFallbackBytes(_ bytes: [UInt8]) {
-        guard !bytes.isEmpty else { return }
-        ssh?.send(Data(bytes))
+    private func sendFallbackBytes(_ bytes: [UInt8], for session: SSHClientSession) {
+        guard ssh === session, !bytes.isEmpty else { return }
+        session.send(Data(bytes))
     }
 
     private static func remoteClipboardImagePath(preferredExtension: String) -> String {
@@ -2222,7 +2215,7 @@ final class TerminalBridge {
             shellPollTicksSinceLineCountRefresh = 0
         }
 
-        let swipeRevision = shellSwipeRevision
+        let selectionRevision = shellSelectionRevision
         let command = includeLineCounts ? Self.tmuxListWindowsWithLineCountsCommand : Self.tmuxListWindowsCommand
         let timeout = interactiveTmuxCommandTimeout
         Task { [weak self] in
@@ -2231,7 +2224,7 @@ final class TerminalBridge {
 
             switch result {
             case .success(let output):
-                guard !self.tmuxShellSwipeInFlight, self.shellSwipeRevision == swipeRevision else { break }
+                guard !self.tmuxShellSwipeInFlight, self.shellSelectionRevision == selectionRevision else { break }
                 if includeLineCounts {
                     let windows = Self.parseTmuxWindowStatesWithLineCounts(from: output)
                     self.publishShellState(from: windows)
