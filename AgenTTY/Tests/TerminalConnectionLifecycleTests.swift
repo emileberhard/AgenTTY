@@ -33,107 +33,27 @@ struct TerminalConnectionLifecycleTests {
         #expect(attempts == 2)
     }
 
-    @Test
-    func willResignActiveBeginsWarmHoldWhenLiveTransportExists() {
-        let state = AgenTTYConnectionLifecycleState(
-            hasActiveConnectionTarget: true,
-            hasLiveTransport: true,
-            hasPendingConnectionWork: false,
-            hasRecoveryRequest: false,
-            isShuttingDown: false
-        )
-
-        #expect(AgenTTYConnectionLifecyclePolicy.action(for: .willResignActive, state: state) == .beginBackgroundWarmHold)
+    @Test(arguments: [
+        (AgenTTYConnectionLifecycleEvent.willResignActive, state(live: true), AgenTTYConnectionLifecycleAction.beginBackgroundWarmHold),
+        (.didEnterBackground, state(live: true), .beginBackgroundWarmHold),
+        (.didEnterBackground, state(pending: true), .beginBackgroundWarmHold),
+        (.didEnterBackground, state(), .none),
+        (.didBecomeActive, state(), .reconnectActiveHost),
+        (.didBecomeActive, state(live: true), .verifyTransportLiveness),
+        (.didBecomeActive, state(target: false), .none),
+        (.didBecomeActive, state(recovery: true), .none),
+    ])
+    func lifecycle(event: AgenTTYConnectionLifecycleEvent, state: AgenTTYConnectionLifecycleState, expected: AgenTTYConnectionLifecycleAction) {
+        #expect(AgenTTYConnectionLifecyclePolicy.action(for: event, state: state) == expected)
     }
 
-    @Test
-    func backgroundBeginsWarmHoldWhenLiveTransportExists() {
-        let state = AgenTTYConnectionLifecycleState(
-            hasActiveConnectionTarget: true,
-            hasLiveTransport: true,
-            hasPendingConnectionWork: false,
-            hasRecoveryRequest: false,
+    private static func state(target: Bool = true, live: Bool = false, pending: Bool = false, recovery: Bool = false) -> AgenTTYConnectionLifecycleState {
+        .init(
+            hasActiveConnectionTarget: target,
+            hasLiveTransport: live,
+            hasPendingConnectionWork: pending,
+            hasRecoveryRequest: recovery,
             isShuttingDown: false
         )
-
-        #expect(AgenTTYConnectionLifecyclePolicy.action(for: .didEnterBackground, state: state) == .beginBackgroundWarmHold)
-    }
-
-    @Test
-    func backgroundBeginsWarmHoldWhenReconnectWorkIsPending() {
-        let state = AgenTTYConnectionLifecycleState(
-            hasActiveConnectionTarget: true,
-            hasLiveTransport: false,
-            hasPendingConnectionWork: true,
-            hasRecoveryRequest: false,
-            isShuttingDown: false
-        )
-
-        #expect(AgenTTYConnectionLifecyclePolicy.action(for: .didEnterBackground, state: state) == .beginBackgroundWarmHold)
-    }
-
-    @Test
-    func backgroundDoesNothingWhenNoConnectionWorkExists() {
-        let state = AgenTTYConnectionLifecycleState(
-            hasActiveConnectionTarget: true,
-            hasLiveTransport: false,
-            hasPendingConnectionWork: false,
-            hasRecoveryRequest: false,
-            isShuttingDown: false
-        )
-
-        #expect(AgenTTYConnectionLifecyclePolicy.action(for: .didEnterBackground, state: state) == .none)
-    }
-
-    @Test
-    func foregroundReconnectsActiveHostWhenNothingIsRunning() {
-        let state = AgenTTYConnectionLifecycleState(
-            hasActiveConnectionTarget: true,
-            hasLiveTransport: false,
-            hasPendingConnectionWork: false,
-            hasRecoveryRequest: false,
-            isShuttingDown: false
-        )
-
-        #expect(AgenTTYConnectionLifecyclePolicy.action(for: .didBecomeActive, state: state) == .reconnectActiveHost)
-    }
-
-    @Test
-    func foregroundVerifiesLivenessWhenTransportLooksAlive() {
-        let state = AgenTTYConnectionLifecycleState(
-            hasActiveConnectionTarget: true,
-            hasLiveTransport: true,
-            hasPendingConnectionWork: false,
-            hasRecoveryRequest: false,
-            isShuttingDown: false
-        )
-
-        #expect(AgenTTYConnectionLifecyclePolicy.action(for: .didBecomeActive, state: state) == .verifyTransportLiveness)
-    }
-
-    @Test
-    func foregroundDoesNotReconnectWithoutActiveHost() {
-        let state = AgenTTYConnectionLifecycleState(
-            hasActiveConnectionTarget: false,
-            hasLiveTransport: false,
-            hasPendingConnectionWork: false,
-            hasRecoveryRequest: false,
-            isShuttingDown: false
-        )
-
-        #expect(AgenTTYConnectionLifecyclePolicy.action(for: .didBecomeActive, state: state) == .none)
-    }
-
-    @Test
-    func foregroundDoesNotReconnectWhenRecoveryIsAlreadyRequired() {
-        let state = AgenTTYConnectionLifecycleState(
-            hasActiveConnectionTarget: true,
-            hasLiveTransport: false,
-            hasPendingConnectionWork: false,
-            hasRecoveryRequest: true,
-            isShuttingDown: false
-        )
-
-        #expect(AgenTTYConnectionLifecyclePolicy.action(for: .didBecomeActive, state: state) == .none)
     }
 }
