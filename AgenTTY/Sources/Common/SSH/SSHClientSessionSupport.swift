@@ -105,7 +105,7 @@ extension SSHClientSession {
     }
 
     nonisolated struct DictationPane: Sendable {
-        static let lookup = "\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) display-message -p -t \(AgenTTYConnection.tmuxSessionName): '#{pane_id}:#{pane_pid}'"
+        static let lookup = "\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) display-message -p -t '=\(AgenTTYConnection.tmuxSessionName):' '#{pane_id}:#{pane_pid}'"
         let id: Int
         private let pid: Int
 
@@ -118,8 +118,10 @@ extension SSHClientSession {
             self.pid = pid
         }
 
+        var identity: String { "%\(id):\(pid)" }
+
         var check: String {
-            #"[ "$(\#(Self.lookup))" = "%\#(id):\#(pid)" ] || exit 1"#
+            #"[ "$(\#(Self.lookup))" = "\#(identity)" ] || exit 1"#
         }
     }
 
@@ -130,28 +132,27 @@ extension SSHClientSession {
 
     nonisolated static func tmuxPasteCommand(for text: String, target: PasteTarget) -> String {
         let encodedText = shellSingleQuoted(Data(text.utf8).base64EncodedString())
-        let tmuxCommand = AgenTTYHostRuntime.tmuxWrapperShellLiteral
-        let destination: String
-        let check: String
+        let session = "=\(AgenTTYConnection.tmuxSessionName):"
+        let buffer = "agentty-\(UUID().uuidString)"
+        let writable = "#{==:#{session_name}:#{pane_input_off}:#{pane_dead},\(AgenTTYConnection.tmuxSessionName):0:0}"
+        let condition: String
         switch target {
         case .session:
-            destination = AgenTTYConnection.tmuxSessionName
-            check = ""
+            condition = writable
         case .dictation(let pane):
-            destination = "%\(pane.id)"
-            check = pane.check
+            condition = "#{&&:#{==:#{pane_id}:#{pane_pid},\(pane.identity)},\(writable)}"
         }
+        let paste = """
+        if-shell -F -t \(session) '#{pane_in_mode}' 'send-keys -X -t \(session) cancel' ; \
+        paste-buffer -p -b \(buffer) -t \(session) ; display-message -p pasted
+        """
         return """
-set -e
-\(check)
-\(tmuxCommand) if-shell -F -t \(destination) '#{pane_in_mode}' 'send-keys -X -t \(destination) cancel' ''
-trap '\(tmuxCommand) delete-buffer -b agentty-$$ 2>/dev/null || true' EXIT
-trap 'exit 1' HUP INT TERM
-printf %s \(encodedText) | { base64 --decode 2>/dev/null || base64 -d 2>/dev/null || base64 -D; } | \(tmuxCommand) load-buffer -b agentty-$$ -
-\(check)
-\(tmuxCommand) paste-buffer -p -d -b agentty-$$ -t \(destination)
-trap - EXIT
-"""
+        set -e
+        result="$(printf %s \(encodedText) | { base64 --decode 2>/dev/null || base64 -d 2>/dev/null || base64 -D; } | \
+        \(AgenTTYHostRuntime.tmuxWrapperShellLiteral) load-buffer -b \(buffer) - ';' \
+        if-shell -F -t '\(session)' '\(condition)' \(shellSingleQuoted(paste)) ';' delete-buffer -b \(buffer))"
+        [ "$result" = pasted ]
+        """
     }
 
     nonisolated static func remoteFileWriteCommand(

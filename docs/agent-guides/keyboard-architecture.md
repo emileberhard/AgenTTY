@@ -252,9 +252,11 @@ Model config is fail-fast: an invalid stored model or a provider without baked k
 **Insertion**: Arming starts a lookup of the active tmux pane ID and process ID on
 the current SSH generation alongside recording setup, independently of polling.
 Stop and an interruption that cannot resume both transcribe into that destination.
-Context capture and paste verify both IDs. The shell cleans up its named
-buffer on normal exit, hangup, interrupt or termination. If the destination changed or the paste
-is unconfirmed, the alert offers Copy. Dictation never retries as raw keystrokes.
+A swipe or window selection invalidates an outstanding lookup. Context capture and paste
+verify both IDs. A single tmux command queue loads the literal text, checks
+the active pane and input state, then pastes and deletes the named buffer or
+discards it. If the destination changed or the paste is unconfirmed, the alert
+offers Copy. Dictation never retries as raw keystrokes.
 
 ## Haptics
 
