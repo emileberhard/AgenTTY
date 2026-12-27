@@ -594,10 +594,7 @@ final class TerminalBridge {
     }
 
     private struct ClipboardImageUploadResult: Sendable {
-        let index: Int
-        let remotePath: String
-        let byteCount: Int
-        let preferredExtension: String
+        let plan: ClipboardImageUploadPlan
         let success: Bool
     }
 
@@ -636,13 +633,7 @@ final class TerminalBridge {
 
             let uploadImage: @Sendable (ClipboardImageUploadPlan) async -> ClipboardImageUploadResult = { uploadPlan in
                 guard !Task.isCancelled else {
-                    return ClipboardImageUploadResult(
-                        index: uploadPlan.index,
-                        remotePath: uploadPlan.remotePath,
-                        byteCount: uploadPlan.data.count,
-                        preferredExtension: uploadPlan.preferredExtension,
-                        success: false
-                    )
+                    return ClipboardImageUploadResult(plan: uploadPlan, success: false)
                 }
 
                 let result = await ssh.writeRemoteFile(
@@ -650,13 +641,7 @@ final class TerminalBridge {
                     remotePath: uploadPlan.remotePath,
                     executable: false
                 )
-                return ClipboardImageUploadResult(
-                    index: uploadPlan.index,
-                    remotePath: uploadPlan.remotePath,
-                    byteCount: uploadPlan.data.count,
-                    preferredExtension: uploadPlan.preferredExtension,
-                    success: (try? result.get()) != nil
-                )
+                return ClipboardImageUploadResult(plan: uploadPlan, success: (try? result.get()) != nil)
             }
 
             await withTaskGroup(of: ClipboardImageUploadResult.self) { group in
@@ -680,23 +665,23 @@ final class TerminalBridge {
                         }
                     }
 
-                    pendingResults[uploadResult.index] = uploadResult
+                    pendingResults[uploadResult.plan.index] = uploadResult
 
                     // Preserve clipboard order even when uploads finish out of order.
                     while let readyResult = pendingResults.removeValue(forKey: nextResultIndex) {
                         if readyResult.success {
-                            ssh.send(Self.bracketedPasteData(for: readyResult.remotePath))
+                            ssh.send(Self.bracketedPasteData(for: readyResult.plan.remotePath))
                             uploadedCount += 1
                             if let remotePathPasteEventDelayNanoseconds, nextResultIndex < uploadPlans.count - 1 {
                                 try? await Task.sleep(nanoseconds: remotePathPasteEventDelayNanoseconds)
                             }
                             EsmaLog.terminal.info(
-                                "clipboard image uploaded bytes=\(readyResult.byteCount) remote_path=\(readyResult.remotePath, privacy: .public)"
+                                "clipboard image uploaded bytes=\(readyResult.plan.data.count) remote_path=\(readyResult.plan.remotePath, privacy: .public)"
                             )
                         } else {
                             failedCount += 1
                             EsmaLog.terminal.error(
-                                "clipboard image upload failed extension=\(readyResult.preferredExtension, privacy: .public)"
+                                "clipboard image upload failed extension=\(readyResult.plan.preferredExtension, privacy: .public)"
                             )
                         }
                         nextResultIndex += 1
