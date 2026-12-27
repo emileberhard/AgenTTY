@@ -154,7 +154,7 @@ final class AgenTTYAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
                 .pushResponse,
                 context: traceContext,
                 fields: .response(
-                    action: NotificationTraceAction(response.actionIdentifier),
+                    action: response.actionIdentifier,
                     decision: .navigateWindow
                 )
             )
@@ -164,7 +164,7 @@ final class AgenTTYAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
             .pushResponse,
             context: traceContext,
             fields: .response(
-                action: NotificationTraceAction(response.actionIdentifier),
+                action: response.actionIdentifier,
                 decision: .noWindowNavigation
             )
         )

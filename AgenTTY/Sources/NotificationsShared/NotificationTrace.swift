@@ -51,28 +51,14 @@ enum NotificationTraceReason: String, Sendable {
     case activeWindowMatch = "active_window_match"
 }
 
-struct NotificationTraceAction: Equatable, Sendable {
-    let rawValue: String
-
-    init(_ rawValue: String) {
-        self.rawValue = rawValue
-    }
-}
-
 struct NotificationTraceFields: Equatable, Sendable {
-    let activeWindowID: Int?
-    let appState: NotificationTraceAppState?
-    let decision: NotificationTraceDecision?
-    let action: NotificationTraceAction?
-    let reason: NotificationTraceReason?
+    var activeWindowID: Int? = nil
+    var appState: NotificationTraceAppState? = nil
+    var decision: NotificationTraceDecision? = nil
+    var action: String? = nil
+    var reason: NotificationTraceReason? = nil
 
-    static let empty = NotificationTraceFields(
-        activeWindowID: nil,
-        appState: nil,
-        decision: nil,
-        action: nil,
-        reason: nil
-    )
+    static let empty = NotificationTraceFields()
 
     static func foreground(
         activeWindowID: Int?,
@@ -82,22 +68,17 @@ struct NotificationTraceFields: Equatable, Sendable {
         NotificationTraceFields(
             activeWindowID: activeWindowID,
             appState: appState,
-            decision: decision,
-            action: nil,
-            reason: nil
+            decision: decision
         )
     }
 
     static func response(
-        action: NotificationTraceAction,
+        action: String,
         decision: NotificationTraceDecision
     ) -> NotificationTraceFields {
         NotificationTraceFields(
-            activeWindowID: nil,
-            appState: nil,
             decision: decision,
-            action: action,
-            reason: nil
+            action: action
         )
     }
 
@@ -107,9 +88,6 @@ struct NotificationTraceFields: Equatable, Sendable {
     ) -> NotificationTraceFields {
         NotificationTraceFields(
             activeWindowID: activeWindowID,
-            appState: nil,
-            decision: nil,
-            action: nil,
             reason: reason
         )
     }
@@ -119,10 +97,7 @@ struct NotificationTraceFields: Equatable, Sendable {
         reason: NotificationTraceReason?
     ) -> NotificationTraceFields {
         NotificationTraceFields(
-            activeWindowID: nil,
-            appState: nil,
             decision: decision,
-            action: nil,
             reason: reason
         )
     }
@@ -221,7 +196,7 @@ nonisolated enum NotificationTraceLogger {
         let activeWindow = fields.activeWindowID.map(String.init) ?? "none"
         let appStateValue = fields.appState?.rawValue ?? "none"
         let decisionValue = fields.decision?.rawValue ?? "none"
-        let actionValue = sanitize(fields.action?.rawValue, defaultValue: "none")
+        let actionValue = sanitize(fields.action, defaultValue: "none")
         let reasonValue = fields.reason?.rawValue ?? "none"
 
         logger.notice(
