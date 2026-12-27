@@ -175,6 +175,9 @@ readable only by the publisher. Self-hosters set
 `AGENTTY_HOST_RUNTIME_PUBLIC_ROOT` to publish to their own static host instead.
 The publisher serializes publication, checks existing release bytes, uploads and
 verifies every payload before its manifest, and replaces `latest.json` last.
+If an earlier run published the candidate but never updated the pointer, a
+retry compares all manifest fields except the generation timestamp, reuses
+the published manifest bytes and verifies the entire release before proceeding.
 `latest.json` uses no-cache and release objects are immutable. The latest
 channel retains its current and 16 previous releases, and publication reports
 an error if the bucket exceeds 20 GiB. It no longer writes versioned releases;

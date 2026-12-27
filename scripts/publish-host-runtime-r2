@@ -42,7 +42,20 @@ def publish_release(version, directory):
     source = directory / 'releases' / version
     target = REMOTE + '/releases/' + version
     if remote_file(target + '/manifest.json'):
-        rclone('check', str(source), target)
+        candidate = source / 'manifest.json'
+        published = directory / 'published.json'
+        rclone('copyto', target + '/manifest.json', str(published))
+        expected = json.loads(candidate.read_bytes())
+        existing = json.loads(published.read_bytes())
+        timestamp = existing.get('generated_at') if isinstance(existing, dict) else None
+        if not isinstance(timestamp, str):
+            raise ValueError('Missing published runtime timestamp')
+        datetime.strptime(timestamp, '%Y-%m-%dT%H:%M:%SZ')
+        expected['generated_at'] = timestamp
+        if json.dumps(expected, sort_keys=True) != json.dumps(existing, sort_keys=True):
+            raise ValueError(f'Published runtime manifest differs for {version}')
+        published.replace(candidate)
+        rclone('check', '--download', str(source), target)
         return
     flags = ['--checksum', '--immutable', '--header-upload', 'Cache-Control: public, max-age=31536000, immutable']
     rclone(*flags, '--exclude', '/manifest.json', 'copy', str(source), target)
