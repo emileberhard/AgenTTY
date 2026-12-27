@@ -391,6 +391,19 @@ struct AgenTTYiOSApp: App {
         }
     }
 
+    private func updateSceneActivity(_ phase: ScenePhase) {
+        lifetimeAccessController.setSceneActive(phase == .active)
+        hostReachabilityMonitor.setSceneActive(phase == .active)
+        Task {
+            await analyticsClient.setSceneActive(
+                phase == .active,
+                accessState: lifetimeAccessController.analyticsAccessState,
+                savedHostCount: hostStore.hosts.count,
+                activeHostPresent: hostStore.activeHost != nil
+            )
+        }
+    }
+
     private var mainWindow: some View {
         AgenTTYMainWindowView(
             appDelegate: appDelegate,
@@ -416,32 +429,14 @@ struct AgenTTYiOSApp: App {
             appDelegate.shellState = shellState
             inputRouter.keyboardEncodingMode = keyboardEncodingMode
             inputRouter.lifetimeAccessController = lifetimeAccessController
-            lifetimeAccessController.setSceneActive(scenePhase == .active)
             hostReachabilityMonitor.updateHosts(hostStore.hosts)
-            hostReachabilityMonitor.setSceneActive(scenePhase == .active)
-            Task {
-                await analyticsClient.setSceneActive(
-                    scenePhase == .active,
-                    accessState: lifetimeAccessController.analyticsAccessState,
-                    savedHostCount: hostStore.hosts.count,
-                    activeHostPresent: hostStore.activeHost != nil
-                )
-            }
+            updateSceneActivity(scenePhase)
         }
         .task {
             await AgenTTYDictationLibrary.shared.activate()
         }
         .onChange(of: scenePhase) { _, newPhase in
-            lifetimeAccessController.setSceneActive(newPhase == .active)
-            hostReachabilityMonitor.setSceneActive(newPhase == .active)
-            Task {
-                await analyticsClient.setSceneActive(
-                    newPhase == .active,
-                    accessState: lifetimeAccessController.analyticsAccessState,
-                    savedHostCount: hostStore.hosts.count,
-                    activeHostPresent: hostStore.activeHost != nil
-                )
-            }
+            updateSceneActivity(newPhase)
             guard newPhase == .active else { return }
             Task { await lifetimeAccessController.refreshForForeground() }
         }
