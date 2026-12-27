@@ -128,22 +128,17 @@ export async function runPairCommand(
               throw new Error("Pairing cancelled before changing this host.");
             }
 
-            const pairingMetadataPromise = resolvePairingMetadata({
+            pairingMetadata = await resolvePairingMetadata({
               io,
               metadata: await hostMetadataPromise,
               tailscale: await tailscalePromise,
             });
-            const hostPublicKeysPromise = hostMetadataPromise.then((resolvedMetadata) =>
-              collectLocalSSHHostPublicKeys(
-                resolvedMetadata.port,
-                dependencies.execFileImpl
-              )
-            );
-
-            pairingMetadata = await pairingMetadataPromise;
             pairingMetadata = {
               ...pairingMetadata,
-              sshHostPublicKeys: await hostPublicKeysPromise,
+              sshHostPublicKeys: await collectLocalSSHHostPublicKeys(
+                pairingMetadata,
+                dependencies.execFileImpl
+              ),
             };
             const installResult = await installAuthorizedKey(status.publicKey, {
               homeDirectory: dependencies.homeDirectory,

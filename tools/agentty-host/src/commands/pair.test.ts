@@ -15,6 +15,7 @@ async function pair({
   tailscale,
   connectorError,
   blocked = false,
+  missingServer,
   username,
 }: {
   args?: string[];
@@ -22,6 +23,7 @@ async function pair({
   tailscale?: string;
   connectorError?: string;
   blocked?: boolean;
+  missingServer?: "darwin" | "linux";
   username?: string;
 } = {}) {
   const homeDirectory = await mkdtemp(join(tmpdir(), "pair-"));
@@ -54,7 +56,7 @@ async function pair({
       homeDirectory,
       env: { USER: "developer" },
       hostname: "agentty.local",
-      platform: "linux",
+      platform: missingServer ?? "linux",
       sleepImpl: async () => {},
       qrRenderer: async (payload) => {
         qrCodes.push(payload);
@@ -68,6 +70,8 @@ async function pair({
       },
       execFileImpl: async (command, argv) => {
         if (command === "ssh-keyscan") {
+          if (missingServer === "linux") throw new Error("raw command failure");
+          if (missingServer === "darwin") return { stdout: "" };
           return { stdout: "[127.0.0.1]:22 ssh-ed25519 AAAAHOSTKEY\n" };
         }
         if (command === "hostname") {
@@ -260,4 +264,15 @@ test("missing MagicDNS skips the question and keeps the local candidates", async
   assert.equal(result.body.uses_tailscale, false);
   assert.deepEqual(result.body.hostname_candidates, ["agentty.local", "agentty"]);
   assert.match(result.output, /MagicDNS/u);
+});
+
+test("an unavailable SSH server gives both ends recovery steps before installing a key", async () => {
+  for (const missingServer of ["darwin", "linux"] as const) {
+    const result = await pair({ args: ["--recommended"], missingServer });
+    assert.equal(result.exitCode, 1);
+    assert.match(result.error, /port 22/u);
+    assert.match(result.error, missingServer === "darwin" ? /Remote Login/u : /OpenSSH Server/u);
+    assert.equal(result.body.error_message, result.error.trim());
+    assert.deepEqual(result.files, []);
+  }
 });
