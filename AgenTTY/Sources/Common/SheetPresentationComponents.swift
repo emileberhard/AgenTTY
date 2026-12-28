@@ -228,6 +228,7 @@ struct SheetDestructiveActionButton: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.red)
                 Text("Delete")
+                    .foregroundStyle(AppTheme.primaryText)
                     .font(.subheadline.weight(.semibold))
             }
             .frame(maxWidth: .infinity, minHeight: 44)
