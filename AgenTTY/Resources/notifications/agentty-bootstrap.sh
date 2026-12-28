@@ -52,6 +52,9 @@ if ! "$tmux_cmd" has-session -t "$session_name" 2>/dev/null; then
   ls -t "$logs_dir"/shell-manifest-*.tsv 2>/dev/null | tail -n +21 | while IFS= read -r old_manifest; do
     rm -f "$old_manifest"
   done
+  find "$HOME/.agentty/state/shell-title" -mindepth 1 -maxdepth 1 -type d -mtime +30 2>/dev/null | while IFS= read -r title_dir; do
+    grep -q "^${title_dir##*/}[[:space:]]" "$logs_dir"/shell-manifest-*.tsv 2>/dev/null || rm -rf "$title_dir"
+  done
   "$tmux_cmd" start-server \; \
     set-environment -g PATH "$HOME/.agentty/bin:$PATH" \; \
     set-environment -g TERMINFO_DIRS "$TERMINFO_DIRS" \; \

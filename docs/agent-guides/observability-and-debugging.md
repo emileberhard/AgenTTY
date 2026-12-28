@@ -73,6 +73,8 @@ The host tools cap each operational log at 256 KiB and keep recent complete line
   `session_created` value matches column 1 of the manifest. mtime only updates on turn
   completion, so idle-but-open windows look stale — never use mtime to decide whether a
   window was open; use the manifest.
+  When the bootstrap starts a fresh server it deletes directories untouched for
+  30 days that no kept manifest names.
 - tmux server crashes on macOS hosts appear in `~/Library/Logs/DiagnosticReports/tmux-*.ips`.
   The managed tmux is built with `scripts/patches/tmux-3.6a-focus-null-session.patch` and
   `scripts/patches/tmux-3.6a-copy-mode-refresh-oy-clamp.patch`. Known signatures on
