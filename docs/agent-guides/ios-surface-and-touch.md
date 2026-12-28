@@ -257,14 +257,13 @@ All shared sheet components live in `SheetPresentationComponents.swift`. **Alway
 | `SheetDisclosureChevron` | Trailing chevron of a row that opens a detail screen. |
 | `SheetFormFieldRow<Field>` | Standard labeled text-field row for `List` forms. |
 | `SheetPickerRow<SelectionValue>` | Standard labeled picker row for `List` forms. |
-| `SheetDestructiveActionButton` | Red glass delete button. Use in detail views at `.large` detent. |
+| `SheetDestructiveActionButton` | Red glass delete button. Use as the last list section of a detail view. |
 
 **New sheet checklist:**
 1. Define a `Route: Hashable` enum (`case add`, `case edit(Item)`).
 2. Declare `@State private var nav = SheetNavigationCoordinator<Route>()`.
 3. In `body`: add `@Bindable var nav = nav`, bind `NavigationStack(path: $nav.path)`, apply `.presentationDetents([.medium, .large], selection: $nav.selectedDetent)` and `.sheetDetailNavigation(nav)`.
 4. All navigation entry points call `nav.navigate(to:)`.
-5. Pass `selectedDetent: $nav.selectedDetent` into detail views that show the delete button conditionally.
 
 ## Notifications
 

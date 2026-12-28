@@ -1,14 +1,12 @@
 import Foundation
 
 enum SSHKeyType: String, Codable, CaseIterable, Sendable {
+    /// Every other case is import-only. AgenTTY generates Ed25519 and nothing else.
     case ed25519
     case ecdsa256 = "ecdsa-256"
     case ecdsa384 = "ecdsa-384"
     case ecdsa521 = "ecdsa-521"
     case rsa
-
-    /// Every other case is import-only. AgenTTY generates Ed25519 and nothing else.
-    static let generatable: [SSHKeyType] = [.ed25519]
 
     var displayName: String {
         switch self {
