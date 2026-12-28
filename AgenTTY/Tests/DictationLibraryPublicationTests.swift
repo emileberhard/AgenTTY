@@ -13,9 +13,12 @@ struct DictationLibraryPublicationTests {
         let fixture = LibraryFixture()
         defer { fixture.cleanUp() }
         do {
-            let killed = fixture.library(try fixture.makeStore())
-            let capture = try await killed.prepare(backend: .relayMAITranscribe2)
-            try appendAudio(to: try #require(capture.writer))
+            let store = try fixture.makeStore()
+            _ = try await store.refresh()
+            let capabilities = try AgenTTYDictationLibrary.capabilities(backend: .relayMAITranscribe2)
+            let plan = try await store.makePlan(context: .terminal, capabilities: capabilities)
+            let writer = try await store.beginCapture(plan: plan)
+            try appendAudio(to: writer)
         }
 
         let store = try fixture.makeStore()
