@@ -15,13 +15,27 @@ environment its caller provides.
 
 ## Deployment Contract
 
-A production deployment needs:
-- a public backend base URL for app and host-helper clients
-- APNs signing credentials
-- backend storage path for SQLite
-- any companion-client bearer tokens
-- an llm-router origin and inference key for main-flavor MAI-Transcribe-2 dictation; the router owns the Azure credential and routing
-- a static artifact host for the latest host-runtime channel
+`services/backend/src/config.rs` reads every setting at startup and stops with
+the setting's name when one is missing or invalid. The deployment's offline
+candidate start therefore rejects a bad value before production changes.
+
+| Setting | Value |
+| --- | --- |
+| `AGENTTY_BACKEND_APNS_KEY_PATH`, `_APNS_KEY_ID`, `_APNS_TEAM_ID` | Required APNs signing credentials |
+| `AGENTTY_BACKEND_LLM_ROUTER_URL`, `_LLM_ROUTER_KEY` | Required llm-router origin and inference key; the router owns the Azure credential and routing |
+| `AGENTTY_BACKEND_PUBLIC_BASE_URL` | The address handed to apps and host connectors. Defaults to the official service, so a self-hosted backend must set it |
+| `AGENTTY_BACKEND_BIND_ADDRESS` | Default `127.0.0.1:5012` |
+| `AGENTTY_BACKEND_DATABASE_PATH` | Default `~/.agentty/backend.sqlite3` |
+| `AGENTTY_BACKEND_CONTROL_SOCKET_PATH` | Default `~/.agentty/backend-control/socket` |
+| `AGENTTY_BACKEND_REMOTECODER_TOKEN`, `_PINGBOOKS_TOKEN` | Optional companion-client bearer tokens |
+| `AGENTTY_BACKEND_APP_APPLE_ID`, `_LIFETIME_PRODUCT_ID` | App Store ID for signed admission and the lifetime product; unset admits nobody |
+| `AGENTTY_BACKEND_ANALYTICS_ALERT_DEVICE_ID`, `_ANALYTICS_ALERT_COOLDOWN_SECONDS` | Device that receives analytics alerts, and the pause between repeats (default six hours) |
+| `AGENTTY_BACKEND_INTERNAL_ANALYTICS_DEVICE_IDS`, `_INTERNAL_ANALYTICS_USER_KEY_HASHES` | Comma-separated devices and users left out of alerts |
+
+The older `AGENTTY_NOTIFY_RELAY_*` names and `~/.agentty/notify-relay.sqlite3`
+still work. [Public relay admission](#public-relay-admission-and-resource-ownership)
+covers the limits. The latest host-runtime channel also needs a static artifact
+host.
 
 The tag release's `backend` job deploys the tagged version to the Linux host
 before any client ships; `services/backend/deploy` holds the image, the forced
@@ -31,7 +45,7 @@ hosts.
 
 ## Host Runtime
 
-AgenTTY no longer bundles host runtime binaries in the app. The app fetches a manifest and platform-specific payload from the configured artifact host, verifies SHA-256, caches the bytes locally, and uploads them to the SSH host under `~/.agentty/`.
+The app fetches a manifest and platform-specific payload from the configured artifact host, verifies SHA-256, caches the bytes locally, and uploads them to the SSH host under `~/.agentty/`.
 
 Release runtimes are built by the tag workflow and attached to its GitHub
 release. The Dev/Exp latest channel is published from a Mac:
@@ -51,18 +65,8 @@ The backend owns the persistent control-channel liveness contract. It sends a We
 
 ## API Surface
 
-Public app/helper endpoints include:
-- `POST /v1/devices/register`
-- `POST /v1/relay-sessions`
-- `POST /v1/connectors/register`
-- `POST /v1/connectors/session-token`
-- `GET /v1/connectors/ws`
-- `GET /v1/connectors/sessions/{relay_session_id}/ws`
-- `POST /v1/ssh-relay-sessions`
-- `GET /v1/ssh-relay-sessions/{relay_session_id}/ws`
-- `POST /v1/notify`
-- `POST /v1/analytics/events`
-- `GET /healthz`
+`build_router` in `services/backend/src/api.rs` lists every route. Apps, host
+helpers and connectors use the public ones; `/healthz` reports the version.
 
 JSON routes reject a request with `{"detail": "...", "code": "..."}`. `detail`
 is written for the user; `code` is a stable machine value present only where
@@ -79,12 +83,8 @@ Apps before these codes treat every relay 403 as an offline connector, so a
 existing rejection, because installed apps map them.
 
 Internal companion-client endpoints accept only RemoteCoder and PingBooks, using env-configured bearer tokens.
-They include:
-
-- `POST /v1/internal/alert`
-- `POST /v1/internal/live-activity`
-- `POST /v1/internal/location`
-- `POST /v1/internal/voip`
+`/v1/internal/alert`, `live-activity`, `location` and `voip` each send one push
+type to the topics that caller may use.
 
 The live activity endpoint accepts an optional numeric `priority` (5 or 10,
 default 10) for the APNs header and an optional `relevance_score` (0–255)
@@ -109,6 +109,10 @@ not evidence of a ring, answer, or connected audio.
 ## Storage
 
 SQLite stores devices, relay sessions, relay hosts, connector credentials, SSH relay sessions, analytics users/events, and validation-failure diagnostics. Analytics validation diagnostics intentionally avoid raw hostnames, usernames, candidate addresses, and raw error text.
+
+Device IDs are lowercase at the relay boundary and in storage. `Database::open`
+turns on foreign keys, lowercases older rows and refuses to start if two rows
+would become the same device or an orphaned device reference remains.
 
 ### Startup retention
 
@@ -169,7 +173,7 @@ Anonymous QR creation is necessary before an app claims the code. It cannot auth
 
 Analytics authenticates before validating or writing durable diagnostics. Failure records retain at most 10,000 rows for 14 days, with bounded diagnostic fields. Normal analytics and existing device/grant data are preserved. The SQLite owner enforces a 512 MiB file cap and reports capacity failures for operator action; a database already exceeding that cap fails startup rather than silently growing. There were no historical traffic-byte counters to size bandwidth from. The initial dictation ceilings were checked against production aggregate weekly usage; no credentials or audio were exported.
 
-The internal RemoteCoder and PingBooks APNs contracts, topics and payloads remain caller-scoped. Their configured tokens must be at least 32 characters, are compared in constant time, and remain in the operator credential store. Public requests cannot select provider upstream URLs. Internal failures return generic errors without stack traces or credentials.
+The internal RemoteCoder and PingBooks APNs contracts, topics and payloads remain caller-scoped. Their configured tokens must have at least 32 characters and 8 different ones, are compared in constant time, and remain in the operator credential store. Public requests cannot select provider upstream URLs. Internal failures return generic errors without stack traces or credentials.
 
 ### Deployment
 
