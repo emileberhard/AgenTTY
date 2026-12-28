@@ -153,7 +153,6 @@ nonisolated struct AgenTTYHostRuntimeArtifactManifest: Decodable, Sendable {
 
 nonisolated struct AgenTTYResolvedHostRuntimeArtifacts: Sendable {
     let runtimeVersion: String
-    let hostPlatform: AgenTTYRemoteHostPlatform
     let tmuxData: Data
     let tmuxSHA256: String
     let notifyData: Data
@@ -250,15 +249,17 @@ actor AgenTTYHostRuntimeArtifactStore {
     ) async throws -> AgenTTYResolvedHostRuntimeArtifacts {
         let manifest = try await manifest(for: buildFlavor)
         let target = try manifest.target(for: hostPlatform)
-        async let tmuxData = binaryData(
-            named: "tmux",
-            descriptor: target.tmux,
+        async let tmuxData = artifactData(
+            relativePath: "tmux",
+            url: target.tmux.url,
+            expectedSHA256: target.tmux.sha256,
             runtimeVersion: manifest.runtimeVersion,
             hostPlatform: hostPlatform
         )
-        async let notifyData = binaryData(
-            named: "agentty-notify",
-            descriptor: target.agenttyNotify,
+        async let notifyData = artifactData(
+            relativePath: "agentty-notify",
+            url: target.agenttyNotify.url,
+            expectedSHA256: target.agenttyNotify.sha256,
             runtimeVersion: manifest.runtimeVersion,
             hostPlatform: hostPlatform
         )
@@ -272,9 +273,6 @@ actor AgenTTYHostRuntimeArtifactStore {
                 runtimeVersion: manifest.runtimeVersion,
                 hostPlatform: hostPlatform
             )
-            EsmaLog.terminal.info(
-                "host runtime terminfo fetched path=\(descriptor.relativePath, privacy: .public) runtime_version=\(manifest.runtimeVersion, privacy: .public) target=\(hostPlatform.rawValue, privacy: .public)"
-            )
             terminfoEntries.append(
                 AgenTTYResolvedHostRuntimeArtifactTerminfoEntry(
                     relativePath: descriptor.relativePath,
@@ -285,7 +283,6 @@ actor AgenTTYHostRuntimeArtifactStore {
         }
         return AgenTTYResolvedHostRuntimeArtifacts(
             runtimeVersion: manifest.runtimeVersion,
-            hostPlatform: hostPlatform,
             tmuxData: try await tmuxData,
             tmuxSHA256: target.tmux.sha256.lowercased(),
             notifyData: try await notifyData,
@@ -314,17 +311,13 @@ actor AgenTTYHostRuntimeArtifactStore {
     func hostConnectorData(
         for reference: AgenTTYHostConnectorArtifactReference
     ) async throws -> Data {
-        let data = try await artifactData(
+        try await artifactData(
             relativePath: "agentty-host-connector",
             url: reference.url,
             expectedSHA256: reference.sha256,
             runtimeVersion: reference.runtimeVersion,
             hostPlatform: reference.hostPlatform
         )
-        EsmaLog.terminal.info(
-            "host runtime binary fetched name=agentty-host-connector runtime_version=\(reference.runtimeVersion, privacy: .public) target=\(reference.hostPlatform.rawValue, privacy: .public)"
-        )
-        return data
     }
 
     private func manifest(
@@ -366,26 +359,6 @@ actor AgenTTYHostRuntimeArtifactStore {
         }
     }
 
-    private func binaryData(
-        named name: String,
-        descriptor: AgenTTYHostRuntimeArtifactBinaryDescriptor,
-        runtimeVersion: String,
-        hostPlatform: AgenTTYRemoteHostPlatform
-    ) async throws -> Data {
-        let data = try await artifactData(
-            relativePath: name,
-            url: descriptor.url,
-            expectedSHA256: descriptor.sha256,
-            runtimeVersion: runtimeVersion,
-            hostPlatform: hostPlatform
-        )
-
-        EsmaLog.terminal.info(
-            "host runtime binary fetched name=\(name, privacy: .public) runtime_version=\(runtimeVersion, privacy: .public) target=\(hostPlatform.rawValue, privacy: .public)"
-        )
-        return data
-    }
-
     private func artifactData(
         relativePath: String,
         url: URL,
@@ -413,6 +386,9 @@ actor AgenTTYHostRuntimeArtifactStore {
         guard isExpectedDigest(data, expectedHex: expectedSHA256) else {
             throw AgenTTYHostRuntimeArtifactError.checksumMismatch(name: relativePath)
         }
+        EsmaLog.terminal.info(
+            "host runtime artifact fetched name=\(relativePath, privacy: .public) runtime_version=\(runtimeVersion, privacy: .public) target=\(hostPlatform.rawValue, privacy: .public)"
+        )
 
         do {
             try writeAtomically(data, to: cacheURL)

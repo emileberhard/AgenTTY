@@ -136,7 +136,7 @@ struct KeyButton: View {
                 .clipped()
         } else {
             Text(displayLabel)
-                .font(.system(size: fontSize, weight: fontWeight, design: fontDesign))
+                .font(.system(size: fontSize, weight: fontWeight))
         }
     }
 
@@ -1119,13 +1119,6 @@ struct KeyButton: View {
         case .modifier: return .medium
         case .action: return .medium
         case .space: return .regular
-        }
-    }
-
-    private var fontDesign: Font.Design {
-        switch definition.style {
-        case .character, .space: return .default
-        case .modifier, .action: return .default
         }
     }
 

@@ -794,7 +794,6 @@ struct AgenTTYTests {
     func hostRuntimeIntegrityManifestIsStableAndUsesManagedRelativePaths() {
         let artifacts = AgenTTYResolvedHostRuntimeArtifacts(
             runtimeVersion: "2.8.4",
-            hostPlatform: .darwinArm64,
             tmuxData: Data("tmux".utf8),
             tmuxSHA256: "tmux-hash",
             notifyData: Data("notify".utf8),

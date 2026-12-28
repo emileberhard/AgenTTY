@@ -1,33 +1,6 @@
 import Foundation
 import UIKit
 
-private nonisolated struct AgenTTYAnalyticsQueuedEvent: Codable, Equatable, Sendable {
-    let eventID: String
-    let eventType: AgenTTYAnalyticsEventType
-    let occurredAtEpochSeconds: Int
-    let payloadVersion: Int?
-    let payload: AgenTTYAnalyticsJSONValue
-
-    enum CodingKeys: String, CodingKey {
-        case eventID = "event_id"
-        case eventType = "event_type"
-        case occurredAtEpochSeconds = "occurred_at_epoch_seconds"
-        case payloadVersion = "payload_version"
-        case payload
-    }
-}
-
-private nonisolated struct AgenTTYAnalyticsRequestContext: Sendable {
-    let deviceID: UUID
-    let deviceSecret: String
-    let identity: AgenTTYAnalyticsResolvedIdentity
-    let appVersion: String
-    let buildNumber: String
-    let flavor: AgenTTYAnalyticsFlavor
-    let platform: AgenTTYAnalyticsPlatform
-    let deviceContext: AgenTTYAnalyticsDeviceContext
-}
-
 private nonisolated struct AgenTTYAnalyticsAppSessionStart: Sendable {
     let sessionID: String
     let startedAt: Date
@@ -69,15 +42,12 @@ nonisolated struct AgenTTYAnalyticsValidationRejection: Sendable {
 }
 
 private nonisolated enum AgenTTYAnalyticsClientError: LocalizedError {
-    case invalidPayloadObject
     case invalidResponse
     case unauthorized
     case validationRejected(AgenTTYAnalyticsValidationRejection)
 
     var errorDescription: String? {
         switch self {
-        case .invalidPayloadObject:
-            "Failed to convert analytics payload into a JSON object."
         case .invalidResponse:
             "Invalid analytics backend response."
         case .unauthorized:
@@ -192,18 +162,20 @@ actor AgenTTYAnalyticsClient {
         self.currentAppSessionStart = nil
 
         let duration = dateProvider().timeIntervalSince(currentAppSessionStart.startedAt)
-        let event = AgenTTYAnalyticsAppSessionCompletedEvent(
-            appSessionID: currentAppSessionStart.sessionID,
-            durationSeconds: Self.durationSeconds(from: duration),
-            accessState: accessState,
-            savedHostCount: savedHostCount,
-            activeHostPresent: activeHostPresent,
-            hadPaywallVisible: currentAppSessionStart.hadPaywallVisible,
-            sshSessionCount: currentAppSessionStart.sshSessionCount,
-            readySSHSessionCount: currentAppSessionStart.readySSHSessionCount,
-            hadTerminalInput: currentAppSessionStart.hadTerminalInput
+        let payload = AgenTTYAnalyticsAppSessionCompletedPayload(
+            session: AgenTTYAnalyticsAppSessionInfoPayload(
+                id: currentAppSessionStart.sessionID,
+                durationSeconds: Self.durationSeconds(from: duration),
+                savedHostCount: savedHostCount,
+                activeHostPresent: activeHostPresent,
+                hadPaywallVisible: currentAppSessionStart.hadPaywallVisible,
+                sshSessionCount: currentAppSessionStart.sshSessionCount,
+                readySSHSessionCount: currentAppSessionStart.readySSHSessionCount,
+                hadTerminalInput: currentAppSessionStart.hadTerminalInput
+            ),
+            accessState: accessState
         )
-        await recordAppSessionCompleted(event)
+        await enqueueEvent(type: .appSessionCompleted, payload: payload)
         await flushPendingEvents()
     }
 
@@ -226,23 +198,6 @@ actor AgenTTYAnalyticsClient {
     private func stopForegroundFlushLoop() {
         foregroundFlushTask?.cancel()
         foregroundFlushTask = nil
-    }
-
-    func recordAppSessionCompleted(_ event: AgenTTYAnalyticsAppSessionCompletedEvent) async {
-        let payload = AgenTTYAnalyticsAppSessionCompletedPayload(
-            session: AgenTTYAnalyticsAppSessionInfoPayload(
-                id: event.appSessionID,
-                durationSeconds: event.durationSeconds,
-                savedHostCount: event.savedHostCount,
-                activeHostPresent: event.activeHostPresent,
-                hadPaywallVisible: event.hadPaywallVisible,
-                sshSessionCount: event.sshSessionCount,
-                readySSHSessionCount: event.readySSHSessionCount,
-                hadTerminalInput: event.hadTerminalInput
-            ),
-            accessState: event.accessState
-        )
-        await enqueueEvent(type: .appSessionCompleted, payload: payload)
     }
 
     func recordAccessStateSnapshot(_ event: AgenTTYAnalyticsAccessStateSnapshotEvent) async {
@@ -330,8 +285,8 @@ actor AgenTTYAnalyticsClient {
                 durationSeconds: Self.durationSeconds(from: event.duration),
                 wasReady: event.wasReady
             ),
-            host: makeHostReferencePayload(
-                hostID: event.hostID,
+            host: AgenTTYAnalyticsHostReferencePayload(
+                idHash: Self.hostIDHash(event.hostID),
                 savedHostCount: nil
             ),
             auth: AgenTTYAnalyticsSSHAuthPayload(mode: event.authMode),
@@ -356,7 +311,7 @@ actor AgenTTYAnalyticsClient {
 
         await loadOutboxIfNeeded()
         guard !outbox.isEmpty else { return }
-        guard let requestContext = await requestContextIfAvailable() else { return }
+        guard let emptyRequest = await emptyRequestIfAvailable() else { return }
 
         do {
             try await deviceIdentityEnsurer(AgenTTYRelayConfiguration.baseURL, urlSession)
@@ -372,7 +327,7 @@ actor AgenTTYAnalyticsClient {
         while !outbox.isEmpty {
             let batch = Array(outbox.prefix(Self.maximumBatchSize))
             do {
-                let flushedEvents = try await flushBatchWithValidationIsolation(batch, context: requestContext)
+                let flushedEvents = try await flushBatchWithValidationIsolation(batch, emptyRequest: emptyRequest)
                 try removeAndPersistFlushedEvents(flushedEvents)
                 didRetryUnauthorizedBatch = false
             } catch {
@@ -420,12 +375,12 @@ actor AgenTTYAnalyticsClient {
 
     private func flushBatchWithValidationIsolation(
         _ events: [AgenTTYAnalyticsQueuedEvent],
-        context: AgenTTYAnalyticsRequestContext,
+        emptyRequest: AgenTTYAnalyticsIngestRequest,
         originalBatch: [AgenTTYAnalyticsQueuedEvent]? = nil
     ) async throws -> [AgenTTYAnalyticsQueuedEvent] {
         let rootBatch = originalBatch ?? events
         do {
-            try await sendBatch(events, context: context)
+            try await sendBatch(events, emptyRequest: emptyRequest)
             return events
         } catch AgenTTYAnalyticsClientError.validationRejected(let rejection) {
             guard events.count > 1 else {
@@ -438,10 +393,10 @@ actor AgenTTYAnalyticsClient {
             let splitIndex = events.count / 2
             let left = Array(events[..<splitIndex])
             let right = Array(events[splitIndex...])
-            let flushedLeft = try await flushBatchWithValidationIsolation(left, context: context, originalBatch: rootBatch)
+            let flushedLeft = try await flushBatchWithValidationIsolation(left, emptyRequest: emptyRequest, originalBatch: rootBatch)
             let flushedRight: [AgenTTYAnalyticsQueuedEvent]
             do {
-                flushedRight = try await flushBatchWithValidationIsolation(right, context: context, originalBatch: rootBatch)
+                flushedRight = try await flushBatchWithValidationIsolation(right, emptyRequest: emptyRequest, originalBatch: rootBatch)
             } catch let partialError as AgenTTYAnalyticsPartialFlushError {
                 throw AgenTTYAnalyticsPartialFlushError(
                     flushedEvents: flushedLeft + partialError.flushedEvents,
@@ -584,7 +539,7 @@ actor AgenTTYAnalyticsClient {
         return identity
     }
 
-    private func requestContextIfAvailable() async -> AgenTTYAnalyticsRequestContext? {
+    private func emptyRequestIfAvailable() async -> AgenTTYAnalyticsIngestRequest? {
         guard let identity = await identityIfAvailable() else { return nil }
         let deviceIdentity = deviceIdentityProvider()
         let appVersion = appVersionOverride ?? bundle.infoDictionary?["CFBundleShortVersionString"] as? String
@@ -598,51 +553,32 @@ actor AgenTTYAnalyticsClient {
 
         let deviceContext = await currentDeviceContext()
 
-        return AgenTTYAnalyticsRequestContext(
-            deviceID: deviceIdentity.deviceID,
+        return AgenTTYAnalyticsIngestRequest(
+            deviceID: deviceIdentity.deviceID.uuidString.lowercased(),
             deviceSecret: deviceIdentity.deviceSecret,
-            identity: identity,
+            appTransactionID: identity.appTransactionID,
+            originalPurchaseDateEpochSeconds: identity.originalPurchaseDateEpochSeconds,
+            bundleID: identity.bundleID,
+            appTransactionEnvironment: identity.appTransactionEnvironment,
             appVersion: appVersion,
             buildNumber: buildNumber,
             flavor: .main,
             platform: .ios,
-            deviceContext: deviceContext
+            deviceContext: deviceContext,
+            events: []
         )
     }
 
     private func sendBatch(
         _ events: [AgenTTYAnalyticsQueuedEvent],
-        context: AgenTTYAnalyticsRequestContext
+        emptyRequest: AgenTTYAnalyticsIngestRequest
     ) async throws {
+        var body = emptyRequest
+        body.events = events
         let request = try AgenTTYRelayTransport.makeJSONRequest(
             baseURL: AgenTTYRelayConfiguration.baseURL,
             path: "v1/analytics/events",
-            body: AgenTTYAnalyticsIngestRequest(
-                deviceID: context.deviceID.uuidString.lowercased(),
-                deviceSecret: context.deviceSecret,
-                appTransactionID: context.identity.appTransactionID,
-                originalPurchaseDateEpochSeconds: context.identity.originalPurchaseDateEpochSeconds,
-                bundleID: context.identity.bundleID,
-                appTransactionEnvironment: context.identity.appTransactionEnvironment,
-                appVersion: context.appVersion,
-                buildNumber: context.buildNumber,
-                flavor: context.flavor,
-                platform: context.platform,
-                deviceContext: context.deviceContext,
-                events: try events.map { event in
-                    guard case .object = event.payload else {
-                        throw AgenTTYAnalyticsClientError.invalidPayloadObject
-                    }
-
-                    return AgenTTYAnalyticsRequestEvent(
-                        eventID: event.eventID,
-                        eventType: event.eventType,
-                        occurredAtEpochSeconds: event.occurredAtEpochSeconds,
-                        payloadVersion: event.payloadVersion,
-                        payload: event.payload
-                    )
-                }
-            )
+            body: body
         )
 
         let (data, response) = try await urlSession.data(for: request)
@@ -726,26 +662,17 @@ actor AgenTTYAnalyticsClient {
         return AgenTTYAnalyticsContextInfo(appSessionID: appSessionID)
     }
 
-    private func makeHostReferencePayload(
-        hostID: UUID,
-        savedHostCount: Int?
-    ) -> AgenTTYAnalyticsHostReferencePayload {
-        AgenTTYAnalyticsHostReferencePayload(
-            idHash: AgenTTYAnalyticsHashing.sha256Hex(hostID.uuidString.lowercased()),
-            savedHostCount: savedHostCount
-        )
+    private static func hostIDHash(_ hostID: UUID) -> String {
+        AgenTTYAnalyticsHashing.sha256Hex(hostID.uuidString.lowercased())
     }
 
     private func makeHostReferencePayload(
         hostID: UUID?,
         savedHostCount: Int?
     ) -> AgenTTYAnalyticsHostReferencePayload? {
-        let idHash = hostID.map { AgenTTYAnalyticsHashing.sha256Hex($0.uuidString.lowercased()) }
-        guard idHash != nil || savedHostCount != nil else {
-            return nil
-        }
+        guard hostID != nil || savedHostCount != nil else { return nil }
         return AgenTTYAnalyticsHostReferencePayload(
-            idHash: idHash,
+            idHash: hostID.map(Self.hostIDHash),
             savedHostCount: savedHostCount
         )
     }
