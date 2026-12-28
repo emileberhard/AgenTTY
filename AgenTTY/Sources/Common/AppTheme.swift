@@ -83,6 +83,10 @@ enum AppTheme {
     // MARK: - Accent
 
     static var accent: Color { Color(uiColor: palette.accent) }
+    static var accentForeground: Color {
+        let luminance = palette.accent.relativeLuminance + 0.05
+        return luminance / 0.05 >= 1.05 / luminance ? .black : .white
+    }
     static var destructiveKey: Color { Color(uiColor: palette.destructiveKey) }
     static var destructiveKeyPressed: Color { Color(uiColor: palette.destructiveKeyPressed) }
     static var processingKey: Color { Color(uiColor: palette.processingKey) }

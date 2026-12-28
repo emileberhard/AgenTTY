@@ -5,26 +5,18 @@ struct AgenTTYAccessGateView: View {
     @Environment(AgenTTYLifetimeAccessController.self) private var accessController
     let analyticsClient: AgenTTYAnalyticsClient
 
-    private static let usageFormatter: DateComponentsFormatter = {
-        let formatter = DateComponentsFormatter()
-        formatter.allowedUnits = [.hour, .minute]
-        formatter.unitsStyle = .full
-        formatter.maximumUnitCount = 2
-        return formatter
-    }()
-
     var body: some View {
         ScrollView {
             VStack(spacing: 28) {
                 VStack(spacing: 14) {
                     Image(systemName: "terminal")
                         .font(.system(size: 28, weight: .semibold))
-                        .foregroundStyle(AppTheme.darkModePrimaryText)
+                        .foregroundStyle(AppTheme.accentForeground)
                         .frame(width: 58, height: 58)
                         .background(AppTheme.accent.gradient, in: .rect(cornerRadius: 18, style: .continuous))
                         .accessibilityHidden(true)
 
-                    Text("Your free \(formattedUsage(AgenTTYTrialPolicy.usageLimit)) are used up")
+                    Text("Your free trial has ended")
                         .font(.title2.bold())
                         .foregroundStyle(AppTheme.primaryText)
 
@@ -64,6 +56,7 @@ struct AgenTTYAccessGateView: View {
                     accessController.purchaseButtonLabel,
                     isRunning: accessController.flowState == .purchasing
                 )
+                .foregroundStyle(AppTheme.accentForeground)
             }
             .buttonStyle(.glassProminent)
             .tint(AppTheme.accent)
@@ -122,11 +115,6 @@ struct AgenTTYAccessGateView: View {
                 AgenTTYAnalyticsPaywallEvent(stage: stage, accessState: accessState)
             )
         }
-    }
-
-    private func formattedUsage(_ interval: TimeInterval) -> String {
-        let sanitizedInterval = max(0, interval.rounded(.down))
-        return Self.usageFormatter.string(from: sanitizedInterval) ?? "0 minutes"
     }
 }
 

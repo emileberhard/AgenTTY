@@ -91,6 +91,7 @@ struct AutomaticHostSetupView: View {
                         openScanner()
                     } label: {
                         Label("Scan QR Code", systemImage: "qrcode.viewfinder")
+                            .foregroundStyle(AppTheme.accentForeground)
                             .font(.headline)
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
