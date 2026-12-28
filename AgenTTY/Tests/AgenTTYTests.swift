@@ -11,6 +11,10 @@ private struct TestTerminalClipboardPasteboard: TerminalClipboardPasteboard {
     var itemProviders: [any TerminalClipboardItemProvider]
     var hasStrings: Bool
     var string: String?
+
+    func loadString() async -> String? {
+        string
+    }
 }
 
 private struct TestTerminalClipboardItemProvider: TerminalClipboardItemProvider {
@@ -842,12 +846,17 @@ struct AgenTTYTests {
     func tmuxCommandBuildersUseBundledWrapperPath() throws {
         #expect(AgenTTYHostRuntime.tmuxWrapperRemotePath == "$HOME/.agentty/bin/tmux")
         #expect(TerminalBridge.tmuxListWindowsCommand.contains(AgenTTYHostRuntime.tmuxWrapperShellLiteral))
-        let pane = try #require(SSHClientSession.DictationPane("%0:2134\n"))
-        let paste = SSHClientSession.tmuxPasteCommand(for: "hello", target: .dictation(pane))
+        let pane = try #require(SSHClientSession.TerminalPane("%0:2134\n"))
+        let paste = SSHClientSession.tmuxPasteCommand(for: "hello", target: .activePane(pane))
         #expect(paste.contains(AgenTTYHostRuntime.tmuxWrapperShellLiteral))
         #expect(paste.contains("#{pane_id}:#{pane_pid}"))
         #expect(paste.contains("%0:2134"))
-        #expect(SSHClientSession.DictationPane("%0:") == nil)
+        #expect(SSHClientSession.TerminalPane("%0:") == nil)
+        #expect(paste.contains("paste-buffer -p -b"))
+        #expect(!paste.contains("-t %0"))
+        let attachment = SSHClientSession.tmuxPasteCommand(for: "/tmp/image.png", target: .pane(pane))
+        #expect(attachment.contains("-t %0"))
+        #expect(!attachment.contains("-t =\(AgenTTYConnection.tmuxSessionName):"))
     }
 
     @MainActor

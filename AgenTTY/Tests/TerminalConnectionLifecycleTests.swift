@@ -33,6 +33,50 @@ struct TerminalConnectionLifecycleTests {
         #expect(attempts == 2)
     }
 
+    @Test @MainActor
+    func droppedFlowIsDeadOnceItRetransmitsOverAReachablePath() async {
+        let result = await deadPath(reachable: true) { tick in
+            .init(unacknowledgedBytes: 90, retransmittedBytes: UInt64(tick / 6))
+        }
+        #expect(result.isDead)
+        #expect(result.ticks == 9)
+    }
+
+    @Test @MainActor
+    func busyHostUnreachableNetworkAndRecoveredFlowStayConnected() async {
+        let busy = await deadPath(reachable: true) { tick in
+            .init(unacknowledgedBytes: tick % 3 == 0 ? 0 : 90, retransmittedBytes: UInt64(tick))
+        }
+        let offline = await deadPath(reachable: false) { tick in
+            .init(unacknowledgedBytes: 90, retransmittedBytes: UInt64(tick))
+        }
+        let waitingToRetransmit = await deadPath(reachable: true) { _ in
+            .init(unacknowledgedBytes: 90, retransmittedBytes: 4)
+        }
+        let recovered = await deadPath(reachable: true) { tick in
+            .init(unacknowledgedBytes: tick < 8 ? 90 : 0, retransmittedBytes: UInt64(tick))
+        }
+        #expect(!busy.isDead)
+        #expect(!offline.isDead)
+        #expect(!waitingToRetransmit.isDead)
+        #expect(!recovered.isDead)
+    }
+
+    @MainActor
+    private func deadPath(
+        reachable: Bool,
+        sample: (Int) -> SSHDeadPathCheck.Sample
+    ) async -> (isDead: Bool, ticks: Int) {
+        var ticks = 0
+        let isDead = await SSHDeadPathCheck.waitUntilDead(
+            receivedData: { ticks >= 40 },
+            sample: { sample(ticks) },
+            connectTime: { reachable ? .milliseconds(20) : nil },
+            pause: { ticks += 1 }
+        )
+        return (isDead, ticks)
+    }
+
     @Test(arguments: [
         (AgenTTYConnectionLifecycleEvent.willResignActive, state(live: true), AgenTTYConnectionLifecycleAction.beginBackgroundWarmHold),
         (.didEnterBackground, state(live: true), .beginBackgroundWarmHold),

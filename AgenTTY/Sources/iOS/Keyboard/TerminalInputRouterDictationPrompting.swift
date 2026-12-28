@@ -19,7 +19,7 @@ extension TerminalInputRouter {
         let store = AgenTTYSharedDefaults.store
         if store.object(forKey: AgenTTYFeatureFlags.dictationAIStorageKey) != nil,
            !store.bool(forKey: AgenTTYFeatureFlags.dictationAIStorageKey) {
-            return "Enhanced dictation is turned off in Settings."
+            return "Dictation is turned off in Settings."
         }
         return "Dictation AI is disabled. Set \(AgenTTYFeatureFlags.dictationAIEnvironmentKey)=1 to enable it."
     }

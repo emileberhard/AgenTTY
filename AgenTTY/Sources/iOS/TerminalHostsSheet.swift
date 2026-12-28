@@ -10,52 +10,52 @@ enum HostsRoute: Hashable {
     case edit(AgenTTYHost)
 }
 
-enum HostSetupMethod: String, CaseIterable, Hashable {
-    case manual
+enum HostSetupMethod: CaseIterable, Hashable {
     case pairWithCommand
     case oneTimePassword
+    case manual
 
     var title: String {
         switch self {
-        case .manual:
-            "Manual Setup"
         case .pairWithCommand:
             "Automatic Setup"
         case .oneTimePassword:
             "Password Setup"
+        case .manual:
+            "Manual Setup"
         }
     }
 
     var subtitle: String {
         switch self {
-        case .manual:
-            "Enter the host details yourself and use a key the host already trusts."
         case .pairWithCommand:
-            "Run one command on the host, scan its QR code, and let AgenTTY finish the setup."
+            "Run one command on the host and scan its QR code."
         case .oneTimePassword:
-            "Use your password once to install a key, then switch the host to key auth."
+            "Sign in with your SSH password once to install a key."
+        case .manual:
+            "Enter the details and add your public key to the host yourself."
         }
     }
 
     var iconName: String {
         switch self {
-        case .manual:
-            "slider.horizontal.below.rectangle"
         case .pairWithCommand:
             "qrcode.viewfinder"
         case .oneTimePassword:
-            "lock.badge.clock"
+            "lock"
+        case .manual:
+            "square.and.pencil"
         }
     }
 
-    var accentColor: Color {
+    var route: HostsRoute {
         switch self {
-        case .manual:
-            .blue
         case .pairWithCommand:
-            .orange
+            .addAutomatic
         case .oneTimePassword:
-            .green
+            .addOneTimePassword
+        case .manual:
+            .addManual
         }
     }
 }
@@ -142,6 +142,14 @@ struct HostFormDraft: Hashable {
     var isPortValid: Bool {
         guard let parsedPort else { return false }
         return (1...65_535).contains(parsedPort)
+    }
+
+    var addressChangedBySaving: String? {
+        normalizedAddress.isEmpty || normalizedAddress == address ? nil : normalizedAddress
+    }
+
+    var portProblem: String? {
+        portText.isEmpty || isPortValid ? nil : "Enter a port from 1 to 65535."
     }
 
     var selectedPairingCandidate: AgenTTYResolvedPairingHostCandidate? {
@@ -234,22 +242,22 @@ struct HostListReachabilityProbeTarget: Hashable, Sendable {
     let port: Int
 }
 
-enum HostListReachabilityIndicatorState: Equatable, Sendable {
+enum HostReachabilityState: Equatable, Sendable {
     case checking
     case reachable
     case warning
     case unreachable
 
-    var displayText: String {
+    var title: String {
         switch self {
         case .checking:
-            "checking..."
+            "Checking…"
         case .reachable:
-            "online"
+            "Online"
         case .warning:
-            "unstable"
+            "Unstable"
         case .unreachable:
-            "offline"
+            "Offline"
         }
     }
 
@@ -269,7 +277,7 @@ enum HostListReachabilityIndicatorState: Equatable, Sendable {
         case .reachable:
             .green
         case .warning:
-            .yellow
+            .orange
         case .unreachable:
             .red
         }
@@ -283,7 +291,7 @@ struct HostListReachabilityTracker: Equatable, Sendable {
     private(set) var isChecking = true
     private(set) var lastFailureMessage: String?
 
-    var indicatorState: HostListReachabilityIndicatorState {
+    var indicatorState: HostReachabilityState {
         guard !isChecking, completedChecks > 0 else { return .checking }
         guard consecutiveFailures > 0 else { return .reachable }
         if hasSeenSuccess && consecutiveFailures == 1 {
@@ -310,61 +318,6 @@ struct HostListReachabilityTracker: Equatable, Sendable {
         consecutiveFailures &+= 1
         isChecking = false
         lastFailureMessage = message
-    }
-}
-
-enum HostReachabilityIndicatorState: Equatable, Sendable {
-    case checking
-    case reachable
-    case unreachable
-
-    var symbolName: String {
-        switch self {
-        case .checking, .reachable:
-            "antenna.radiowaves.left.and.right"
-        case .unreachable:
-            "antenna.radiowaves.left.and.right.slash"
-        }
-    }
-
-    var statusText: String {
-        switch self {
-        case .checking:
-            "Checking..."
-        case .reachable:
-            "Online"
-        case .unreachable:
-            "Offline"
-        }
-    }
-
-    var tint: Color {
-        switch self {
-        case .checking:
-            AppTheme.secondaryText
-        case .reachable:
-            .green
-        case .unreachable:
-            .yellow
-        }
-    }
-}
-
-extension HostReachabilityIndicatorState {
-    init(tracker: HostListReachabilityTracker?) {
-        guard let tracker else {
-            self = .checking
-            return
-        }
-
-        switch tracker.indicatorState {
-        case .checking:
-            self = .checking
-        case .reachable, .warning:
-            self = .reachable
-        case .unreachable:
-            self = .unreachable
-        }
     }
 }
 
@@ -397,7 +350,6 @@ func addAndSelectHost(_ draft: AgenTTYHostDraft, in hostStore: AgenTTYHostStore)
 @safe
 struct TerminalHostsSheet: View {
     @Environment(AgenTTYHostStore.self) private var hostStore
-    @Environment(AgenTTYSSHKeyStore.self) private var keyStore
     @Environment(AgenTTYHostReachabilityMonitor.self) private var reachabilityMonitor
     @Environment(TerminalInputRouter.self) private var inputRouter
 
@@ -500,8 +452,6 @@ struct TerminalHostsSheet: View {
         if hostStore.hosts.isEmpty {
             ContentUnavailableView {
                 Label("No Hosts", systemImage: "server.rack")
-            } description: {
-                Text("Add a host to get started.")
             } actions: {
                 Button("Add Host") { nav.navigate(to: .addSetupMethod) }
                     .buttonStyle(.borderedProminent)
@@ -513,7 +463,6 @@ struct TerminalHostsSheet: View {
                         Button { nav.navigate(to: .edit(host)) } label: {
                             HostCardRow(
                                 host: host,
-                                keyName: host.authentication.keyID.flatMap { keyStore.keyName(for: $0) },
                                 isActive: host.id == hostStore.activeHostID,
                                 reachabilityState: rowReachabilityState(for: host)
                             )
@@ -534,7 +483,7 @@ struct TerminalHostsSheet: View {
         }
     }
 
-    private func rowReachabilityState(for host: AgenTTYHost) -> HostListReachabilityIndicatorState {
+    private func rowReachabilityState(for host: AgenTTYHost) -> HostReachabilityState {
         if host.id == hostStore.activeHostID {
             switch inputRouter.hostConnectionPhase {
             case .connected:

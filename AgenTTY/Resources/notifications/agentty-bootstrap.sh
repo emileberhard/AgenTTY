@@ -32,11 +32,13 @@ if [ -z "${LC_CTYPE:-}" ]; then
   export LC_CTYPE="$LANG"
 fi
 
-for var in CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_MAX_OUTPUT_TOKENS CLAUDE_CODE_OAUTH_TOKEN; do
-  "$tmux_cmd" set-environment -gu "$var" >/dev/null 2>&1 || true
-done
-
-if ! "$tmux_cmd" has-session -t "$session_name" 2>/dev/null; then
+window_ids=''
+if ! window_ids="$("$tmux_cmd" \
+  set-environment -gu CLAUDECODE \; \
+  set-environment -gu CLAUDE_CODE_ENTRYPOINT \; \
+  set-environment -gu CLAUDE_CODE_MAX_OUTPUT_TOKENS \; \
+  set-environment -gu CLAUDE_CODE_OAUTH_TOKEN \; \
+  list-windows -t "$session_name" -F '#{window_id}' 2>/dev/null)"; then
   # A missing session at bootstrap means the tmux server is starting fresh —
   # either first use or a server death. Archive the previous shell manifest so
   # the shells that were open remain recoverable, and log the start.
@@ -63,42 +65,49 @@ if ! "$tmux_cmd" has-session -t "$session_name" 2>/dev/null; then
     new-session -d -s "$session_name" "$HOME/.agentty/bin/agentty-shell"
 fi
 
-"$tmux_cmd" set-environment -g PATH "$HOME/.agentty/bin:$PATH"
-"$tmux_cmd" set-environment -g TERMINFO_DIRS "$TERMINFO_DIRS"
-"$tmux_cmd" set-option -q -g default-command "$HOME/.agentty/bin/agentty-shell"
-"$tmux_cmd" set-option -q -g default-terminal "tmux-256color"
-"$tmux_cmd" set-environment -t "$session_name" PATH "$HOME/.agentty/bin:$PATH"
-"$tmux_cmd" set-environment -t "$session_name" TERMINFO_DIRS "$TERMINFO_DIRS"
-"$tmux_cmd" set-option -q -t "$session_name" default-command "$HOME/.agentty/bin/agentty-shell"
-"$tmux_cmd" set-option -q -t "$session_name" default-terminal "tmux-256color"
-"$tmux_cmd" set-option -q -t "$session_name" mouse on
-"$tmux_cmd" set-option -q -g -t "$session_name" focus-events on
-"$tmux_cmd" set-option -q -g -t "$session_name" status off
-"$tmux_cmd" bind-key -T copy-mode WheelUpPane send-keys -X -N 1 scroll-up
-"$tmux_cmd" bind-key -T copy-mode WheelDownPane send-keys -X -N 1 scroll-down
-"$tmux_cmd" bind-key -T copy-mode-vi WheelUpPane send-keys -X -N 1 scroll-up
-"$tmux_cmd" bind-key -T copy-mode-vi WheelDownPane send-keys -X -N 1 scroll-down
+set --
+for window_id in $window_ids; do
+  set -- "$@" \; set-window-option -q -t "$window_id" cursor-style blinking-bar
+done
+
+"$tmux_cmd" \
+  set-environment -g PATH "$HOME/.agentty/bin:$PATH" \; \
+  set-environment -g TERMINFO_DIRS "$TERMINFO_DIRS" \; \
+  set-option -q -g default-command "$HOME/.agentty/bin/agentty-shell" \; \
+  set-option -q -g default-terminal "tmux-256color" \; \
+  set-environment -t "$session_name" PATH "$HOME/.agentty/bin:$PATH" \; \
+  set-environment -t "$session_name" TERMINFO_DIRS "$TERMINFO_DIRS" \; \
+  set-option -q -t "$session_name" default-command "$HOME/.agentty/bin/agentty-shell" \; \
+  set-option -q -t "$session_name" default-terminal "tmux-256color" \; \
+  set-option -q -t "$session_name" mouse on \; \
+  set-option -q -g -t "$session_name" focus-events on \; \
+  set-option -q -g -t "$session_name" status off \; \
+  bind-key -T copy-mode WheelUpPane send-keys -X -N 1 scroll-up \; \
+  bind-key -T copy-mode WheelDownPane send-keys -X -N 1 scroll-down \; \
+  bind-key -T copy-mode-vi WheelUpPane send-keys -X -N 1 scroll-up \; \
+  bind-key -T copy-mode-vi WheelDownPane send-keys -X -N 1 scroll-down \; \
+  set-window-option -q -g -t "$session_name" cursor-style blinking-bar \; \
+  set-window-option -q -g -t "$session_name" mode-style "bg=colour8,fg=white" \; \
+  set-window-option -q -g -t "$session_name" copy-mode-position-format "" \
+  "$@"
+
 # refresh-from-pane crashes servers running a tmux binary without the
 # copy-mode oy-clamp patch (stale scroll offset against a re-cloned backing
 # screen underflows into a wild grid read). Servers outlive binary upgrades,
 # so unbind it on every connect rather than trusting the installed binary.
-"$tmux_cmd" unbind-key -T copy-mode r 2>/dev/null || true
-"$tmux_cmd" unbind-key -T copy-mode-vi r 2>/dev/null || true
-"$tmux_cmd" set-window-option -q -g -t "$session_name" cursor-style blinking-bar
-"$tmux_cmd" set-window-option -q -g -t "$session_name" mode-style "bg=colour8,fg=white"
-"$tmux_cmd" set-window-option -q -g -t "$session_name" copy-mode-position-format ""
-"$tmux_cmd" list-windows -t "$session_name" -F "#{window_id}" | while IFS= read -r window_id; do
-  "$tmux_cmd" set-window-option -q -t "$window_id" cursor-style blinking-bar
-done
-
+#
 # Keep ~/.agentty/state/shell-manifest.tsv current so a server crash leaves a
 # record of the open shells. run-shell -b keeps dumps off the server's command
 # loop; the helper writes atomically so a crash mid-dump cannot corrupt it.
 manifest_hook_command="run-shell -b \"$HOME/.agentty/bin/agentty-manifest\""
-for manifest_hook in window-linked window-unlinked client-attached client-detached session-window-changed; do
-  "$tmux_cmd" set-hook -g "$manifest_hook" "$manifest_hook_command" 2>/dev/null || true
-done
-"$HOME/.agentty/bin/agentty-manifest" 2>/dev/null || true
+"$tmux_cmd" \
+  unbind-key -T copy-mode r \; \
+  unbind-key -T copy-mode-vi r \; \
+  set-hook -g window-linked "$manifest_hook_command" \; \
+  set-hook -g window-unlinked "$manifest_hook_command" \; \
+  set-hook -g client-attached "$manifest_hook_command" \; \
+  set-hook -g client-detached "$manifest_hook_command" \; \
+  set-hook -g session-window-changed "$manifest_hook_command" 2>/dev/null || true
 
 attach_failure_count=0
 attach_rapid_loop_count=0

@@ -32,10 +32,55 @@ struct DictationInterruptionTests {
         #expect(!dictation.router.isDictationProcessing)
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func stoppingWhileTheMicrophoneOpensNeverRecords() async throws {
+        let capture = try FakeAudioCapture(onStart: {})
+        let router = makeRouter(capture: capture)
+
+        router.startDictation()
+        router.stopDictation()
+        while router.isDictationButtonActive { await Task.yield() }
+
+        #expect(!capture.isRecording)
+        #expect(!capture.isStopped)
+        #expect(router.dictationAlert == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: UInt64(1)...40)
+    func stoppingAlwaysClosesTheMicrophone(seed: UInt64) async throws {
+        let capture = try FakeAudioCapture(onStart: {})
+        let router = makeRouter(capture: capture)
+        var state = seed
+
+        for _ in 0..<12 {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            switch (state >> 33) % 6 {
+            case 0: router.startDictation()
+            case 1: router.stopDictation()
+            case 2: postInterruption(.began)
+            case 3: postInterruption(.ended, options: .shouldResume)
+            case 4: postInterruption(.ended)
+            default: for _ in 0..<50 { await Task.yield() }
+            }
+        }
+        router.stopDictation()
+        while router.isDictationCaptureActive { await Task.yield() }
+
+        #expect(!capture.isRecording)
+    }
+
     private func startDictation() async throws -> (router: TerminalInputRouter, capture: FakeAudioCapture) {
         let (started, startedContinuation) = AsyncStream.makeStream(of: Void.self)
         let capture = try FakeAudioCapture(onStart: { startedContinuation.yield() })
-        let router = TerminalInputRouter(
+        let router = makeRouter(capture: capture)
+        router.handleHardwareKey(action: .dictation, modifiers: [])
+        for await _ in started { break }
+        try #require(router.isDictationRecording)
+        return (router, capture)
+    }
+
+    private func makeRouter(capture: FakeAudioCapture) -> TerminalInputRouter {
+        TerminalInputRouter(
             audioSessionBoundary: FakeAudioSessionBoundary(),
             dictationLibrary: AgenTTYDictationLibrary(background: NoBackgroundExecution()) {
                 throw DictationLibraryError.invalidConfiguration
@@ -43,10 +88,6 @@ struct DictationInterruptionTests {
             dictationBackend: { .direct(.elevenLabsScribeV2) },
             makeAudioCapture: { _ in capture }
         )
-        router.handleHardwareKey(action: .dictation, modifiers: [])
-        for await _ in started { break }
-        try #require(router.isDictationRecording)
-        return (router, capture)
     }
 
     private func postInterruption(

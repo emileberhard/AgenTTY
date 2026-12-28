@@ -9,11 +9,11 @@ enum PairingQRCodeScannerError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unsupported:
-            "QR scanning is not supported on this device."
+            "This device can’t scan QR codes. Type the code instead."
         case .unavailable:
-            "QR scanning is currently unavailable. Check camera access and try again."
+            "The camera isn’t available. Allow camera access in Settings, or type the code instead."
         case .unreadableCode:
-            "The scanned QR code did not contain a valid AgenTTY pairing code."
+            "That isn’t an AgenTTY pairing code. Use the one the host command printed."
         }
     }
 }

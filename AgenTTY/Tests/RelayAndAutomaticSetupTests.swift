@@ -6,13 +6,11 @@ import Testing
 struct RelayAndAutomaticSetupTests {
     @Test
     func automaticSetupModeRecommendedCommand() {
-        #expect(AgenTTYAutomaticSetupMode.recommended.badge != nil)
         #expect(AgenTTYAutomaticSetupMode.recommended.command == "npx -y @agentty-app/pair")
     }
 
     @Test
     func automaticSetupModeDirectOnlyCommand() {
-        #expect(AgenTTYAutomaticSetupMode.directOnly.badge == nil)
         #expect(AgenTTYAutomaticSetupMode.directOnly.command == "npx -y @agentty-app/pair --direct-only")
     }
 

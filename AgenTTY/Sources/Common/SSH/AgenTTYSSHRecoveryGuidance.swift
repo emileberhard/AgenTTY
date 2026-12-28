@@ -291,7 +291,7 @@ nonisolated enum AgenTTYSSHRecoveryGuidance {
 
     private static let hostUnreachable = AgenTTYSSHRecoveryDescription(
         title: "Couldn’t Reach the Host",
-        message: "AgenTTY could not open a network connection to the host. Check the hostname, port, and that the iPhone can reach the host over the current network path.",
+        message: "AgenTTY couldn’t open a network connection to the host. Check the address, the port and this device’s network.",
         suggestions: unreachableSuggestions
     )
 

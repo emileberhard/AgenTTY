@@ -14,7 +14,7 @@ AgenTTY's own key grid is the default input surface, but it is no longer the onl
 
 Resolution order is deliberate: iPad landscape is `.hidden` unconditionally (the Magic Keyboard path, decided from scene shape because a full-screen iPad reports regular/regular in both orientations), an iPad sheet temporarily hides the custom grid, then a user-initiated hide wins, then the persisted `KeyboardInputMode` picks grid vs system keyboard.
 
-`KeyboardInputMode` (`Common/Config/KeyboardInputMode.swift`) is app-group-persisted under `keyboardInputMode`, defaults to `.custom`, and is exposed as the Settings row **Keyboard Style** with the two options *AgenTTY Keyboard* and *System Keyboard*.
+`KeyboardInputMode` (`Common/Config/KeyboardInputMode.swift`) is app-group-persisted under `keyboardInputMode`, defaults to `.custom`, and is exposed as the Settings row **Keyboard** with the two options *AgenTTY* and *System*.
 
 Hiding is transient, not persisted: `KeyboardState.isKeyboardHidden` is toggled by the floating glass chevron button the app shell keeps above the top-right of the keyboard/shelf (see `ios-surface-and-touch.md`) or by the top-left menu's `Show Keyboard`/`Hide Keyboard` item. There is no hide key inside the key grid. The grid animates in and out like the system keyboard — a bounce-free spring scoped to the inset content in `AgenTTYApp.swift` drives the grid's `.move` transition while the terminal snaps to final size in one resize rather than animating its layout per frame (see `ios-surface-and-touch.md`), applied immediately under Reduce Motion.
 
@@ -36,9 +36,7 @@ All keyboard input bypasses Ghostty's keyboard pipeline and goes directly to SSH
 Input routes implemented by `TerminalSurfaceViewIOS`:
 - `sendTerminalBytes(_ bytes:)` — direct bytes to SSH
 - `dictationDestination` — the current connection and active tmux pane for context and insertion
-- `insertClipboardText(_ text:, fallbackBytes:)` — clipboard text paste via tmux
-- `insertClipboardImages(_ imagePayloads:, fallbackBytes:)` — concurrent image uploads via SSH exec + one bracketed-paste event per successful remote path, emitted in clipboard order and paced by 500 ms between multi-image path events
-- `insertClipboardFiles(_ filePayloads:, fallbackBytes:)` — sequential streamed file uploads via SSH exec + one space-separated bracketed paste containing the successful remote paths
+- `pasteClipboard(fallbackBytes:payload:)` — the one clipboard paste. The bridge records the shell before the clipboard loads, because loading can wait for the paste prompt, another device or an upload. Text goes to the active shell and is discarded if the user has switched. Images upload concurrently and paste one path each, in clipboard order, 500 ms apart. Files upload in sequence and paste as one space-separated string. Attachment paths always go to the pane the paste started in, through `tmuxPasteCommand(for:target:)`
 
 ## Key Models (`KeyboardModels.swift`)
 
@@ -86,10 +84,10 @@ Centralized in `KeyboardState` (`@Observable`):
 
 ## Byte Encoding (`TerminalInputRouter`, `TerminalParityKeyEncoder`)
 
-Keyboard encoding has two persisted modes (`KeyboardEncodingMode`, app-group-backed in settings):
+Keyboard encoding has two persisted modes (`KeyboardEncodingMode`, app-group-backed, the Settings row **Key Handling**):
 
-- **Default (Shortcuts)**: parity baseline plus explicit navigation overrides.
-- **Strict Parity**: no overrides; all supported keys use parity sequences.
+- **Mac Shortcuts** (`defaultShortcuts`): parity baseline plus explicit navigation overrides.
+- **Raw** (`strictParity`): no overrides; all supported keys use parity sequences.
 
 Shared parity behavior (both modes):
 - Modified arrows use xterm/PC-style modifier CSI sequences (for example `Alt+Up` → `ESC[1;3A`), so modified arrows no longer emit double-escape payloads.
@@ -101,7 +99,7 @@ Default-only overrides:
 - `Alt+Left/Right` → `ESC b` / `ESC f` (word jump).
 - `Ctrl+Left/Right` → `^A` / `^E` (line start/end).
 - `Ctrl+Backspace` → `^U` (delete to start-of-line).
-- `Ctrl+V` uses async clipboard paste integration with precedence `images` → `files` → `text` → raw fallback. AgenTTY keeps provider `jpeg`/`png` image data as-is, normalizes unsupported image formats like `heic` to `jpeg`, resolves multiple image providers concurrently, uploads them concurrently, and emits successful image paths as separate bracketed paste events in clipboard order, pacing multi-image batches by 500 ms between path events so clients that collapse rapid successive pastes still treat each image separately. If no image payload resolves but copied file items are present, AgenTTY loads provider file representations, copies them into app-owned temp storage, uploads them sequentially with streamed SSH writes, and pastes the successful remote paths back as one space-separated bracketed paste string.
+- `Ctrl+V` uses async clipboard paste integration with precedence `images` → `files` → `text` → raw fallback. AgenTTY keeps provider `jpeg`/`png` image data as-is, normalizes unsupported image formats like `heic` to `jpeg`, resolves multiple image providers concurrently, uploads them concurrently, and pastes successful image paths separately in clipboard order, pacing multi-image batches by 500 ms between path events so clients that collapse rapid successive pastes still treat each image separately. If no image payload resolves but copied file items are present, AgenTTY loads provider file representations, copies them into app-owned temp storage, uploads them sequentially with streamed SSH writes, and pastes the successful remote paths back as one space-separated string. The clipboard is read off the main thread.
 
 Strict parity differences:
 - The override list above is disabled.
@@ -135,7 +133,7 @@ because it is already reflected in `key.characters`. Cmd-modified key events
 return `nil` from the mapper so they fall through to UIKit, which lets
 standard system Cmd-chords keep working. The two Cmd shortcuts the surface
 claims are Cmd+V via `keyCommands` bound to `#selector(paste(_:))`, which
-delegates to the same async `pasteClipboardContent()` path as touch-paste,
+calls the same `pasteClipboard(fallbackBytes:payload:)` as touch-paste,
 honoring the images → files → text precedence, and Cmd+Backspace, which the
 mapper normalizes to the same `.backspace` + `.ctrl` route as Ctrl+Backspace
 so it sends the existing line-delete payload.
@@ -226,13 +224,15 @@ When `AGENTTY_ENABLE_SHELL_TITLE_AI=0`, `activeShellTitle` is held empty so no s
 
 ## Dictation System
 
-Toggle flow: tap dictation key to start recording, tap again to stop and transcribe.
+Toggle flow: tap dictation key to start recording, tap again to stop and transcribe. On a hardware keyboard, Caps Lock taps toggle and holds talk until release.
+
+`TerminalInputRouter.DictationPhase` is the only dictation state: idle, arming, recording (with its session and pause cause) or processing. Everything a recording owns lives in its session. A stop that arrives while arming is remembered and discards the dictation before the microphone opens.
 
 The bottom-row dictation key uses the same width weight as the symbol-layer and Enter keys on both letter and symbol layouts, keeping the microphone target prominent without changing the row's total width.
 
 **Recording**: Batch and streaming models share one `AVAudioEngine` microphone tap. When the account has a Mumla dictation profile, `AgenTTYDictationLibrary` reads the account-fenced shared profile and resolves an immutable `.terminal` plan against this flavor's capabilities. The public relay remains the main flavor's only capability. Unsupported shared preferences remain unchanged and the dictation uses this flavor's fallback. Terminal plans disable prose cleanup and translation.
 
-Before starting the microphone, the companion creates a stable capture manifest and configures its native-rate PCM journal. The tap appends microphone buffers to that journal before provider-rate conversion. On stop, the companion seals its original to 48 kHz mono Opus CAF. Converted PCM also goes to SpeechKit's bounded provider recording cache, and, for streaming models, `RealtimeDictation`. Discarding that derived provider recording never authorizes deleting an archived original. Both paths retain the existing `.playAndRecord` + `.spokenAudio` session, built-in microphone preference, and interruption/route pause and resume behavior. A failed resume finalizes the captured prefix with a failure result.
+Before starting the microphone, the companion creates a stable capture manifest and configures its native-rate PCM journal. The tap appends microphone buffers to that journal before provider-rate conversion. On stop, the companion seals its original to 48 kHz mono Opus CAF. Converted PCM also goes to SpeechKit's bounded provider recording cache, and, for streaming models, `RealtimeDictation`. Discarding that derived provider recording never authorizes deleting an archived original. Both paths retain the existing `.playAndRecord` + `.spokenAudio` session, built-in microphone preference, and interruption/route pause and resume behavior. A failed resume transcribes the captured prefix, like any other stop.
 
 Library participation follows the account's Mumla profile in every flavor; there is no AgenTTY opt-in. Settings shows one Sync Dictations Between Apps toggle, bound to the profile's `archiveEnabled` through the same account-leased profile write as the model, only while a profile exists. The store opens at launch; a confirmed absent profile, or one with sync off, creates no archive. Each dictation refreshes the profile once, then plans from the store: before iCloud confirms the account, the plan uses the last verified account's cached profile and the capture awaits that account, counting as pending and publishing once a pass confirms it. A device with no usable profile uses local defaults and archives nothing; there is no held fallback. Account transitions cancel active dictation before insertion: `DictationAccountFence` lets the awaited account's confirmation continue and cancels on another account or a sign-out; the store fences publication. Failed and cancelled dictations retain their originals and independent failure results; a dictation that captured no audio stores no result, and the next pass removes it. The app owns a 512 MiB durable library limit in Application Support. When publication finds the spool over half full, SpeechKit checks the current account's uploaded records in CloudKit and releases the oldest verified local originals until the spool is at most half full; that is the only release. Unpublished, held, other-account and incompletely stored originals remain. SpeechKit assigns unowned captures from earlier versions to the confirmed account unless it recorded an account switch after they started. Provider recordings remain independently disposable. SpeechKit owns publication retries, with backoff and on network restore. The app requests a publication pass at launch to recover interrupted captures and again after each finished capture or result. For a small, uninterrupted dictation, SpeechKit briefly waits for the result so it can save the audio, capture and result in one iCloud write. It holds background time across sealing, result writes and those passes; expiry ends the hold without cancelling a pass, and the app has no retry loop or control. Every pass outcome arrives through `publicationOutcomes()`; failures and held-count changes go to the unified log (category `terminal`) without user content. Library state never reaches the UI: capture, sealing and result-save failures are logged, not shown. A failed transcription shows its error and the provider recording is discarded; AgenTTY has no saved-recording retry path.
 
@@ -287,7 +287,7 @@ Unmounting `InAppKeyboardView` runs that same deactivation path, so any delibera
 | `DictationAudioSessionBoundary.swift` | Dictation audio-session boundary protocol + system AVAudioSession implementation |
 | `TerminalParityKeyEncoder.swift` | Parity-oriented key encoding for character and non-character actions |
 | `KeyboardEncodingMode.swift` | Persisted keyboard encoding mode (`default_shortcuts` vs `strict_parity`) |
-| `KeyboardInputMode.swift` | Persisted keyboard style (`custom` grid vs `system` keyboard) + Settings row copy |
+| `KeyboardInputMode.swift` | Persisted keyboard style (`custom` grid vs `system` keyboard) + Settings option names |
 | `KeyboardPresentationPolicy.swift` | Resolves `KeyboardSurfaceMode` from idiom, scene shape, input mode, sheet presentation and user-hidden state |
 | `KeyboardHiddenShelfView.swift` | Slim bottom shelf (shell dots + dir/branch chips) mounted for `.systemKeyboard` and `.hidden` |
 | `KeyboardModels.swift` | `KeyAction`, `KeyDefinition`, `ModifierKey` |

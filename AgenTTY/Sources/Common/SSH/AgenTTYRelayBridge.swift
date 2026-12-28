@@ -35,6 +35,10 @@ final class AgenTTYRelayBridge {
         self.urlSession = urlSession
     }
 
+    isolated deinit {
+        close()
+    }
+
     func start() async throws {
         try await startListener()
         try await startWebSocket()
@@ -164,7 +168,6 @@ final class AgenTTYRelayBridge {
         connection.stateUpdateHandler = { [weak self, pump] state in
             switch state {
             case .ready:
-                pump.flushPendingRemoteFrames()
                 pump.scheduleLocalReceive()
             case .failed, .cancelled:
                 Task { @MainActor [weak self] in
@@ -209,17 +212,22 @@ final class AgenTTYRelayBridge {
 /// queues so per-chunk latency never depends on main-thread availability;
 /// only lifecycle transitions hop back to the MainActor bridge.
 nonisolated private final class RelayBridgePump: @unchecked Sendable {
+    private enum LocalSide {
+        case waiting(remoteFrames: [Data])
+        case attached(NWConnection)
+        case closed
+    }
+
     private let lock = NSLock()
     private var websocketTask: URLSessionWebSocketTask?
     private var websocketFailureHandler: (@Sendable () -> Void)?
-    private var localConnection: NWConnection?
-    private var pendingRemoteFrames: [Data] = []
-    private var closed = false
+    private var localSide = LocalSide.waiting(remoteFrames: [])
 
     var isClosed: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return closed
+        if case .closed = localSide { return true }
+        return false
     }
 
     func attachWebSocket(
@@ -235,8 +243,11 @@ nonisolated private final class RelayBridgePump: @unchecked Sendable {
     func attachLocalConnection(_ connection: NWConnection) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard !closed, localConnection == nil else { return false }
-        localConnection = connection
+        guard case .waiting(let remoteFrames) = localSide else { return false }
+        localSide = .attached(connection)
+        for frame in remoteFrames {
+            sendLocally(frame, over: connection)
+        }
         return true
     }
 
@@ -248,29 +259,24 @@ nonisolated private final class RelayBridgePump: @unchecked Sendable {
 
     func close() {
         lock.lock()
-        guard !closed else {
-            lock.unlock()
-            return
-        }
-        closed = true
+        let localSide = self.localSide
         let websocketTask = self.websocketTask
-        let localConnection = self.localConnection
+        self.localSide = .closed
         self.websocketTask = nil
         self.websocketFailureHandler = nil
-        self.localConnection = nil
-        pendingRemoteFrames.removeAll(keepingCapacity: false)
         lock.unlock()
 
         websocketTask?.cancel(with: .normalClosure, reason: nil)
-        localConnection?.cancel()
+        if case .attached(let connection) = localSide {
+            connection.cancel()
+        }
     }
 
     func scheduleLocalReceive() {
         lock.lock()
-        let connection = localConnection
-        let isClosed = closed
+        let localSide = self.localSide
         lock.unlock()
-        guard !isClosed, let connection else { return }
+        guard case .attached(let connection) = localSide else { return }
 
         connection.receive(
             minimumIncompleteLength: 1,
@@ -290,17 +296,18 @@ nonisolated private final class RelayBridgePump: @unchecked Sendable {
 
     func forwardRemoteFrame(_ data: Data) {
         lock.lock()
-        guard !closed else {
-            lock.unlock()
-            return
+        defer { lock.unlock() }
+        switch localSide {
+        case .waiting(let remoteFrames):
+            localSide = .waiting(remoteFrames: remoteFrames + [data])
+        case .attached(let connection):
+            sendLocally(data, over: connection)
+        case .closed:
+            break
         }
-        guard let connection = localConnection else {
-            pendingRemoteFrames.append(data)
-            lock.unlock()
-            return
-        }
-        lock.unlock()
+    }
 
+    private func sendLocally(_ data: Data, over connection: NWConnection) {
         connection.send(content: data, completion: .contentProcessed { [weak self] error in
             if error != nil {
                 self?.failFromPump()
@@ -308,28 +315,9 @@ nonisolated private final class RelayBridgePump: @unchecked Sendable {
         })
     }
 
-    func flushPendingRemoteFrames() {
-        lock.lock()
-        guard !closed, let connection = localConnection, !pendingRemoteFrames.isEmpty else {
-            lock.unlock()
-            return
-        }
-        let frames = pendingRemoteFrames
-        pendingRemoteFrames.removeAll(keepingCapacity: false)
-        lock.unlock()
-
-        for frame in frames {
-            connection.send(content: frame, completion: .contentProcessed { _ in })
-        }
-    }
-
     /// Returns false when the pump is closed so the ping loop can stop.
     func sendPing() -> Bool {
-        lock.lock()
-        let task = websocketTask
-        let isClosed = closed
-        lock.unlock()
-        guard !isClosed, let task else { return false }
+        guard let task = currentWebSocketTask() else { return false }
 
         task.sendPing { [weak self] error in
             if error != nil {
@@ -340,11 +328,7 @@ nonisolated private final class RelayBridgePump: @unchecked Sendable {
     }
 
     private func sendWebSocketBinary(_ data: Data) {
-        lock.lock()
-        let task = websocketTask
-        let isClosed = closed
-        lock.unlock()
-        guard !isClosed, let task else { return }
+        guard let task = currentWebSocketTask() else { return }
 
         task.send(.data(data)) { [weak self] error in
             if error != nil {
@@ -356,9 +340,7 @@ nonisolated private final class RelayBridgePump: @unchecked Sendable {
     private func failFromPump() {
         lock.lock()
         let handler = websocketFailureHandler
-        let isClosed = closed
         lock.unlock()
-        guard !isClosed else { return }
         handler?()
     }
 }

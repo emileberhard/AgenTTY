@@ -37,8 +37,12 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     /// toggles dictation on/off; holding past `capsLockHoldThreshold` enters
     /// push-to-talk and releases stop+transcribe. Tracked separately from the
     /// generic hardware-key path so we can disambiguate tap vs hold.
-    private static let capsLockHoldThreshold: TimeInterval = 0.2
-    private var capsLockHoldTimer: Timer?
+    private static let capsLockHoldThreshold: Duration = .milliseconds(200)
+    private enum CapsLockPress {
+        case undecided(hold: Task<Void, Never>)
+        case talking
+    }
+    private var capsLockPress: CapsLockPress?
 
     /// True only while `KeyboardSurfaceMode` is `.systemKeyboard`, i.e. the user
     /// picked the system keyboard *and* nothing else is suppressing it. Drives
@@ -557,19 +561,11 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
         bridge?.dictationDestination
     }
 
-    func insertClipboardText(_ text: String, fallbackBytes: [UInt8]) {
-        guard !text.isEmpty else { return }
-        bridge?.insertClipboardText(text, fallbackBytes: fallbackBytes)
-    }
-
-    func insertClipboardImages(_ imagePayloads: [TerminalClipboardImagePayload], fallbackBytes: [UInt8]) {
-        guard !imagePayloads.isEmpty else { return }
-        bridge?.insertClipboardImages(imagePayloads, fallbackBytes: fallbackBytes)
-    }
-
-    func insertClipboardFiles(_ fileProviders: [any TerminalClipboardItemProvider], fallbackBytes: [UInt8]) {
-        guard !fileProviders.isEmpty else { return }
-        bridge?.insertClipboardFiles(fileProviders, fallbackBytes: fallbackBytes)
+    func pasteClipboard(
+        fallbackBytes: [UInt8],
+        payload: @escaping @MainActor () async -> TerminalClipboardPastePayload?
+    ) {
+        bridge?.pasteClipboard(fallbackBytes: fallbackBytes, payload: payload)
     }
 
     func setDirectionalPadCursorStyle(active: Bool) {
@@ -598,7 +594,7 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     }
 
     override func paste(_ sender: Any?) {
-        pasteClipboardContent()
+        pasteClipboard(fallbackBytes: [], payload: TerminalClipboard.generalPastePayload)
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -610,7 +606,7 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        let afterCapsLock = handleCapsLockPressEnded(presses)
+        let afterCapsLock = removeCapsLock(from: presses, then: releaseCapsLock)
         stopHardwareRepeatForReleasedPresses(afterCapsLock)
         if !afterCapsLock.isEmpty {
             super.pressesEnded(afterCapsLock, with: event)
@@ -618,7 +614,7 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        let afterCapsLock = handleCapsLockPressEnded(presses)
+        let afterCapsLock = removeCapsLock(from: presses, then: cancelCapsLock)
         stopHardwareRepeatForReleasedPresses(afterCapsLock)
         if !afterCapsLock.isEmpty {
             super.pressesCancelled(afterCapsLock, with: event)
@@ -649,55 +645,47 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     /// continue through the standard mapping.
     private func handleCapsLockPressBegan(_ presses: Set<UIPress>) -> Set<UIPress> {
         guard hardwareInputRouter != nil else { return presses }
-        var remaining: Set<UIPress> = []
-        for press in presses {
-            guard press.key?.keyCode == .keyboardCapsLock else {
-                remaining.insert(press)
-                continue
-            }
-            beginCapsLockDictationGesture()
+        return removeCapsLock(from: presses, then: pressCapsLock)
+    }
+
+    private func removeCapsLock(from presses: Set<UIPress>, then handle: () -> Void) -> Set<UIPress> {
+        let remaining = presses.filter { $0.key?.keyCode != .keyboardCapsLock }
+        if remaining.count < presses.count {
+            handle()
         }
         return remaining
     }
 
-    private func handleCapsLockPressEnded(_ presses: Set<UIPress>) -> Set<UIPress> {
-        var remaining: Set<UIPress> = []
-        for press in presses {
-            guard press.key?.keyCode == .keyboardCapsLock else {
-                remaining.insert(press)
-                continue
-            }
-            endCapsLockDictationGesture()
+    private func pressCapsLock() {
+        cancelCapsLock()
+        capsLockPress = .undecided(hold: Task { [weak self] in
+            try? await Task.sleep(for: Self.capsLockHoldThreshold)
+            guard !Task.isCancelled,
+                  let self,
+                  let router = hardwareInputRouter,
+                  !router.isDictationCaptureActive else { return }
+            capsLockPress = .talking
+            router.startDictation()
+        })
+    }
+
+    private func releaseCapsLock() {
+        if case .undecided? = capsLockPress {
+            hardwareInputRouter?.handleHardwareKey(action: .dictation, modifiers: [])
         }
-        return remaining
+        cancelCapsLock()
     }
 
-    private func beginCapsLockDictationGesture() {
-        cancelCapsLockHoldTimer()
-        let timer = Timer(timeInterval: Self.capsLockHoldThreshold, repeats: false) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self,
-                      self.capsLockHoldTimer != nil,
-                      let router = self.hardwareInputRouter else { return }
-                router.handleHardwareKey(action: .dictation, modifiers: [])
-            }
+    private func cancelCapsLock() {
+        switch capsLockPress {
+        case .undecided(let hold)?:
+            hold.cancel()
+        case .talking?:
+            hardwareInputRouter?.stopDictation()
+        case nil:
+            break
         }
-        RunLoop.main.add(timer, forMode: .common)
-        capsLockHoldTimer = timer
-    }
-
-    private func endCapsLockDictationGesture() {
-        cancelCapsLockHoldTimer()
-        guard let router = hardwareInputRouter else { return }
-        // Tap (timer canceled before fire): single toggle = start (or stop the
-        // previous tap-toggled session). Push-to-talk: timer already started
-        // dictation on hold; release toggles to stop+transcribe.
-        router.handleHardwareKey(action: .dictation, modifiers: [])
-    }
-
-    private func cancelCapsLockHoldTimer() {
-        capsLockHoldTimer?.invalidate()
-        capsLockHoldTimer = nil
+        capsLockPress = nil
     }
 
     private func startHardwareRepeat(
@@ -749,14 +737,6 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
 
     private var hasPasteableClipboardContent: Bool {
         TerminalClipboard.hasPasteableGeneralContent()
-    }
-
-    private func pasteClipboardContent() {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let payload = await TerminalClipboard.generalPastePayload()
-            applyClipboardPastePayload(payload, fallbackBytes: [])
-        }
     }
 
     private var swipeSnapshotView: UIView?

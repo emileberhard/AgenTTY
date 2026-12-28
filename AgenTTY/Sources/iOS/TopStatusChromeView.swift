@@ -24,7 +24,7 @@ struct TopStatusChromeView: View {
             case .disconnected:
                 return "not connected"
             case .connecting:
-                return "connecting to..."
+                return "connecting to…"
             case .connected:
                 return "connected to"
             }
@@ -250,6 +250,7 @@ struct TopStatusChromeView: View {
         .simultaneousGesture(hostSwipeGesture)
         .padding(.bottom, 1)
         .accessibilityLabel("Host quick picker")
+        .accessibilityValue("\(connectionSubtitle) \(displayHostLabel)")
     }
 
     @ViewBuilder

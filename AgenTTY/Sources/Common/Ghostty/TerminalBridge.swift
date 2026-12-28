@@ -179,7 +179,6 @@ final class TerminalBridge {
     private let analyticsClient: AgenTTYAnalyticsClient
     private var ssh: SSHClientSession?
     private var connectPreflightTask: Task<Void, Never>?
-    private var clipboardFileInsertTask: Task<Void, Never>?
     private var reconnectWorkItem: DispatchWorkItem?
     private var notificationsProvisionTask: Task<Void, Never>?
     private var notificationsRefreshTask: Task<Void, Never>?
@@ -207,6 +206,7 @@ final class TerminalBridge {
     private var lastRetryFailure: AgenTTYSSHRetryFailure?
     private var connectionProgress: SSHClientSession.Progress?
     private var livenessTask: Task<Void, Never>?
+    private var deadPathTask: Task<Void, Never>?
     private var notificationPermissionDenied = false
     private var notificationHostSetupFailed = false
     private var preReadyFailureCircuitBreaker = AgenTTYPreReadyFailureCircuitBreaker()
@@ -336,6 +336,7 @@ final class TerminalBridge {
         terminalInboundDataRouter.setSwipeNotifyActive(false)
         networkPathObserver.stop()
         livenessTask?.cancel()
+        deadPathTask?.cancel()
         reconnectScreen.invalidate()
         reconnectWorkItem?.cancel()
         reconnectWorkItem = nil
@@ -529,10 +530,10 @@ final class TerminalBridge {
         let expectedID = lastPublishedShellStateSignature?.activePaneID
         let timeout = interactiveTmuxCommandTimeout
         let selectionRevision = shellSelectionRevision
-        let lookup = Task<SSHClientSession.DictationPane?, Never> { [weak self] in
-            guard case .success(let output) = await ssh.runCommand(SSHClientSession.DictationPane.lookup, timeout: timeout),
+        let lookup = Task<SSHClientSession.TerminalPane?, Never> { [weak self] in
+            guard case .success(let output) = await ssh.runCommand(SSHClientSession.TerminalPane.lookup, timeout: timeout),
                   let self, !self.tmuxShellSwipeInFlight, self.shellSelectionRevision == selectionRevision,
-                  let pane = SSHClientSession.DictationPane(output),
+                  let pane = SSHClientSession.TerminalPane(output),
                   expectedID == nil || expectedID == pane.id else { return nil }
             return pane
         }
@@ -543,9 +544,9 @@ final class TerminalBridge {
     struct DictationDestination {
         fileprivate weak var bridge: TerminalBridge?
         fileprivate let generation: Int
-        fileprivate let lookup: Task<SSHClientSession.DictationPane?, Never>
+        fileprivate let lookup: Task<SSHClientSession.TerminalPane?, Never>
 
-        private func resolve() async -> (SSHClientSession, SSHClientSession.DictationPane)? {
+        private func resolve() async -> (SSHClientSession, SSHClientSession.TerminalPane)? {
             guard let pane = await lookup.value, let bridge, bridge.connectionGeneration == generation,
                   bridge.hostConnectionPhase.allowsHostInteraction, !bridge.tmuxShellSwipeInFlight,
                   let ssh = bridge.ssh else { return nil }
@@ -565,21 +566,65 @@ final class TerminalBridge {
 
         func insert(_ text: String) async -> Bool {
             guard let (ssh, pane) = await resolve() else { return false }
-            let command = SSHClientSession.tmuxPasteCommand(for: text, target: .dictation(pane))
+            let command = SSHClientSession.tmuxPasteCommand(for: text, target: .activePane(pane))
             if case .success = await ssh.runCommand(command) { return true }
             return false
         }
     }
 
-    func insertClipboardText(_ text: String, fallbackBytes: [UInt8]) {
-        guard !text.isEmpty, let ssh else { return }
+    func pasteClipboard(
+        fallbackBytes: [UInt8],
+        payload loadPayload: @escaping @MainActor () async -> TerminalClipboardPastePayload?
+    ) {
+        guard let ssh else {
+            EsmaLog.terminal.error("clipboard paste failed: ssh unavailable")
+            return
+        }
 
+        let selectionRevision = shellSelectionRevision
+        let attachmentTarget = attachmentPasteTarget(over: ssh)
         Task { [weak self] in
-            let command = SSHClientSession.tmuxPasteCommand(for: text, target: .session)
-            if case .failure = await ssh.runCommand(command) {
-                self?.sendFallbackBytes(fallbackBytes, for: ssh)
+            let payload = await loadPayload()
+            guard let self, self.ssh === ssh else { return }
+
+            switch payload {
+            case .images(let imagePayloads) where !imagePayloads.isEmpty:
+                insertClipboardImages(imagePayloads, into: attachmentTarget, over: ssh, fallbackBytes: fallbackBytes)
+            case .files(let fileProviders) where !fileProviders.isEmpty:
+                insertClipboardFiles(fileProviders, into: attachmentTarget, over: ssh, fallbackBytes: fallbackBytes)
+            case .text(let text) where !text.isEmpty:
+                guard shellSelectionRevision == selectionRevision else {
+                    EsmaLog.terminal.notice("clipboard text discarded: shell changed while it loaded")
+                    return
+                }
+                if !(await paste(text, into: .session, over: ssh)) {
+                    sendFallbackBytes(fallbackBytes, for: ssh)
+                }
+            default:
+                sendFallbackBytes(fallbackBytes, for: ssh)
             }
         }
+    }
+
+    private func attachmentPasteTarget(over ssh: SSHClientSession) -> Task<SSHClientSession.PasteTarget?, Never> {
+        guard !tmuxShellSwipeInFlight else { return Task { .session } }
+        let timeout = interactiveTmuxCommandTimeout
+        return Task {
+            guard case .success(let output) = await ssh.runCommand(SSHClientSession.TerminalPane.lookup, timeout: timeout),
+                  let pane = SSHClientSession.TerminalPane(output) else { return nil }
+            return .pane(pane)
+        }
+    }
+
+    private func paste(
+        _ text: String,
+        into target: SSHClientSession.PasteTarget,
+        over ssh: SSHClientSession
+    ) async -> Bool {
+        if case .success = await ssh.runCommand(SSHClientSession.tmuxPasteCommand(for: text, target: target)) {
+            return true
+        }
+        return false
     }
 
     private struct ClipboardImageUploadPlan: Sendable {
@@ -599,13 +644,12 @@ final class TerminalBridge {
     // successive paste events still treat each remote path as a separate image.
     private static let clipboardImagePasteEventDelayNanoseconds: UInt64 = 500_000_000
 
-    func insertClipboardImages(_ imagePayloads: [TerminalClipboardImagePayload], fallbackBytes: [UInt8]) {
-        guard !imagePayloads.isEmpty else { return }
-        guard let ssh else {
-            EsmaLog.terminal.error("clipboard image insert failed: ssh unavailable")
-            return
-        }
-
+    private func insertClipboardImages(
+        _ imagePayloads: [TerminalClipboardImagePayload],
+        into target: Task<SSHClientSession.PasteTarget?, Never>,
+        over ssh: SSHClientSession,
+        fallbackBytes: [UInt8]
+    ) {
         Task { @MainActor [weak self] in
             guard let self else { return }
 
@@ -661,8 +705,9 @@ final class TerminalBridge {
 
                     // Preserve clipboard order even when uploads finish out of order.
                     while let readyResult = pendingResults.removeValue(forKey: nextResultIndex) {
-                        if readyResult.success {
-                            ssh.send(Self.bracketedPasteData(for: readyResult.plan.remotePath))
+                        if readyResult.success,
+                           let target = await target.value,
+                           await self.paste(readyResult.plan.remotePath, into: target, over: ssh) {
                             uploadedCount += 1
                             if nextResultIndex < uploadPlans.count - 1 {
                                 try? await Task.sleep(nanoseconds: Self.clipboardImagePasteEventDelayNanoseconds)
@@ -673,7 +718,7 @@ final class TerminalBridge {
                         } else {
                             failedCount += 1
                             EsmaLog.terminal.error(
-                                "clipboard image upload failed extension=\(readyResult.plan.preferredExtension, privacy: .public)"
+                                "clipboard image paste failed extension=\(readyResult.plan.preferredExtension, privacy: .public)"
                             )
                         }
                         nextResultIndex += 1
@@ -693,63 +738,37 @@ final class TerminalBridge {
         }
     }
 
-    func insertClipboardFiles(_ fileProviders: [any TerminalClipboardItemProvider], fallbackBytes: [UInt8]) {
-        guard !fileProviders.isEmpty else { return }
-        guard let ssh else {
-            EsmaLog.terminal.error("clipboard file insert failed: ssh unavailable")
-            return
-        }
-
-        let generation = connectionGeneration
-        let activeSSH = ssh
-        clipboardFileInsertTask?.cancel()
-        clipboardFileInsertTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-
+    private func insertClipboardFiles(
+        _ fileProviders: [any TerminalClipboardItemProvider],
+        into target: Task<SSHClientSession.PasteTarget?, Never>,
+        over ssh: SSHClientSession,
+        fallbackBytes: [UInt8]
+    ) {
+        Task { [weak self] in
             var uploadedRemotePaths: [String] = []
-            uploadedRemotePaths.reserveCapacity(fileProviders.count)
             var failedCount = 0
 
             for fileProvider in fileProviders {
-                guard !Task.isCancelled,
-                      self.connectionGeneration == generation,
-                      self.ssh === activeSSH else {
-                    EsmaLog.terminal.notice("clipboard file batch canceled before upload")
+                guard self?.ssh === ssh else {
+                    EsmaLog.terminal.notice("clipboard file batch canceled: connection ended")
                     return
                 }
-
                 guard let filePayload = await fileProvider.loadFilePayload() else {
                     failedCount += 1
                     continue
                 }
 
-                guard !Task.isCancelled,
-                      self.connectionGeneration == generation,
-                      self.ssh === activeSSH else {
-                    TerminalClipboard.removeTemporaryFile(at: filePayload.localFileURL)
-                    EsmaLog.terminal.notice("clipboard file batch canceled after local file resolution")
-                    return
-                }
-
-                let remotePath = filePayload.remotePath
-                let didUpload = await activeSSH.writeRemoteFile(
+                let didUpload = await ssh.writeRemoteFile(
                     from: filePayload.localFileURL,
-                    remotePath: remotePath,
+                    remotePath: filePayload.remotePath,
                     executable: false
                 )
-                guard !Task.isCancelled,
-                      self.connectionGeneration == generation,
-                      self.ssh === activeSSH else {
-                    TerminalClipboard.removeTemporaryFile(at: filePayload.localFileURL)
-                    EsmaLog.terminal.notice("clipboard file batch canceled during upload")
-                    return
-                }
                 TerminalClipboard.removeTemporaryFile(at: filePayload.localFileURL)
 
                 if didUpload {
-                    uploadedRemotePaths.append(remotePath)
+                    uploadedRemotePaths.append(filePayload.remotePath)
                     EsmaLog.terminal.info(
-                        "clipboard file uploaded bytes=\(filePayload.byteCount) remote_path=\(remotePath, privacy: .public)"
+                        "clipboard file uploaded bytes=\(filePayload.byteCount) remote_path=\(filePayload.remotePath, privacy: .public)"
                     )
                 } else {
                     failedCount += 1
@@ -759,21 +778,16 @@ final class TerminalBridge {
                 }
             }
 
-            guard !uploadedRemotePaths.isEmpty else {
-                EsmaLog.terminal.error("clipboard file batch upload failed count=\(failedCount)")
-                self.sendFallbackBytes(fallbackBytes, for: activeSSH)
+            guard let self else { return }
+            guard !uploadedRemotePaths.isEmpty,
+                  let target = await target.value,
+                  await paste(uploadedRemotePaths.joined(separator: " "), into: target, over: ssh) else {
+                EsmaLog.terminal.error(
+                    "clipboard file batch paste failed uploaded=\(uploadedRemotePaths.count) failed=\(failedCount)"
+                )
+                sendFallbackBytes(fallbackBytes, for: ssh)
                 return
             }
-
-            guard !Task.isCancelled,
-                  self.connectionGeneration == generation,
-                  self.ssh === activeSSH else {
-                EsmaLog.terminal.notice("clipboard file batch canceled before final paste")
-                return
-            }
-
-            let pastedRemotePaths = uploadedRemotePaths.joined(separator: " ")
-            activeSSH.send(Self.bracketedPasteData(for: pastedRemotePaths))
             EsmaLog.terminal.info(
                 "clipboard file batch pasted uploaded=\(uploadedRemotePaths.count) failed=\(failedCount)"
             )
@@ -985,11 +999,39 @@ final class TerminalBridge {
                 "liveness trigger=\(trigger.rawValue, privacy: .public) generation=\(generation) route=\(route, privacy: .public) attempts=\(check.attempts) elapsed_ms=\(elapsed) inbound=\(inbound) outcome=\(check.outcome.rawValue, privacy: .public)"
             )
             guard check.outcome == .failed, !inbound else { return }
-            self.emitStatusLine("[agentty] connection unresponsive; reconnecting...")
-            self.reconnectAttempt = 0
-            let reason = "liveness_probe_failed:\(trigger.rawValue)"
-            self.startSSHConnection(reason: reason, localCloseReason: reason)
+            self.reconnectUnresponsiveTransport(trigger)
         }
+
+        guard activeRouteMode == .direct, let connectionTarget = activeConnectionTarget else { return }
+        deadPathTask?.cancel()
+        deadPathTask = Task { [weak self] in
+            let isDead = await SSHDeadPathCheck.waitUntilDead(
+                receivedData: { ssh.inboundReadCount != baseline },
+                sample: { await ssh.deadPathSample() },
+                connectTime: {
+                    let connectStart = ContinuousClock.now
+                    let result: Void? = try? await AgenTTYHostReachabilityProbe.verifyReachable(
+                        host: connectionTarget.host,
+                        port: connectionTarget.port,
+                        timeoutSeconds: 2
+                    )
+                    return result.map { ContinuousClock.now - connectStart }
+                }
+            )
+            guard isDead, !Task.isCancelled, let self, self.connectionGeneration == generation, self.ssh === ssh else { return }
+            let elapsed = EsmaDiagnostics.elapsedMilliseconds(since: start)
+            EsmaLog.terminal.info(
+                "dead path trigger=\(trigger.rawValue, privacy: .public) generation=\(generation) elapsed_ms=\(elapsed)"
+            )
+            self.reconnectUnresponsiveTransport(trigger)
+        }
+    }
+
+    private func reconnectUnresponsiveTransport(_ trigger: SSHLivenessTrigger) {
+        emitStatusLine("[agentty] connection unresponsive; reconnecting...")
+        reconnectAttempt = 0
+        let reason = "liveness_probe_failed:\(trigger.rawValue)"
+        startSSHConnection(reason: reason, localCloseReason: reason)
     }
 
     private func startSSHSession(
@@ -1627,12 +1669,12 @@ final class TerminalBridge {
     private func clearTransportState() {
         livenessTask?.cancel()
         livenessTask = nil
+        deadPathTask?.cancel()
+        deadPathTask = nil
         terminalInboundDataRouter.setAcceptingData(false)
         terminalInboundDataRouter.setSwipeNotifyActive(false)
         connectPreflightTask?.cancel()
         connectPreflightTask = nil
-        clipboardFileInsertTask?.cancel()
-        clipboardFileInsertTask = nil
         notificationsProvisionTask?.cancel()
         notificationsProvisionTask = nil
         notificationsRefreshTask?.cancel()
@@ -1914,14 +1956,6 @@ final class TerminalBridge {
         }
         let ext = filteredScalars.isEmpty ? "png" : String(String.UnicodeScalarView(filteredScalars))
         return "/tmp/agentty-clipboard-\(UUID().uuidString).\(ext)"
-    }
-
-    private static func bracketedPasteData(for text: String) -> Data {
-        let escaped = text
-            .replacingOccurrences(of: "\u{1B}", with: "")
-            .replacingOccurrences(of: "\u{00}", with: "")
-        let payload = "\u{1B}[200~\(escaped)\u{1B}[201~"
-        return Data(payload.utf8)
     }
 
     private static func cursorStyleControlSequence(isDirectionalPadActive: Bool) -> Data {

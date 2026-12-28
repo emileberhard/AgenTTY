@@ -38,6 +38,7 @@ struct TerminalThemesSheet: View {
                                 themeNonce: themeNonce
                             )
                         }
+                        .accessibilityAddTraits(theme.name == persistedThemeName ? .isSelected : [])
                         .listRowBackground(AppTheme.sheetListRowBackground)
                     }
                 }
@@ -65,7 +66,7 @@ struct TerminalThemesSheet: View {
             themeApplyErrorMessage = nil
             return
         }
-        themeApplyErrorMessage = "failed to apply theme, keeping current selection"
+        themeApplyErrorMessage = "That theme couldn’t be applied."
     }
 }
 

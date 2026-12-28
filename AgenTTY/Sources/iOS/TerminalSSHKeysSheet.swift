@@ -19,7 +19,6 @@ private enum SSHKeyCreationMethod: String, CaseIterable {
 
 private struct SSHKeyFormDraft {
     var name = ""
-    var keyType: SSHKeyType = .ed25519
     var creationMethod: SSHKeyCreationMethod = .generate
     var importedKeyText = ""
     var importedKeyPassphrase = ""
@@ -40,7 +39,6 @@ private struct SSHKeyFormDraft {
 
     init(from key: AgenTTYSSHKey) {
         name = key.name
-        keyType = key.keyType
     }
 }
 
@@ -85,14 +83,12 @@ struct TerminalSSHKeysSheet: View {
                     case .add:
                         SSHKeyDetailView(
                             mode: .add,
-                            selectedDetent: $nav.selectedDetent,
                             analyticsClient: analyticsClient,
                             onAddKeyCreated: onAddKeyCreated
                         )
                     case .edit(let key):
                         SSHKeyDetailView(
                             mode: .edit(key),
-                            selectedDetent: $nav.selectedDetent,
                             analyticsClient: analyticsClient
                         )
                     }
@@ -112,8 +108,6 @@ struct TerminalSSHKeysSheet: View {
         if keyStore.keys.isEmpty {
             ContentUnavailableView {
                 Label("No Keys", systemImage: "key.fill")
-            } description: {
-                Text("Add a key to get started.")
             } actions: {
                 Button("Add Key") { nav.navigate(to: .add) }
                     .buttonStyle(.borderedProminent)
@@ -144,33 +138,26 @@ private struct SSHKeyCardRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: "key.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(AppTheme.darkModePrimaryText)
-                .frame(width: 32, height: 32)
-                .background((hasMaterial ? Color.orange : Color.gray).gradient, in: .rect(cornerRadius: 8))
+            SheetIconTile(systemName: "key.fill", tint: hasMaterial ? .orange : .gray)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(sshKey.name)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(AppTheme.primaryText)
 
-                Text(sshKey.publicKeyFingerprint)
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.secondaryText)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                if hasMaterial {
+                    Text(sshKey.keyType.displayName)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondaryText)
+                } else {
+                    Text("Private key isn’t on this device")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            Spacer(minLength: 8)
-
-            Text(sshKey.keyType.displayName)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(AppTheme.secondaryText)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(AppTheme.surfaceOrnamentFill, in: Capsule())
-                .overlay(Capsule().stroke(AppTheme.surfaceOrnamentStroke, lineWidth: 1))
+            SheetDisclosureChevron()
         }
         .padding(.vertical, 4)
         .contentShape(.rect)
@@ -190,7 +177,6 @@ private struct SSHKeyDetailView: View {
     @State private var showDeleteConfirmation = false
     @State private var errorMessage: String?
     @State private var deletionBlockedMessage: String?
-    @Binding var selectedDetent: PresentationDetent
     let analyticsClient: AgenTTYAnalyticsClient?
     let onAddKeyCreated: ((UUID) -> Void)?
 
@@ -201,12 +187,10 @@ private struct SSHKeyDetailView: View {
 
     init(
         mode: SSHKeyDetailMode,
-        selectedDetent: Binding<PresentationDetent>,
         analyticsClient: AgenTTYAnalyticsClient? = nil,
         onAddKeyCreated: ((UUID) -> Void)? = nil
     ) {
         self.mode = mode
-        _selectedDetent = selectedDetent
         self.analyticsClient = analyticsClient
         self.onAddKeyCreated = onAddKeyCreated
         switch mode {
@@ -224,18 +208,13 @@ private struct SSHKeyDetailView: View {
         case .add:
             switch draft.creationMethod {
             case .generate:
-                return SSHKeyType.generatable.contains(draft.keyType)
+                return true
             case .import:
                 return draft.isImportTextValid
             }
         case .edit:
             return true
         }
-    }
-
-    private var deleteKeyConfirmationTitle: String {
-        guard case .edit(let key) = mode else { return "Delete" }
-        return "Delete \"\(key.name)\""
     }
 
     var body: some View {
@@ -248,13 +227,10 @@ private struct SSHKeyDetailView: View {
                     text: $draft.name,
                     field: FormField.name,
                     focusedField: $focusedField,
-                    isValid: draft.isNameValid,
                     autocapitalization: .words,
                     submitLabel: .done,
                     onSubmit: { commitSave() }
                 )
-            } header: {
-                Text("Key Info")
             }
 
             if mode.isAdd {
@@ -267,15 +243,7 @@ private struct SSHKeyDetailView: View {
                     .pickerStyle(.segmented)
                     .listRowBackground(AppTheme.sheetListRowBackground)
 
-                    switch draft.creationMethod {
-                    case .generate:
-                        SheetPickerRow(icon: "cpu", label: "Type", selection: $draft.keyType) {
-                            ForEach(SSHKeyType.generatable, id: \.self) { type in
-                                Text(type.displayName).tag(type)
-                            }
-                        }
-
-                    case .import:
+                    if draft.creationMethod == .import {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Paste private key")
                                 .font(.caption)
@@ -290,8 +258,6 @@ private struct SSHKeyDetailView: View {
 
                         passphraseRow
                     }
-                } header: {
-                    Text("Creation Method")
                 }
             } else if let existingKey = mode.existing {
                 Section {
@@ -305,29 +271,25 @@ private struct SSHKeyDetailView: View {
                     detailRow(icon: "number", label: "Fingerprint", value: existingKey.publicKeyFingerprint, monospaced: true)
                     detailRow(icon: "calendar", label: "Created", value: existingKey.createdAt.formatted(date: .abbreviated, time: .shortened))
                     detailRow(icon: "shippingbox", label: "Source", value: existingKey.source.displayName)
-                } header: {
-                    Text("Details")
+                }
+
+                Section {
+                    SheetDestructiveActionButton { attemptDelete() }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
+                        .listRowSeparator(.hidden)
                 }
             }
         }
         .listSectionSpacing(24)
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.immediately)
-        .safeAreaInset(edge: .bottom) {
-            if case .edit = mode, selectedDetent == .large {
-                HStack {
-                    SheetDestructiveActionButton { attemptDelete() }
-                }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 16)
-            }
-        }
         .containerBackground(.clear, for: .navigation)
         .navigationTitle(mode.isAdd ? "New Key" : (draft.name.isEmpty ? "Edit Key" : draft.name))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("Save") { commitSave() }
+                Button(mode.isAdd ? draft.creationMethod.label : "Save") { commitSave() }
                     .disabled(!canSave)
             }
         }
@@ -340,9 +302,9 @@ private struct SSHKeyDetailView: View {
             }
         }
         .sheetDestructiveAlert(
-            title: "Delete Key",
-            confirmTitle: deleteKeyConfirmationTitle,
-            message: "This key will be removed. This cannot be undone.",
+            title: "Delete “\(mode.existing?.name ?? "")”?",
+            confirmTitle: "Delete Key",
+            message: "Hosts that trust only this key will stop accepting this device. This can’t be undone.",
             isPresented: $showDeleteConfirmation,
             onConfirm: confirmDeleteKey
         )
@@ -417,7 +379,7 @@ private struct SSHKeyDetailView: View {
 
         guard dependentHosts.isEmpty else {
             let hostNames = dependentHosts.map(\.label).joined(separator: ", ")
-            deletionBlockedMessage = "This key is still used by: \(hostNames). Reassign those hosts first."
+            deletionBlockedMessage = "Choose another key for \(hostNames) first."
             return
         }
 
@@ -446,9 +408,9 @@ private struct SSHKeyDetailView: View {
                 recordKeyMaterialEvent(
                     operation: .generate,
                     stage: .attempted,
-                    keyType: draft.keyType
+                    keyType: .ed25519
                 )
-                createResult = keyStore.addGeneratedKey(name: draft.normalizedName, keyType: draft.keyType)
+                createResult = keyStore.addGeneratedKey(name: draft.normalizedName, keyType: .ed25519)
             case .import:
                 recordKeyMaterialEvent(operation: .import, stage: .attempted)
                 createResult = keyStore.addImportedKey(
@@ -463,7 +425,7 @@ private struct SSHKeyDetailView: View {
                 recordKeyMaterialEvent(
                     operation: draft.creationMethod == .generate ? .generate : .import,
                     stage: .succeeded,
-                    keyType: draft.creationMethod == .generate ? draft.keyType : nil
+                    keyType: draft.creationMethod == .generate ? .ed25519 : nil
                 )
                 if let onAddKeyCreated {
                     onAddKeyCreated(keyID)
@@ -474,7 +436,7 @@ private struct SSHKeyDetailView: View {
                 recordKeyMaterialEvent(
                     operation: draft.creationMethod == .generate ? .generate : .import,
                     stage: .failed,
-                    keyType: draft.creationMethod == .generate ? draft.keyType : nil,
+                    keyType: draft.creationMethod == .generate ? .ed25519 : nil,
                     failureReason: error.analyticsFailureReason,
                     failureDetail: error.localizedDescription
                 )
@@ -483,7 +445,7 @@ private struct SSHKeyDetailView: View {
 
         case .edit(let key):
             guard keyStore.updateKeyName(id: key.id, name: draft.normalizedName) else {
-                errorMessage = "Failed to update key name."
+                errorMessage = "The key couldn’t be renamed."
                 return
             }
             dismiss()

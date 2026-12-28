@@ -238,6 +238,7 @@ private struct AgenTTYInstalledHostRuntime: Sendable {
     let recordedShellPath: String?
     let commandPaths: [AgenTTYWrappedCommand: String]
     let recordedCommandPaths: [AgenTTYWrappedCommand: String]
+    let isCodexNotifyPreserved: Bool
 }
 
 private struct AgenTTYRemoteNotifyConfig: Encodable, Sendable {
@@ -341,13 +342,19 @@ enum AgenTTYHostRuntimeProvisioner {
             ssh: ssh
         )
 
+        let payloadWasCurrent: Bool
         if installed.isPayloadIntact,
            installed.hostPlatform != nil,
            let payloadVersion = installed.payloadVersion,
            payloadVersion == AgenTTYBuildFlavor.current().expectedHostRuntimeVersionHint {
             EsmaLog.terminal.info("host runtime payload verified current")
+            payloadWasCurrent = true
         } else {
-            try await syncRuntimePayloadIfNeeded(hostPlatform: hostPlatform, installed: installed, ssh: ssh)
+            payloadWasCurrent = try await syncRuntimePayloadIfNeeded(
+                hostPlatform: hostPlatform,
+                installed: installed,
+                ssh: ssh
+            )
         }
 
         let shellPath = installed.shellPath ?? "/bin/sh"
@@ -371,12 +378,10 @@ enum AgenTTYHostRuntimeProvisioner {
                     ssh: ssh
                 )
             }
-            if installed.commandPaths[.codex] != nil {
+            if installed.commandPaths[.codex] != nil, !(payloadWasCurrent && installed.isCodexNotifyPreserved) {
                 _ = try await ssh.runCommand(
                     "\(AgenTTYHostRuntime.notifyBinaryRemotePath) preserve-codex-notify"
                 ).get()
-            } else {
-                try await removeRemoteFiles([AgenTTYHostRuntime.codexOriginalNotifyRemotePath], ssh: ssh)
             }
         } catch {
             EsmaLog.terminal.error(
@@ -613,7 +618,8 @@ enum AgenTTYHostRuntimeProvisioner {
             shellPath: values["shell"],
             recordedShellPath: values["installed_shell"],
             commandPaths: commandPaths(in: values, keyPrefix: ""),
-            recordedCommandPaths: commandPaths(in: values, keyPrefix: "installed_")
+            recordedCommandPaths: commandPaths(in: values, keyPrefix: "installed_"),
+            isCodexNotifyPreserved: values["codex_notify"] == "preserved"
         )
     }
 
@@ -657,11 +663,23 @@ enum AgenTTYHostRuntimeProvisioner {
     fi
 
     printf 'shell=%s\\n' "$shell_path"
-    printf 'claude=%s\\n' "$(resolve_real claude)"
-    printf 'codex=%s\\n' "$(resolve_real codex)"
+    claude_path="$(resolve_real claude)"
+    codex_path="$(resolve_real codex)"
+    printf 'claude=%s\\n' "$claude_path"
+    printf 'codex=%s\\n' "$codex_path"
     printf 'installed_shell=%s\\n' "$(cat "\(AgenTTYHostRuntime.shellRealpathRemotePath)" 2>/dev/null || true)"
     printf 'installed_claude=%s\\n' "$(cat "\(AgenTTYHostRuntime.claudeRealpathRemotePath)" 2>/dev/null || true)"
     printf 'installed_codex=%s\\n' "$(cat "\(AgenTTYHostRuntime.codexRealpathRemotePath)" 2>/dev/null || true)"
+
+    if [ -z "$claude_path" ]; then
+      rm -f "\(AgenTTYHostRuntime.claudeWrapperRemotePath)" "\(AgenTTYHostRuntime.claudeRealpathRemotePath)"
+    fi
+    if [ -z "$codex_path" ]; then
+      rm -f "\(AgenTTYHostRuntime.codexWrapperRemotePath)" "\(AgenTTYHostRuntime.codexRealpathRemotePath)" \
+        "\(AgenTTYHostRuntime.codexOriginalNotifyRemotePath)"
+    elif "\(AgenTTYHostRuntime.notifyBinaryRemotePath)" preserve-codex-notify >/dev/null 2>&1; then
+      printf 'codex_notify=preserved\\n'
+    fi
     """
 
     private static func parseKeyValues(_ output: String) -> [String: String] {
@@ -784,7 +802,7 @@ enum AgenTTYHostRuntimeProvisioner {
         hostPlatform: AgenTTYRemoteHostPlatform,
         installed: AgenTTYInstalledHostRuntime,
         ssh: SSHClientSession
-    ) async throws {
+    ) async throws -> Bool {
         let buildFlavor = AgenTTYBuildFlavor.current()
         let resolvedArtifacts = try await artifactStore.resolvedArtifacts(
             for: hostPlatform,
@@ -802,7 +820,7 @@ enum AgenTTYHostRuntimeProvisioner {
             EsmaLog.terminal.info(
                 "host runtime payload already current runtime_version=\(resolvedArtifacts.runtimeVersion, privacy: .public) platform=\(hostPlatform.rawValue, privacy: .public)"
             )
-            return
+            return true
         }
 
         try await writeRemoteFile(
@@ -844,6 +862,7 @@ enum AgenTTYHostRuntimeProvisioner {
         EsmaLog.terminal.info(
             "host runtime payload synced runtime_version=\(resolvedArtifacts.runtimeVersion, privacy: .public) platform=\(hostPlatform.rawValue, privacy: .public)"
         )
+        return false
     }
 
     nonisolated static func runtimePayloadIntegrityManifest(
@@ -920,7 +939,6 @@ enum AgenTTYHostRuntimeProvisioner {
         ssh: SSHClientSession
     ) async throws {
         guard let commandPath = installed.commandPaths[command] else {
-            try await removeRemoteFiles([command.wrapperRemotePath, command.realpathRemotePath], ssh: ssh)
             EsmaLog.terminal.info(
                 "host agent integration unavailable command=\(command.rawValue, privacy: .public)"
             )

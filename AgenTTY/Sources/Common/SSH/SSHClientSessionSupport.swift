@@ -104,7 +104,7 @@ extension SSHClientSession {
         return text
     }
 
-    nonisolated struct DictationPane: Sendable {
+    nonisolated struct TerminalPane: Sendable {
         static let lookup = "\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) display-message -p -t '=\(AgenTTYConnection.tmuxSessionName):' '#{pane_id}:#{pane_pid}'"
         let id: Int
         private let pid: Int
@@ -127,30 +127,37 @@ extension SSHClientSession {
 
     nonisolated enum PasteTarget {
         case session
-        case dictation(DictationPane)
+        case activePane(TerminalPane)
+        case pane(TerminalPane)
     }
 
     nonisolated static func tmuxPasteCommand(for text: String, target: PasteTarget) -> String {
         let encodedText = shellSingleQuoted(Data(text.utf8).base64EncodedString())
-        let session = "=\(AgenTTYConnection.tmuxSessionName):"
+        let activePane = "=\(AgenTTYConnection.tmuxSessionName):"
         let buffer = "agentty-\(UUID().uuidString)"
         let writable = "#{==:#{session_name}:#{pane_input_off}:#{pane_dead},\(AgenTTYConnection.tmuxSessionName):0:0}"
+        let destination: String
         let condition: String
         switch target {
         case .session:
+            destination = activePane
             condition = writable
-        case .dictation(let pane):
+        case .activePane(let pane):
+            destination = activePane
+            condition = "#{&&:#{==:#{pane_id}:#{pane_pid},\(pane.identity)},\(writable)}"
+        case .pane(let pane):
+            destination = "%\(pane.id)"
             condition = "#{&&:#{==:#{pane_id}:#{pane_pid},\(pane.identity)},\(writable)}"
         }
         let paste = """
-        if-shell -F -t \(session) '#{pane_in_mode}' 'send-keys -X -t \(session) cancel' ; \
-        paste-buffer -p -b \(buffer) -t \(session) ; display-message -p pasted
+        if-shell -F -t \(destination) '#{pane_in_mode}' 'send-keys -X -t \(destination) cancel' ; \
+        paste-buffer -p -b \(buffer) -t \(destination) ; display-message -p pasted
         """
         return """
         set -e
         result="$(printf %s \(encodedText) | { base64 --decode 2>/dev/null || base64 -d 2>/dev/null || base64 -D; } | \
         \(AgenTTYHostRuntime.tmuxWrapperShellLiteral) load-buffer -b \(buffer) - ';' \
-        if-shell -F -t '\(session)' '\(condition)' \(shellSingleQuoted(paste)) ';' delete-buffer -b \(buffer))"
+        if-shell -F -t '\(destination)' '\(condition)' \(shellSingleQuoted(paste)) ';' delete-buffer -b \(buffer))"
         [ "$result" = pasted ]
         """
     }
