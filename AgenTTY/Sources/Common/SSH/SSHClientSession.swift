@@ -181,6 +181,10 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
             guard let self else { return }
             self.progressHandler(.preparingHost)
             let provisioningStartedAt = DispatchTime.now().uptimeNanoseconds
+            let shell: EventLoopFuture<Channel>? = switch self.purpose {
+            case .interactiveShell: self.openShellChannel(on: channel)
+            case .oneOffCommands: nil
+            }
             do {
                 try await self.runPreShellProvisionerIfNeeded()
             } catch {
@@ -191,11 +195,10 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
             EsmaLog.ssh.info(
                 "ssh auth and pre-shell runtime ready phase_elapsed_ms=\(EsmaDiagnostics.elapsedMilliseconds(since: provisioningStartedAt)) total_elapsed_ms=\(self.elapsedMillisecondsSinceConnectionStart())"
             )
-            switch self.purpose {
-            case .interactiveShell:
+            if let shell {
                 self.progressHandler(.startingTerminal)
-                self.openShellChannel(on: channel)
-            case .oneOffCommands:
+                self.startShell(whenOpen: shell)
+            } else {
                 self.didBecomeReady = true
                 self.readyHandler()
             }
@@ -433,7 +436,7 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
         try await preShellProvisioner(self)
     }
 
-    private func openShellChannel(on rootChannel: Channel) {
+    private func openShellChannel(on rootChannel: Channel) -> EventLoopFuture<Channel> {
         lookupSSHHandler(on: rootChannel).flatMap { sshHandler in
             let childPromise = rootChannel.eventLoop.makePromise(of: Channel.self)
             sshHandler.createChannel(childPromise) { childChannel, channelType in
@@ -449,7 +452,11 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
                 }
             }
             return childPromise.futureResult
-        }.whenComplete { [weak self] childResult in
+        }
+    }
+
+    private func startShell(whenOpen shell: EventLoopFuture<Channel>) {
+        shell.whenComplete { [weak self] childResult in
             guard let self else { return }
             switch childResult {
             case .failure(let error):
