@@ -43,8 +43,8 @@ use crate::relay_broker::{RelayBrokerError, relay_peer_channel};
 use crate::relay_tokens::RelayTokenKind;
 use crate::storage::{
     AnalyticsDeviceContextRecord, AnalyticsEventRecord, AnalyticsIngestFailureRecord,
-    AnalyticsIssueCandidate,
-    CompletePairingSessionResult, HostPairingSessionLookupResult, current_epoch_seconds, hash_text,
+    AnalyticsIssueCandidate, CompletePairingSessionResult, HostPairingSessionLookupResult,
+    current_epoch_seconds, hash_text,
 };
 
 // The relay receives dictation audio as base64-encoded JSON, so the request
@@ -534,12 +534,8 @@ fn analytics_event_record(
     event: ValidatedAnalyticsEvent,
 ) -> Result<AnalyticsEventRecord, ApiError> {
     let saved_host_count = event.parsed_payload.saved_host_count();
-    let access_state = event
-        .parsed_payload
-        .access_state()?;
-    let stored_payload = event
-        .parsed_payload
-        .into_storage_payload()?;
+    let access_state = event.parsed_payload.access_state()?;
+    let stored_payload = event.parsed_payload.into_storage_payload()?;
     Ok(AnalyticsEventRecord {
         event_id: event.event_id.into_inner(),
         event_type: event.event_type,
@@ -609,10 +605,7 @@ async fn process_analytics_alerts(
         }
 
         let request = analytics_alert_push_request(&destination_device, &issue);
-        state
-            .push_sender
-            .send(request)
-            .await?;
+        state.push_sender.send(request).await?;
         state
             .database
             .mark_analytics_issue_alert_sent(issue.signature_key.clone(), now)
@@ -671,10 +664,7 @@ async fn create_pairing_session(
     State(state): State<AppState>,
 ) -> Result<Json<PairingSessionResponse>, ApiError> {
     ensure_pairing_admission(&state)?;
-    let pairing_session = state
-        .database
-        .create_pairing_session()
-        .await?;
+    let pairing_session = state.database.create_pairing_session().await?;
 
     tracing::info!(
         "agentty_backend pairing_session_created session_id={} expires_at={} host_token_tail={}",
@@ -1059,10 +1049,7 @@ async fn connector_control_websocket(
     let Some(connector_id) = token.connector_id else {
         return Err(ApiError::unauthorized("Invalid relay websocket token."));
     };
-    state
-        .database
-        .touch_connector(connector_id.clone())
-        .await?;
+    state.database.touch_connector(connector_id.clone()).await?;
     Ok(ws.on_upgrade(move |socket| async move {
         let _permit = permit;
         if is_probe {
@@ -1201,10 +1188,7 @@ async fn notify(
     );
 
     let send_request = ApnsPushRequest::agentty_notification(device, request);
-    state
-        .push_sender
-        .send(send_request)
-        .await?;
+    state.push_sender.send(send_request).await?;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -2273,10 +2257,9 @@ async fn handle_connector_control_socket(
 ) {
     let (mut sink, mut stream) = socket.split();
     let (control_tx, mut control_rx) = mpsc::unbounded_channel();
-    let control_connection_id = state.relay_broker.register_connector_control(
-        relay_host_id.clone(),
-        control_tx,
-    );
+    let control_connection_id = state
+        .relay_broker
+        .register_connector_control(relay_host_id.clone(), control_tx);
     let connected_at = Instant::now();
     tracing::info!(
         "agentty_backend connector_control_connected relay_host_id={} connector_id={} connection_id={}",

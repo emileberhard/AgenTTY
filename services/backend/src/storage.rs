@@ -1768,49 +1768,45 @@ impl Database {
         now: i64,
     ) -> Result<bool> {
         self.connection
-            .call(
-                move |connection| -> rusqlite::Result<bool> {
-                    let existing_row = connection
-                        .query_row(
-                            r#"
+            .call(move |connection| -> rusqlite::Result<bool> {
+                let existing_row = connection
+                    .query_row(
+                        r#"
                         SELECT
                             issue_severity,
                             last_alerted_at_epoch_seconds
                         FROM analytics_issue_alerts
                         WHERE signature_key = ?
                         "#,
-                            params![&issue.signature_key],
-                            |row| {
-                                let severity: String = row.get(0)?;
-                                Ok((
-                                    parse_analytics_issue_severity(&severity)?,
-                                    row.get::<_, Option<i64>>(1)?,
-                                ))
+                        params![&issue.signature_key],
+                        |row| {
+                            let severity: String = row.get(0)?;
+                            Ok((
+                                parse_analytics_issue_severity(&severity)?,
+                                row.get::<_, Option<i64>>(1)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+
+                let existing_severity = existing_row.as_ref().map(|(severity, _)| *severity);
+                let last_alerted_at_epoch_seconds = existing_row
+                    .as_ref()
+                    .and_then(|(_, last_alerted_at_epoch_seconds)| *last_alerted_at_epoch_seconds);
+                let severity_escalated = existing_severity
+                    .map(|severity| issue.issue_severity.rank() > severity.rank())
+                    .unwrap_or(false);
+                let should_send_alert =
+                    matches!(issue.issue_severity, AnalyticsIssueSeverity::Blocked)
+                        && last_alerted_at_epoch_seconds.is_none_or(
+                            |last_alerted_at_epoch_seconds| {
+                                severity_escalated
+                                    || now - last_alerted_at_epoch_seconds >= cooldown_seconds
                             },
-                        )
-                        .optional()?;
+                        );
 
-                    let existing_severity = existing_row.as_ref().map(|(severity, _)| *severity);
-                    let last_alerted_at_epoch_seconds =
-                        existing_row
-                            .as_ref()
-                            .and_then(|(_, last_alerted_at_epoch_seconds)| {
-                                *last_alerted_at_epoch_seconds
-                            });
-                    let severity_escalated = existing_severity
-                        .map(|severity| issue.issue_severity.rank() > severity.rank())
-                        .unwrap_or(false);
-                    let should_send_alert =
-                        matches!(issue.issue_severity, AnalyticsIssueSeverity::Blocked)
-                            && last_alerted_at_epoch_seconds.is_none_or(
-                                |last_alerted_at_epoch_seconds| {
-                                    severity_escalated
-                                        || now - last_alerted_at_epoch_seconds >= cooldown_seconds
-                                },
-                            );
-
-                    connection.execute(
-                        r#"
+                connection.execute(
+                    r#"
                     INSERT INTO analytics_issue_alerts (
                         signature_key,
                         user_key_hash,
@@ -1836,20 +1832,19 @@ impl Database {
                             excluded.last_seen_at_epoch_seconds
                         )
                     "#,
-                        params![
-                            &issue.signature_key,
-                            &issue.user_key_hash,
-                            issue.issue_kind.as_str(),
-                            issue.issue_severity.as_str(),
-                            &issue.summary,
-                            issue.first_seen_at_epoch_seconds,
-                            issue.last_seen_at_epoch_seconds,
-                        ],
-                    )?;
+                    params![
+                        &issue.signature_key,
+                        &issue.user_key_hash,
+                        issue.issue_kind.as_str(),
+                        issue.issue_severity.as_str(),
+                        &issue.summary,
+                        issue.first_seen_at_epoch_seconds,
+                        issue.last_seen_at_epoch_seconds,
+                    ],
+                )?;
 
-                    Ok(should_send_alert)
-                },
-            )
+                Ok(should_send_alert)
+            })
             .await
             .context("failed to upsert analytics issue candidate")
     }

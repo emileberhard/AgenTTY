@@ -550,10 +550,8 @@ mod tests {
     fn replays_pending_open_when_connector_reconnects() {
         let broker = RelayBroker::default();
         let (control_tx_one, mut control_rx_one) = mpsc::unbounded_channel();
-        let control_connection_one = broker.register_connector_control(
-            "host-1".to_owned(),
-            control_tx_one,
-        );
+        let control_connection_one =
+            broker.register_connector_control("host-1".to_owned(), control_tx_one);
 
         broker
             .create_session(
@@ -572,10 +570,7 @@ mod tests {
         broker.unregister_connector_control("host-1", control_connection_one);
 
         let (control_tx_two, mut control_rx_two) = mpsc::unbounded_channel();
-        broker.register_connector_control(
-            "host-1".to_owned(),
-            control_tx_two,
-        );
+        broker.register_connector_control("host-1".to_owned(), control_tx_two);
 
         assert!(matches!(
             control_rx_two.try_recv(),
@@ -587,16 +582,12 @@ mod tests {
     fn stale_connector_unregister_does_not_remove_newer_connection() {
         let broker = RelayBroker::default();
         let (control_tx_one, _control_rx_one) = mpsc::unbounded_channel();
-        let control_connection_one = broker.register_connector_control(
-            "host-1".to_owned(),
-            control_tx_one,
-        );
+        let control_connection_one =
+            broker.register_connector_control("host-1".to_owned(), control_tx_one);
 
         let (control_tx_two, mut control_rx_two) = mpsc::unbounded_channel();
-        let control_connection_two = broker.register_connector_control(
-            "host-1".to_owned(),
-            control_tx_two,
-        );
+        let control_connection_two =
+            broker.register_connector_control("host-1".to_owned(), control_tx_two);
 
         broker.unregister_connector_control("host-1", control_connection_one);
         assert!(broker.is_connector_online("host-1"));
