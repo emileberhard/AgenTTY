@@ -29,7 +29,6 @@ struct HostInfoRow: View {
     let icon: String
     let title: String
     let subtitle: String
-    var selectableSubtitle = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -41,101 +40,57 @@ struct HostInfoRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .foregroundStyle(AppTheme.primaryText)
-                subtitleView
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondaryText)
             }
 
             Spacer(minLength: 4)
         }
         .padding(.vertical, 4)
         .listRowBackground(AppTheme.sheetListRowBackground)
-    }
-
-    @ViewBuilder
-    private var subtitleView: some View {
-        if selectableSubtitle {
-            Text(subtitle)
-                .font(.caption)
-                .foregroundStyle(AppTheme.secondaryText)
-                .textSelection(.enabled)
-        } else {
-            Text(subtitle)
-                .font(.caption)
-                .foregroundStyle(AppTheme.secondaryText)
-        }
     }
 }
 
 @safe
 struct HostCommandRow: View {
-    let icon: String
-    let title: String
     let command: String
 
+    @State private var copyCount = 0
     @State private var hasCopied = false
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(AppTheme.secondaryText)
-                .frame(width: 18)
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text(title)
+        Button {
+            UIPasteboard.general.string = command
+            copyCount += 1
+        } label: {
+            HStack(spacing: 12) {
+                Text(command)
+                    .font(.footnote.monospaced())
                     .foregroundStyle(AppTheme.primaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                Button {
-                    UIPasteboard.general.string = command
-                    withAnimation(.spring(duration: 0.2)) {
-                        hasCopied = true
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            hasCopied = false
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(command)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(AppTheme.primaryText)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-
-                        Spacer(minLength: 0)
-
-                        Image(systemName: hasCopied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(hasCopied ? .green : AppTheme.secondaryText)
-                            .frame(width: 20, height: 20)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(commandBackground)
-                    .overlay(commandBorder)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(hasCopied ? "Copied" : "Copy command")
+                Image(systemName: hasCopied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(hasCopied ? .green : AppTheme.secondaryText)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 20, height: 20)
             }
-
-            Spacer(minLength: 4)
+            .padding(.vertical, 6)
+            .contentShape(.rect)
         }
-        .padding(.vertical, 4)
+        .buttonStyle(.plain)
+        .accessibilityLabel(hasCopied ? "Copied" : "Copy command")
+        .accessibilityValue(command)
+        .sensoryFeedback(.selection, trigger: copyCount)
         .listRowBackground(AppTheme.sheetListRowBackground)
-    }
-
-    private var commandBackground: some View {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(AppTheme.surfaceOrnamentFill)
-    }
-
-    private var commandBorder: some View {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .stroke(
-                hasCopied ? Color.green.opacity(0.4) : AppTheme.surfaceOrnamentStroke,
-                lineWidth: 1
-            )
+        .task(id: copyCount) {
+            guard copyCount > 0 else { return }
+            hasCopied = true
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            hasCopied = false
+        }
     }
 }
 

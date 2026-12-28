@@ -38,6 +38,13 @@ struct AutomaticHostSetupView: View {
             && !hasPendingSetup
     }
 
+    private var usesRelayFallback: Binding<Bool> {
+        Binding(
+            get: { setupMode == .recommended },
+            set: { setupMode = $0 ? .recommended : .directOnly }
+        )
+    }
+
     private var automaticSetupErrorIsPresented: Binding<Bool> {
         Binding(
             get: { errorMessage != nil },
@@ -57,104 +64,67 @@ struct AutomaticHostSetupView: View {
     var body: some View {
         List {
             Section {
-                ForEach(AgenTTYAutomaticSetupMode.allCases, id: \.self) { mode in
-                    automaticSetupModeRow(mode)
-                }
+                HostCommandRow(command: setupMode.command)
+
+                Toggle("Use Relay as Fallback", isOn: usesRelayFallback)
+                    .foregroundStyle(AppTheme.primaryText)
+                    .listRowBackground(AppTheme.sheetListRowBackground)
+                    .disabled(statusMessage != nil)
             } header: {
-                Text("Setup Mode")
+                Text("1. Run on the Host")
             } footer: {
-                Text("Both modes add one AgenTTY SSH public key for this user, use ~/.agentty for managed tmux/runtime files, and avoid editing normal shell startup files outside AgenTTY's managed directory.")
+                Text("Adds an SSH key and keeps its files in ~/.agentty. The relay carries encrypted SSH when this device can’t reach the host directly. It never gets your private key.")
             }
 
             Section {
-                HostCommandRow(
-                    icon: "terminal",
-                    title: "Run this on the host first",
-                    command: setupMode.command
-                )
-                setupInfoRow(
-                    icon: "network",
-                    title: setupModeDetailTitle,
-                    subtitle: setupModeDetailSubtitle
-                )
-            } header: {
-                Text("Automatic Setup")
-            } footer: {
-                Text("Run the host command, then scan its QR code here. If scanning is inconvenient, you can type the short code manually.")
-            }
-
-            Section {
-                Button {
-                    openScanner()
-                } label: {
+                if let statusMessage {
                     HStack(spacing: 12) {
-                        Image(systemName: "qrcode.viewfinder")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(.orange)
-                            .frame(width: 18)
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Scan Host QR")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(AppTheme.primaryText)
-
-                            Text("Scan the QR code that the host command prints in the terminal.")
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                        }
-
-                        Spacer(minLength: 4)
-
-                        if pairingTask != nil {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: "camera")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(AppTheme.secondaryText)
-                        }
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(statusMessage)
+                            .foregroundStyle(AppTheme.primaryText)
                     }
                     .padding(.vertical, 4)
-                    .contentShape(.rect)
-                }
-                .disabled(pairingTask != nil || hasPendingSetup)
-                .listRowBackground(AppTheme.sheetListRowBackground)
+                    .listRowBackground(AppTheme.sheetListRowBackground)
+                } else {
+                    Button {
+                        openScanner()
+                    } label: {
+                        Label("Scan QR Code", systemImage: "qrcode.viewfinder")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(AppTheme.accent)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 12, trailing: 0))
+                    .listRowSeparator(.hidden)
 
-                SheetFormFieldRow(
-                    icon: "number",
-                    label: "Code",
-                    placeholder: "ABCD-EFGH",
-                    text: $manualCode,
-                    field: .code,
-                    focusedField: $focusedField,
-                    isValid: canSubmitCode,
-                    autocapitalization: .characters,
-                    submitLabel: .go,
-                    onSubmit: submitManualCode,
-                    showsValidationIndicator: false,
-                    trailingAccessory: AnyView(
-                        Button("Pair") {
-                            submitManualCode()
-                        }
-                        .disabled(!canSubmitCode)
+                    SheetFormFieldRow(
+                        icon: "number",
+                        label: "Code",
+                        placeholder: "ABCD-EFGH",
+                        text: $manualCode,
+                        field: .code,
+                        focusedField: $focusedField,
+                        autocapitalization: .characters,
+                        submitLabel: .go,
+                        onSubmit: submitManualCode,
+                        trailingAccessory: AnyView(
+                            Button("Pair") {
+                                submitManualCode()
+                            }
+                            .disabled(!canSubmitCode)
+                        )
                     )
-                )
+                }
             } header: {
-                Text("Claim Host")
+                Text("2. Scan or Type Its Code")
             } footer: {
                 if manualCode.unicodeScalars.count(where: { $0.isASCII && CharacterSet.alphanumerics.contains($0) }) > 8,
                    AgenTTYPairingRelayClient.pairingCode(from: manualCode) == nil {
-                    Text("Enter the 8-character pairing code.")
-                }
-            }
-
-            if let statusMessage {
-                Section {
-                    setupInfoRow(
-                        icon: "hourglass",
-                        title: "Status",
-                        subtitle: statusMessage
-                    )
+                    Text("The code has 8 characters.")
+                        .foregroundStyle(.red)
                 }
             }
         }
@@ -182,7 +152,7 @@ struct AutomaticHostSetupView: View {
             cancelPairingTask()
         }
         .alert(
-            pairingCodeExpired ? "Pairing Code Expired" : "Automatic Setup Error",
+            pairingCodeExpired ? "Pairing Code Expired" : "Couldn’t Pair",
             isPresented: automaticSetupErrorIsPresented
         ) {
             Button("OK") {}
@@ -211,7 +181,7 @@ struct AutomaticHostSetupView: View {
                     }
                 )
                 .ignoresSafeArea()
-                .navigationTitle("Scan Host QR")
+                .navigationTitle("Scan QR Code")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -385,7 +355,7 @@ struct AutomaticHostSetupView: View {
             return
         }
         guard let keyID = keyStore.defaultGeneratedKeyID(named: defaultAutomaticKeyName) else {
-            errorMessage = "Unable to create or load the default AgenTTY SSH key."
+            errorMessage = "AgenTTY couldn’t create an SSH key on this device."
             return
         }
 
@@ -450,7 +420,7 @@ struct AutomaticHostSetupView: View {
             keyID: keyID,
             expiresAtEpochSeconds: claim.expiresAtEpochSeconds
         )
-        statusMessage = "Waiting for the host to authorize the AgenTTY key..."
+        statusMessage = "Waiting for the host…"
         try await waitForCompletion(sessionID: claim.sessionID, keyID: keyID)
     }
 
@@ -484,7 +454,7 @@ struct AutomaticHostSetupView: View {
                     ]
                 )
                 do {
-                    statusMessage = "Verifying that this iPhone can open a usable terminal session..."
+                    statusMessage = "Testing the connection…"
                     let nextRoute = try await nextRouteAfterPairingCompletion(
                         from: completion,
                         keyID: keyID
@@ -717,67 +687,6 @@ struct AutomaticHostSetupView: View {
     private var defaultAutomaticKeyName: String {
         "AgenTTY on \(UIDevice.current.name)"
     }
-
-    private var setupModeDetailTitle: String {
-        switch setupMode {
-        case .recommended:
-            return "Recommended setup keeps SSH reliable"
-        case .directOnly:
-            return "Direct setup uses only reachable SSH"
-        }
-    }
-
-    private var setupModeDetailSubtitle: String {
-        switch setupMode {
-        case .recommended:
-            return "Full AgenTTY Setup adds a fallback relay connector when your iPhone cannot reach SSH directly. SSH remains normal SSH; the relay does not receive your private key or terminate the SSH session."
-        case .directOnly:
-            return "AgenTTY still handles the SSH key and managed runtime, but this host will only connect when your iPhone can reach SSH directly."
-        }
-    }
-
-    private func automaticSetupModeRow(_ mode: AgenTTYAutomaticSetupMode) -> some View {
-        Button {
-            setupMode = mode
-        } label: {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: setupMode == mode ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(setupMode == mode ? .orange : AppTheme.secondaryText)
-                    .frame(width: 22)
-
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 8) {
-                        Text(mode.title)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(AppTheme.primaryText)
-
-                        if let badge = mode.badge {
-                            Text(badge)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.orange)
-                        }
-                    }
-
-                    Text(mode.summary)
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: 0)
-            }
-            .padding(.vertical, 4)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .disabled(pairingTask != nil || hasPendingSetup)
-        .listRowBackground(AppTheme.sheetListRowBackground)
-    }
-
-    private func setupInfoRow(icon: String, title: String, subtitle: String) -> some View {
-        HostInfoRow(icon: icon, title: title, subtitle: subtitle, selectableSubtitle: true)
-    }
 }
 
 @MainActor
@@ -832,17 +741,17 @@ private enum AgenTTYPairingQRCodeSetupError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .missingSSHKey:
-            "Unable to load the selected AgenTTY SSH key."
+            "AgenTTY couldn’t load its SSH key from this device."
         case .missingDetectedUsername:
-            "Pairing completed, but the host did not report a usable username."
+            "The host didn’t report a username. Use Manual Setup instead."
         case .missingHostAddress:
-            "Pairing completed, but the host did not report a usable hostname."
+            "The host didn’t report an address. Use Manual Setup instead."
         case .invalidHostMetadata:
-            "Pairing completed with invalid host metadata."
+            "The host sent details AgenTTY can’t use. Use Manual Setup instead."
         case .pairingFailed(let message):
             message
         case .pairingExpired:
-            "Run Automatic Setup on the host again."
+            "Run the command on the host again to get a new code."
         }
     }
 }

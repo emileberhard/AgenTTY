@@ -67,9 +67,9 @@ nonisolated enum AgenTTYAutomaticSetupPendingState: Equatable, Sendable, Codable
     var statusMessage: String {
         switch self {
         case .claiming:
-            "Claiming pairing session..."
+            "Pairing…"
         case .claimed:
-            "Waiting for the host to finish setup..."
+            "Waiting for the host…"
         }
     }
 

@@ -29,15 +29,6 @@ enum HostValidationFailure {
         }
     }
 
-    var alertTitle: String {
-        switch self {
-        case .unreachable:
-            "Couldn't Reach Host"
-        case .unverified:
-            guidance.title
-        }
-    }
-
     var saveStage: AgenTTYAnalyticsHostSetupStage {
         switch self {
         case .unreachable:
@@ -296,9 +287,8 @@ struct HostDetailView: View {
         }
         .navigationDestination(isPresented: $showReachabilityTroubleshooting) {
             HostReachabilityTroubleshootingView(
-                draft: draft,
-                failureMessage: reachabilityTracker?.lastFailureMessage,
-                validationFailure: lastValidationFailure
+                message: lastValidationFailure?.guidance.message ?? reachabilityTracker?.lastFailureMessage,
+                suggestions: lastValidationFailure?.guidance.suggestions ?? AgenTTYSSHRecoveryGuidance.unreachableSuggestions
             )
         }
         .confirmationDialog(
@@ -334,7 +324,7 @@ struct HostDetailView: View {
             Text(errorMessage ?? "Unknown error.")
         }
         .alert(
-            lastValidationFailure?.alertTitle ?? "",
+            lastValidationFailure?.guidance.title ?? "",
             isPresented: validationAlertIsPresented,
             presenting: failedValidation
         ) { validation in
@@ -549,7 +539,7 @@ struct HostDetailView: View {
     private var manualKeySection: some View {
         Section {
             keyPickerContent
-            if let selectedAuthorizedKeyLine {
+            if draft.setupMethod == .manual, let selectedAuthorizedKeyLine {
                 SSHPublicKeyExportView(publicKey: selectedAuthorizedKeyLine)
             }
         } footer: {
