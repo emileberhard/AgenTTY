@@ -233,6 +233,16 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
         return false
     }
 
+    func deadPathSample() async -> SSHDeadPathCheck.Sample? {
+        guard let socket = stateQueue.sync(execute: { rootChannel }) as? any SocketOptionProvider else { return nil }
+        return try? await socket.getTCPConnectionInfo().map {
+            SSHDeadPathCheck.Sample(
+                unacknowledgedBytes: $0.tcpi_snd_sbbytes,
+                retransmittedBytes: $0.tcpi_txretransmitbytes
+            )
+        }.get()
+    }
+
     func writeRemoteFile(
         _ data: Data,
         remotePath: String,

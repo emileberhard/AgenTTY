@@ -207,6 +207,7 @@ final class TerminalBridge {
     private var lastRetryFailure: AgenTTYSSHRetryFailure?
     private var connectionProgress: SSHClientSession.Progress?
     private var livenessTask: Task<Void, Never>?
+    private var deadPathTask: Task<Void, Never>?
     private var notificationPermissionDenied = false
     private var notificationHostSetupFailed = false
     private var preReadyFailureCircuitBreaker = AgenTTYPreReadyFailureCircuitBreaker()
@@ -336,6 +337,7 @@ final class TerminalBridge {
         terminalInboundDataRouter.setSwipeNotifyActive(false)
         networkPathObserver.stop()
         livenessTask?.cancel()
+        deadPathTask?.cancel()
         reconnectScreen.invalidate()
         reconnectWorkItem?.cancel()
         reconnectWorkItem = nil
@@ -985,11 +987,39 @@ final class TerminalBridge {
                 "liveness trigger=\(trigger.rawValue, privacy: .public) generation=\(generation) route=\(route, privacy: .public) attempts=\(check.attempts) elapsed_ms=\(elapsed) inbound=\(inbound) outcome=\(check.outcome.rawValue, privacy: .public)"
             )
             guard check.outcome == .failed, !inbound else { return }
-            self.emitStatusLine("[agentty] connection unresponsive; reconnecting...")
-            self.reconnectAttempt = 0
-            let reason = "liveness_probe_failed:\(trigger.rawValue)"
-            self.startSSHConnection(reason: reason, localCloseReason: reason)
+            self.reconnectUnresponsiveTransport(trigger)
         }
+
+        guard activeRouteMode == .direct, let connectionTarget = activeConnectionTarget else { return }
+        deadPathTask?.cancel()
+        deadPathTask = Task { [weak self] in
+            let isDead = await SSHDeadPathCheck.waitUntilDead(
+                receivedData: { ssh.inboundReadCount != baseline },
+                sample: { await ssh.deadPathSample() },
+                connectTime: {
+                    let connectStart = ContinuousClock.now
+                    let result: Void? = try? await AgenTTYHostReachabilityProbe.verifyReachable(
+                        host: connectionTarget.host,
+                        port: connectionTarget.port,
+                        timeoutSeconds: 2
+                    )
+                    return result.map { ContinuousClock.now - connectStart }
+                }
+            )
+            guard isDead, !Task.isCancelled, let self, self.connectionGeneration == generation, self.ssh === ssh else { return }
+            let elapsed = EsmaDiagnostics.elapsedMilliseconds(since: start)
+            EsmaLog.terminal.info(
+                "dead path trigger=\(trigger.rawValue, privacy: .public) generation=\(generation) elapsed_ms=\(elapsed)"
+            )
+            self.reconnectUnresponsiveTransport(trigger)
+        }
+    }
+
+    private func reconnectUnresponsiveTransport(_ trigger: SSHLivenessTrigger) {
+        emitStatusLine("[agentty] connection unresponsive; reconnecting...")
+        reconnectAttempt = 0
+        let reason = "liveness_probe_failed:\(trigger.rawValue)"
+        startSSHConnection(reason: reason, localCloseReason: reason)
     }
 
     private func startSSHSession(
@@ -1627,6 +1657,8 @@ final class TerminalBridge {
     private func clearTransportState() {
         livenessTask?.cancel()
         livenessTask = nil
+        deadPathTask?.cancel()
+        deadPathTask = nil
         terminalInboundDataRouter.setAcceptingData(false)
         terminalInboundDataRouter.setSwipeNotifyActive(false)
         connectPreflightTask?.cancel()
