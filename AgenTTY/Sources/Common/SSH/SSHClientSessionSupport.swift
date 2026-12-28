@@ -93,17 +93,6 @@ nonisolated extension AgenTTYSSHTransportFailureClassifier {
 }
 
 extension SSHClientSession {
-    nonisolated static func logPreview(of data: Data, maxBytes: Int = 80) -> String {
-        let limited = data.prefix(maxBytes)
-        let text = String(decoding: limited, as: UTF8.self)
-            .replacingOccurrences(of: "\r", with: "\\r")
-            .replacingOccurrences(of: "\n", with: "\\n")
-        if data.count > maxBytes {
-            return "\(text)…"
-        }
-        return text
-    }
-
     nonisolated struct DictationPane: Sendable {
         static let lookup = "\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) display-message -p -t '=\(AgenTTYConnection.tmuxSessionName):' '#{pane_id}:#{pane_pid}'"
         let id: Int

@@ -10,31 +10,11 @@ nonisolated enum EsmaLog {
 }
 
 nonisolated enum EsmaDiagnostics {
-    private static let verboseLoggingKey = "AGENTTY_VERBOSE_LOGGING"
-
-    static var verboseLoggingEnabled: Bool {
-        if let value = unsafe getenv(verboseLoggingKey) {
-            let normalized = unsafe String(cString: value)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            return parseBooleanEnvironmentValue(normalized)
-        }
-        return false
-    }
-
-    static func shouldLog(counter: Int, defaultLimit: Int) -> Bool {
-        verboseLoggingEnabled || counter <= defaultLimit
-    }
-
     static func elapsedMilliseconds(
         since startNanoseconds: UInt64,
         nowNanoseconds: UInt64 = DispatchTime.now().uptimeNanoseconds
     ) -> UInt64 {
         guard nowNanoseconds >= startNanoseconds else { return 0 }
         return (nowNanoseconds - startNanoseconds) / 1_000_000
-    }
-
-    private static func parseBooleanEnvironmentValue(_ normalized: String) -> Bool {
-        return normalized == "1" || normalized == "true" || normalized == "yes" || normalized == "on"
     }
 }

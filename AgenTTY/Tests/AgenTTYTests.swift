@@ -1034,13 +1034,6 @@ struct AgenTTYTests {
 
     @MainActor
     @Test
-    func ghosttyWindowPaddingCLIValueEncoding() {
-        #expect(AgenTTYGhosttyConfig.WindowPadding(topLeft: 3, bottomRight: 3).cliValue == "3")
-        #expect(AgenTTYGhosttyConfig.WindowPadding(topLeft: 1, bottomRight: 4).cliValue == "1,4")
-    }
-
-    @MainActor
-    @Test
     func backspaceRepeatAcceleratesAndCapsAtTenSeconds() throws {
         let backspace = try #require(KeyAction.backspace.repeatBehavior)
         #expect(backspace.initialDelay == 0.25)

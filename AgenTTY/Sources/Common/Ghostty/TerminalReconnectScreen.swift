@@ -211,7 +211,7 @@ nonisolated enum AgenTTYReconnectScreenRenderer {
 @MainActor
 final class TerminalReconnectScreenPresenter {
     /// Writes terminal bytes locally (never over SSH).
-    var writeOutput: ((Data, String) -> Void)?
+    var writeOutput: ((Data) -> Void)?
 
     /// True once the screen owns the terminal, which is also the signal that
     /// `[agentty]` status lines must not paint over it.
@@ -293,7 +293,7 @@ final class TerminalReconnectScreenPresenter {
         }
         isPresenting = false
         drawnShape = nil
-        writeOutput?(AgenTTYReconnectScreenRenderer.dismissData(), "reconnect-screen-dismiss")
+        writeOutput?(AgenTTYReconnectScreenRenderer.dismissData())
     }
 
     private func redrawOrTick(previous: AgenTTYReconnectScreenInput?) {
@@ -328,8 +328,7 @@ final class TerminalReconnectScreenPresenter {
                 now: Date(),
                 notice: input.notice,
                 progress: input.progress
-            ),
-            "reconnect-screen"
+            )
         )
     }
 
@@ -349,14 +348,14 @@ final class TerminalReconnectScreenPresenter {
         }
         data.append(detailRowData(phase: phase, input: input, layout: layout))
         guard !data.isEmpty else { return }
-        writeOutput?(data, "reconnect-screen-tick")
+        writeOutput?(data)
     }
 
     private func paintDetailRow(phase: AgenTTYReconnectScreenPhase, input: AgenTTYReconnectScreenInput) {
         let layout = AgenTTYReconnectScreenRenderer.layout(rows: input.rows, columns: input.columns, notice: input.notice)
         let data = detailRowData(phase: phase, input: input, layout: layout)
         guard !data.isEmpty else { return }
-        writeOutput?(data, "reconnect-screen-detail")
+        writeOutput?(data)
     }
 
     private func detailRowData(

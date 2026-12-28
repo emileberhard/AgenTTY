@@ -21,7 +21,6 @@ struct ShortcutCommandTests {
 
         let script = TerminalBridge.tmuxCreateWindowAndRunCommand(
             command,
-            maxShellCount: 10,
             reuseRightmostWorkingDirectory: true
         )
 
@@ -32,18 +31,6 @@ struct ShortcutCommandTests {
         #expect(script.contains("paste-buffer -p -d"))
         #expect(script.contains("send-keys"))
         #expect(script.contains("Enter"))
-    }
-
-    @Test
-    func tmuxCommandEnforcesAtLeastOneShellSlot() {
-        let script = TerminalBridge.tmuxCreateWindowAndRunCommand(
-            "true",
-            maxShellCount: 0,
-            reuseRightmostWorkingDirectory: false
-        )
-
-        #expect(script.contains("MAX_SHELL_COUNT=1\n"))
-        #expect(script.contains(#"-ge "$MAX_SHELL_COUNT""#))
     }
 
     @Test

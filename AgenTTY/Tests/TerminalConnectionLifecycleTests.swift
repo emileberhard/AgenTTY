@@ -32,28 +32,4 @@ struct TerminalConnectionLifecycleTests {
         #expect(result?.outcome == (secondSucceeds ? .confirmed : .failed))
         #expect(attempts == 2)
     }
-
-    @Test(arguments: [
-        (AgenTTYConnectionLifecycleEvent.willResignActive, state(live: true), AgenTTYConnectionLifecycleAction.beginBackgroundWarmHold),
-        (.didEnterBackground, state(live: true), .beginBackgroundWarmHold),
-        (.didEnterBackground, state(pending: true), .beginBackgroundWarmHold),
-        (.didEnterBackground, state(), .none),
-        (.didBecomeActive, state(), .reconnectActiveHost),
-        (.didBecomeActive, state(live: true), .verifyTransportLiveness),
-        (.didBecomeActive, state(target: false), .none),
-        (.didBecomeActive, state(recovery: true), .none),
-    ])
-    func lifecycle(event: AgenTTYConnectionLifecycleEvent, state: AgenTTYConnectionLifecycleState, expected: AgenTTYConnectionLifecycleAction) {
-        #expect(AgenTTYConnectionLifecyclePolicy.action(for: event, state: state) == expected)
-    }
-
-    private static func state(target: Bool = true, live: Bool = false, pending: Bool = false, recovery: Bool = false) -> AgenTTYConnectionLifecycleState {
-        .init(
-            hasActiveConnectionTarget: target,
-            hasLiveTransport: live,
-            hasPendingConnectionWork: pending,
-            hasRecoveryRequest: recovery,
-            isShuttingDown: false
-        )
-    }
 }

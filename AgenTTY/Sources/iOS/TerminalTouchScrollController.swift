@@ -43,7 +43,6 @@ final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate
     private weak var host: TerminalTouchScrollHost?
     private weak var tapGesture: UITapGestureRecognizer?
     private weak var panGesture: UIPanGestureRecognizer?
-    private var didLogTouchScrollPath = false
 
     private var panDisplayLink: CADisplayLink?
     private var panLastTimestamp: CFTimeInterval?
@@ -96,7 +95,6 @@ final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate
         cancelMomentum()
         let location = gesture.location(in: gesture.view)
         cacheMousePosition(location)
-        logTapDispatchContext(location: location)
         host?.setSurfaceFocus(true, reason: "tap")
         dispatchPrimaryTapClick()
     }
@@ -169,11 +167,7 @@ final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate
     ) -> Bool {
         guard gestureRecognizer === tapGesture else { return true }
         guard let surface = unsafe host?.ghosttySurface else { return true }
-        let hasSelection = unsafe ghostty_surface_has_selection(surface)
-        if hasSelection, EsmaDiagnostics.verboseLoggingEnabled {
-            EsmaLog.terminal.debug("touch tap ignored because selection is active")
-        }
-        return !hasSelection
+        return unsafe !ghostty_surface_has_selection(surface)
     }
 
     private func smoothPanVelocity(_ rawVelocity: CGPoint) -> CGPoint {
@@ -258,11 +252,6 @@ final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate
 
     private func touchScrollDeltaPx(_ translation: CGPoint, velocity: CGPoint) -> CGPoint? {
         guard translation != .zero else { return nil }
-        if !didLogTouchScrollPath {
-            didLogTouchScrollPath = true
-            EsmaLog.terminal.info("touch scroll routed directly to SSH as SGR mouse wheel sequences")
-        }
-
         guard let host else { return nil }
         let scrollScale = touchScrollSensitivity * touchScrollVelocityBoost(for: velocity)
         return CGPoint(
@@ -368,30 +357,7 @@ final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate
             GHOSTTY_MOUSE_LEFT,
             mods
         )
-        let consumed = pressConsumed || releaseConsumed
-        if EsmaDiagnostics.verboseLoggingEnabled {
-            let label = Self.tapClickAttemptLabel(for: mods)
-            EsmaLog.terminal.debug(
-                "touch tap click attempt mods=\(label, privacy: .public) press_consumed=\(pressConsumed) release_consumed=\(releaseConsumed) consumed=\(consumed)"
-            )
-        }
-        return consumed
-    }
-
-    private func logTapDispatchContext(location: CGPoint) {
-        guard EsmaDiagnostics.verboseLoggingEnabled else { return }
-        guard let surface = unsafe host?.ghosttySurface else {
-            EsmaLog.terminal.debug("touch tap dispatch skipped because no ghostty surface exists")
-            return
-        }
-        let mouseCaptured = unsafe ghostty_surface_mouse_captured(surface)
-        let alternateScreen = unsafe ghostty_surface_is_alternate_screen(surface)
-        EsmaLog.terminal.debug(
-            """
-            touch tap at x=\(location.x, privacy: .public) y=\(location.y, privacy: .public) \
-            mouse_captured=\(mouseCaptured) alternate_screen=\(alternateScreen)
-            """
-        )
+        return pressConsumed || releaseConsumed
     }
 
     private static func combinedTapMods(
@@ -399,27 +365,6 @@ final class TerminalTouchScrollController: NSObject, UIGestureRecognizerDelegate
         _ rhs: ghostty_input_mods_e
     ) -> ghostty_input_mods_e {
         ghostty_input_mods_e(lhs.rawValue | rhs.rawValue)
-    }
-
-    private static func tapClickAttemptLabel(for mods: ghostty_input_mods_e) -> String {
-        let rawValue = mods.rawValue
-        if rawValue == combinedTapMods(GHOSTTY_MODS_SHIFT, GHOSTTY_MODS_SUPER).rawValue {
-            return "shift+super"
-        }
-        if rawValue == combinedTapMods(GHOSTTY_MODS_SHIFT, GHOSTTY_MODS_CTRL).rawValue {
-            return "shift+ctrl"
-        }
-        if rawValue == GHOSTTY_MODS_SHIFT.rawValue {
-            return "shift"
-        }
-        if rawValue == GHOSTTY_MODS_SUPER.rawValue {
-            return "super"
-        }
-        if rawValue == GHOSTTY_MODS_NONE.rawValue {
-            return "none"
-        }
-
-        return "unknown"
     }
 
     private func startMomentumScroll(initialVelocityPointsPerSecond velocity: CGPoint) {

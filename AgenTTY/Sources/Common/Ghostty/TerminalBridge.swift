@@ -31,20 +31,18 @@ nonisolated enum AgenTTYNotificationIssue: Equatable, Sendable {
     case hostSetupFailed
 }
 
-enum SyntheticFocusRefreshReason: String {
-    case themeChange = "theme-change"
+enum SyntheticFocusRefreshReason {
+    case themeChange
     case didBecomeActive
 }
 
 private struct AgenTTYAnalyticsSSHSession {
     let sessionID: String
     let hostID: UUID
-    let generation: Int
     let startedAt: Date
     let authMode: AgenTTYAnalyticsSSHAuthMode
-    var wasReady: Bool
-    var hadTerminalInput: Bool
-    var inputEventCount: Int
+    var wasReady = false
+    var inputEventCount = 0
 }
 
 private struct AgenTTYPendingShortcutShellCommand: Sendable {
@@ -54,92 +52,55 @@ private struct AgenTTYPendingShortcutShellCommand: Sendable {
     let completion: @MainActor @Sendable (Bool) -> Void
 }
 
-nonisolated private struct TerminalInboundRoutingState: Sendable {
-    var generation = 0
-    var surfaceBits: UInt = 0
-    var isAcceptingData = false
-    var isSwipeNotifyActive = false
-    var didLogFirstInboundBytes = false
-    var inboundChunkCount = 0
-}
+/// Writes to the Ghostty surface from its own serial queue.
+/// CRITICAL: write_pty_output must NOT be called from main thread because it can
+/// block waiting for surface mailbox space, and the main thread is the consumer
+/// of that mailbox — calling from main = self-deadlock.
+nonisolated private final class TerminalOutput: Sendable {
+    private struct Inbound {
+        var generation = 0
+        var isAccepting = false
+        var notifiesSwipe = false
+    }
 
-nonisolated private struct TerminalInboundRoute: Sendable {
-    let surfaceBits: UInt
-    let chunkCount: Int
-    let shouldLogFirstInboundBytes: Bool
-    let shouldLogChunk: Bool
-    let shouldNotifyTerminalDataUpdate: Bool
-}
+    private let inbound = Mutex(Inbound())
+    private let surfaceBits: UInt
+    private let queue = DispatchQueue(label: "dev.tuist.agentty.terminal-io", qos: .userInteractive)
 
-nonisolated private final class TerminalInboundDataRouter: Sendable {
-    private let state = Mutex(TerminalInboundRoutingState())
+    init(surfaceBits: UInt) {
+        self.surfaceBits = surfaceBits
+    }
 
-    func updateSurfaceBits(_ surfaceBits: UInt) {
-        state.withLock { state in
-            state.surfaceBits = surfaceBits
+    func acceptInbound(generation: Int) {
+        inbound.withLock {
+            $0.generation = generation
+            $0.isAccepting = true
         }
     }
 
-    func updateConnection(generation: Int, acceptingData: Bool) {
-        state.withLock { state in
-            state.generation = generation
-            state.isAcceptingData = acceptingData
-        }
-    }
-
-    func setAcceptingData(_ isAcceptingData: Bool) {
-        state.withLock { state in
-            state.isAcceptingData = isAcceptingData
+    func rejectInbound() {
+        inbound.withLock {
+            $0.isAccepting = false
+            $0.notifiesSwipe = false
         }
     }
 
     func setSwipeNotifyActive(_ isActive: Bool) {
-        state.withLock { state in
-            state.isSwipeNotifyActive = isActive
+        inbound.withLock { $0.notifiesSwipe = isActive }
+    }
+
+    func receive(_ data: Data, generation: Int, swipeDataDidArrive: () -> Void) {
+        let state = inbound.withLock { $0 }
+        guard state.isAccepting, state.generation == generation else { return }
+        write(data)
+        if state.notifiesSwipe {
+            swipeDataDidArrive()
         }
     }
 
-    func routeRemoteData(
-        _ data: Data,
-        generation: Int,
-        source: String,
-        terminalIOQueue: DispatchQueue,
-        notifyTerminalDataDidUpdate: @escaping @Sendable () -> Void
-    ) {
-        guard !data.isEmpty else { return }
-
-        guard let route = state.withLock({ state -> TerminalInboundRoute? in
-            guard state.generation == generation,
-                  state.isAcceptingData,
-                  state.surfaceBits != 0 else {
-                return nil
-            }
-
-            let shouldLogFirstInboundBytes = !state.didLogFirstInboundBytes
-            state.didLogFirstInboundBytes = true
-            state.inboundChunkCount += 1
-            let chunkCount = state.inboundChunkCount
-            return TerminalInboundRoute(
-                surfaceBits: state.surfaceBits,
-                chunkCount: chunkCount,
-                shouldLogFirstInboundBytes: shouldLogFirstInboundBytes,
-                shouldLogChunk: EsmaDiagnostics.shouldLog(counter: chunkCount, defaultLimit: 4),
-                shouldNotifyTerminalDataUpdate: state.isSwipeNotifyActive
-            )
-        }) else { return }
-
-        if route.shouldLogFirstInboundBytes {
-            EsmaLog.terminal.info("first inbound bytes=\(data.count) source=\(source, privacy: .public)")
-        }
-        if route.shouldLogChunk {
-            let preview = Self.logPreview(of: data)
-            EsmaLog.terminal.info(
-                "inbound chunk #\(route.chunkCount) source=\(source, privacy: .public) bytes=\(data.count) preview=\(preview, privacy: .public)"
-            )
-        }
-
-        terminalIOQueue.async {
-            guard let surface = unsafe UnsafeMutableRawPointer(bitPattern: route.surfaceBits) else { return }
+    func write(_ data: Data) {
+        queue.async { [surfaceBits] in
+            guard let surface = unsafe UnsafeMutableRawPointer(bitPattern: surfaceBits) else { return }
             unsafe data.withUnsafeBytes { rawBuffer in
                 guard let base = unsafe rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }
                 // Ghostty's processOutput path already schedules coalesced renderer wakeups.
@@ -147,23 +108,6 @@ nonisolated private final class TerminalInboundDataRouter: Sendable {
                 unsafe ghostty_surface_write_pty_output(surface, base, UInt(data.count))
             }
         }
-
-        if route.shouldNotifyTerminalDataUpdate {
-            notifyTerminalDataDidUpdate()
-        }
-    }
-
-    private static func logPreview(of data: Data, maxBytes: Int = 80) -> String {
-        let limited = data.prefix(maxBytes)
-        let bytes = Array(limited)
-        let text = String(decoding: bytes, as: UTF8.self)
-        let singleLine = text
-            .replacingOccurrences(of: "\r", with: "\\r")
-            .replacingOccurrences(of: "\n", with: "\\n")
-        if data.count > maxBytes {
-            return "\(singleLine)…"
-        }
-        return singleLine
     }
 }
 
@@ -198,7 +142,6 @@ final class TerminalBridge {
         category: .pointsOfInterest
     )
     private var connectionSignpost: (
-        generation: Int,
         id: OSSignpostID,
         state: OSSignpostIntervalState,
         startedAtNanoseconds: UInt64
@@ -211,18 +154,11 @@ final class TerminalBridge {
     private var notificationHostSetupFailed = false
     private var preReadyFailureCircuitBreaker = AgenTTYPreReadyFailureCircuitBreaker()
     private var hasNoHosts = false
-    private var isShuttingDown = false
     private var isApplicationActive = true
-    private var hasSizedSurface = false
     private var pendingStatusLines: [String] = []
-    private var pendingNoHostsOnboarding = false
-    private var didRenderNoHostsOnboarding = false
-    private var lastRenderedNoHostsOnboardingSize: (columns: Int, rows: Int)?
+    private var renderedOnboardingSize: TerminalWindowSize?
     private var latestWindowSize: TerminalWindowSize?
-    private var lastLoggedTerminalSize: (columns: Int, rows: Int)?
-    private var renderCallCount = 0
     private var syntheticFocusRefreshRenderGeneration: UInt = 0
-    private var didLogFirstKeyboardWrite = false
     private var isDirectionalPadCursorStyleActive = false
     static let maxTmuxShellCount = 10
     private var shellSelectionRevision = 0
@@ -244,10 +180,8 @@ final class TerminalBridge {
     private let syntheticFocusRefreshFollowUpRenderDelay: TimeInterval = 0.08
     private let notificationsRefreshLeadTime: TimeInterval = 6 * 60 * 60
     private let minimumNotificationsRefreshDelay: TimeInterval = 60
-    private let shellLineCountPollCadence = 4
-    private var shellPollTicksSinceLineCountRefresh = 0
-    // Ordinary shells use scrollback milestones. Agent windows use completed-turn milestones.
-    private let shellTitleContextLineLimit = 5_000
+    private let shellTitlePollCadence = 4
+    private var shellPollTicksSinceTitleTracking = 0
     private let minimumShellTitleCharacterLimit = 12
     private let maximumShellTitleCharacterLimit = 120
     private var shellTitleCharacterLimit = 40
@@ -260,17 +194,11 @@ final class TerminalBridge {
     private var shellTitleObservationsByWindowID: [Int: ShellTitleObservation] = [:]
     private var lastPublishedShellStateSignature: ShellStateSignature?
     private let shellContextBranchRefreshInterval: TimeInterval = 3
-    private var shellContextGitHeadByWorkingDirectory: [String: GitHeadResolution] = [:]
+    private var shellContextBranchByWorkingDirectory: [String: String] = [:]
     private var shellContextLastLookupDateByWorkingDirectory: [String: Date] = [:]
-    private var shellContextBranchLookupInFlight: ShellContextBranchLookupRequest?
-    private var shellContextBranchLookupRequestSequence = 0
+    private var shellContextBranchLookupInFlight: String?
     private var lastPublishedActiveShellContextSignature: ActiveShellContextSignature?
-    /// Serial queue for ghostty_surface_write_pty_output calls.
-    /// CRITICAL: write_pty_output must NOT be called from main thread because it can
-    /// block waiting for surface mailbox space, and the main thread is the consumer
-    /// of that mailbox — calling from main = self-deadlock.
-    private nonisolated let terminalIOQueue = DispatchQueue(label: "dev.tuist.agentty.terminal-io", qos: .userInteractive)
-    private nonisolated let terminalInboundDataRouter = TerminalInboundDataRouter()
+    private let terminalOutput: TerminalOutput
     var shellStateDidChange: ((_ activePosition: Int, _ windowIds: [Int]) -> Void)?
     var shellTitleDidChange: ((_ windowID: Int, _ title: String) -> Void)?
     var shellWorkingDirectoryDidChange: ((_ windowID: Int, _ workingDirectoryPath: String) -> Void)?
@@ -304,9 +232,9 @@ final class TerminalBridge {
         self.hostStore = hostStore
         self.trustedHostKeyStore = trustedHostKeyStore
         self.analyticsClient = analyticsClient
-        terminalInboundDataRouter.updateSurfaceBits(UInt(bitPattern: surface))
-        reconnectScreen.writeOutput = { [weak self] data, source in
-            self?.injectTerminalOutputLocally(data, source: source)
+        terminalOutput = TerminalOutput(surfaceBits: UInt(bitPattern: surface))
+        reconnectScreen.writeOutput = { [terminalOutput] data in
+            terminalOutput.write(data)
         }
         apnsTokenDidChangeObserver = NotificationCenter.default.addObserver(
             forName: .agenttyAPNsTokenDidChange,
@@ -322,74 +250,38 @@ final class TerminalBridge {
             self?.handleNetworkPathChange(isSatisfied: isSatisfied)
         }
         networkPathObserver.start()
-        EsmaLog.terminal.info("bridge init")
-        if !shellTitleAIEnabled {
-            EsmaLog.terminal.notice(
-                "shell title generation disabled by \(AgenTTYFeatureFlags.shellTitleAIEnvironmentKey, privacy: .public)"
-            )
-        }
     }
 
     isolated deinit {
-        isShuttingDown = true
-        terminalInboundDataRouter.updateConnection(generation: connectionGeneration, acceptingData: false)
-        terminalInboundDataRouter.setSwipeNotifyActive(false)
         networkPathObserver.stop()
-        livenessTask?.cancel()
         reconnectScreen.invalidate()
-        reconnectWorkItem?.cancel()
-        reconnectWorkItem = nil
-        notificationsProvisionTask?.cancel()
-        notificationsProvisionTask = nil
-        notificationsRefreshTask?.cancel()
-        notificationsRefreshTask = nil
-        relayConnectorMaintenanceTask?.cancel()
-        relayConnectorMaintenanceTask = nil
-        endConnectionDiagnostics(outcome: "bridge_deinit")
-        endBackgroundWarmHoldIfNeeded(reason: "bridge_deinit")
+        cancelReconnect()
         if let apnsTokenDidChangeObserver {
             NotificationCenter.default.removeObserver(apnsTokenDidChangeObserver)
-            self.apnsTokenDidChangeObserver = nil
         }
-        connectPreflightTask?.cancel()
-        connectPreflightTask = nil
         shellTitlePersistWorkItem?.cancel()
-        shellTitlePersistWorkItem = nil
-        cancelShellPolling()
-        cancelShellTitleGenerationTasks()
         persistShellTitleStates()
-        EsmaLog.terminal.info("bridge deinit")
-        ssh?.close()
-        ssh = nil
+        clearTransportState()
+        endBackgroundWarmHoldIfNeeded(reason: "bridge_deinit")
     }
 
-    func updateWindowSize(columns: Int, rows: Int, widthPx: Int, heightPx: Int) {
-        let windowSize = TerminalWindowSize(columns: columns, rows: rows, widthPx: widthPx, heightPx: heightPx)
-        latestWindowSize = windowSize
-        forwardWindowSizeToSSH(windowSize)
-        if lastLoggedTerminalSize?.columns != windowSize.columns || lastLoggedTerminalSize?.rows != windowSize.rows {
-            lastLoggedTerminalSize = (windowSize.columns, windowSize.rows)
-            EsmaLog.terminal.info(
-                "size cols=\(windowSize.columns) rows=\(windowSize.rows) px=\(windowSize.widthPx)x\(windowSize.heightPx)"
-            )
+    func updateWindowSize(_ size: TerminalWindowSize) {
+        let isFirstSize = latestWindowSize == nil
+        latestWindowSize = size
+        ssh?.updateWindowSize(size)
+        if isFirstSize {
+            let queuedLines = pendingStatusLines
+            pendingStatusLines = []
+            for line in queuedLines {
+                emitStatusLine(line)
+            }
         }
-        if !hasSizedSurface {
-            hasSizedSurface = true
-            EsmaLog.terminal.info("surface became size-ready")
-            flushPendingStatusLines()
-            flushPendingNoHostsOnboardingIfNeeded()
-        }
-        if hasNoHosts,
-           didRenderNoHostsOnboarding,
-           (lastRenderedNoHostsOnboardingSize?.columns != windowSize.columns ||
-            lastRenderedNoHostsOnboardingSize?.rows != windowSize.rows) {
-            emitNoHostsOnboardingIfNeeded(force: true, reason: "terminal size changed while host list is empty")
-        }
+        renderNoHostsOnboardingIfNeeded()
         refreshReconnectScreen()
         if ssh == nil {
-            maybeStartSSHConnection(reason: "surface became size-ready")
+            maybeStartSSHConnection(reason: "terminal size changed")
         }
-        renderSurface(reason: "size update")
+        unsafe runtime.render(surface: surface)
     }
 
     func setActiveHost(_ host: AgenTTYHost?) {
@@ -408,7 +300,7 @@ final class TerminalBridge {
                 clearConnectionRecoveryRequest()
                 preReadyFailureCircuitBreaker.reset()
                 setHostConnectionPhase(.disconnected)
-                emitNoHostsOnboardingIfNeeded(force: false, reason: "active host unchanged")
+                renderNoHostsOnboardingIfNeeded()
             }
             return
         }
@@ -424,14 +316,13 @@ final class TerminalBridge {
         preReadyFailureCircuitBreaker.reset()
         clearConnectionRecoveryRequest()
         setHostConnectionMethod(nil)
-        reconnectWorkItem?.cancel()
-        reconnectWorkItem = nil
+        cancelReconnect()
 
         guard nextTarget != nil else {
             setHostConnectionPhase(.disconnected)
             closeAndClearSSH()
             if hasNoHosts {
-                emitNoHostsOnboardingIfNeeded(force: false, reason: "active host cleared while host list is empty")
+                renderNoHostsOnboardingIfNeeded()
             } else {
                 emitStatusLine("[agentty] no active host selected")
             }
@@ -445,35 +336,19 @@ final class TerminalBridge {
     func setHostAvailability(hasNoHosts: Bool) {
         guard self.hasNoHosts != hasNoHosts else { return }
         self.hasNoHosts = hasNoHosts
+        renderedOnboardingSize = nil
 
         if hasNoHosts {
-            pendingNoHostsOnboarding = true
-            didRenderNoHostsOnboarding = false
-            lastRenderedNoHostsOnboardingSize = nil
             refreshReconnectScreen()
-            emitNoHostsOnboardingIfNeeded(force: false, reason: "host list became empty")
-            return
-        }
-
-        pendingNoHostsOnboarding = false
-        didRenderNoHostsOnboarding = false
-        lastRenderedNoHostsOnboardingSize = nil
-        if activeConnectionTarget == nil {
+            renderNoHostsOnboardingIfNeeded()
+        } else if activeConnectionTarget == nil {
             emitStatusLine("[agentty] no active host selected")
         }
     }
 
-    func sendRawBytes(_ bytes: UnsafePointer<UInt8>, count: Int) {
-        guard count > 0 else { return }
-        if !didLogFirstKeyboardWrite {
-            didLogFirstKeyboardWrite = true
-            EsmaLog.terminal.info("first keyboard write bytes=\(count)")
-        }
-        if analyticsSSHSession != nil {
-            analyticsSSHSession?.hadTerminalInput = true
-            analyticsSSHSession?.inputEventCount += 1
-        }
-        let data = unsafe Data(bytes: bytes, count: count)
+    func sendRawBytes(_ data: Data) {
+        guard !data.isEmpty else { return }
+        analyticsSSHSession?.inputEventCount += 1
         #if DEBUG
         if let size = latestWindowSize,
            let drawn = CaptureFixture.terminalDrewOutput(reporting: data, columns: size.columns, rows: size.rows) {
@@ -492,26 +367,22 @@ final class TerminalBridge {
     func setDirectionalPadCursorStyle(active: Bool) {
         guard active != isDirectionalPadCursorStyleActive else { return }
         isDirectionalPadCursorStyleActive = active
-        let sequence = Self.cursorStyleControlSequence(isDirectionalPadActive: active)
-        injectTerminalOutputLocally(
-            sequence,
-            source: active ? "dpad_cursor_active" : "dpad_cursor_restore"
-        )
+        // DECSCUSR (CSI Ps SP q): 2 = steady block, 5 = blinking bar.
+        terminalOutput.write(Data((active ? "\u{1B}[2 q" : "\u{1B}[5 q").utf8))
     }
 
     func sendSyntheticTerminalFocusRefresh(reason: SyntheticFocusRefreshReason) {
-        guard ssh != nil else {
-            EsmaLog.terminal.debug(
-                "skip synthetic focus-refresh event: ssh unavailable reason=\(reason.rawValue, privacy: .public)"
-            )
-            return
-        }
         if reason == .didBecomeActive {
-            emitSyntheticFocusPulse(reason: reason.rawValue)
+            emitSyntheticFocusPulse()
         }
-        guard hasSizedSurface else { return }
-        performSyntheticFocusRefreshPass(reason: reason, passLabel: "pass1")
-        scheduleSyntheticFocusRefreshFollowUpRender(reason: reason)
+        performSyntheticFocusRefreshPass(reason: reason)
+
+        syntheticFocusRefreshRenderGeneration &+= 1
+        let generation = syntheticFocusRefreshRenderGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + syntheticFocusRefreshFollowUpRenderDelay) { [weak self] in
+            guard let self, self.syntheticFocusRefreshRenderGeneration == generation else { return }
+            self.performSyntheticFocusRefreshPass(reason: reason)
+        }
     }
 
     func setShellTitleCharacterLimit(_ maxCharacters: Int) {
@@ -582,201 +453,79 @@ final class TerminalBridge {
         }
     }
 
-    private struct ClipboardImageUploadPlan: Sendable {
-        let index: Int
-        let data: Data
-        let preferredExtension: String
-        let remotePath: String
-    }
-
-    private struct ClipboardImageUploadResult: Sendable {
-        let plan: ClipboardImageUploadPlan
-        let success: Bool
-    }
-
     private static let maximumConcurrentClipboardImageUploads = 2
     // Pace multi-image path pastes so terminal clients that collapse rapid
     // successive paste events still treat each remote path as a separate image.
-    private static let clipboardImagePasteEventDelayNanoseconds: UInt64 = 500_000_000
+    private static let clipboardImagePasteEventDelay: Duration = .milliseconds(500)
 
     func insertClipboardImages(_ imagePayloads: [TerminalClipboardImagePayload], fallbackBytes: [UInt8]) {
-        guard !imagePayloads.isEmpty else { return }
         guard let ssh else {
             EsmaLog.terminal.error("clipboard image insert failed: ssh unavailable")
             return
         }
 
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        var uploads: [Task<String?, Never>] = []
+        for payload in imagePayloads {
+            let slot = uploads.count - Self.maximumConcurrentClipboardImageUploads
+            let earlierUpload = slot >= 0 ? uploads[slot] : nil
+            let remotePath = Self.remoteClipboardImagePath(preferredExtension: payload.preferredExtension)
+            uploads.append(Task {
+                _ = await earlierUpload?.value
+                let result = await ssh.writeRemoteFile(payload.data, remotePath: remotePath, executable: false)
+                guard case .success = result else { return nil }
+                return remotePath
+            })
+        }
 
-            var uploadedCount = 0
-            var failedCount = 0
-            var nextResultIndex = 0
-            var pendingResults: [Int: ClipboardImageUploadResult] = [:]
-
-            let uploadPlans = imagePayloads.enumerated().map { index, imagePayload in
-                ClipboardImageUploadPlan(
-                    index: index,
-                    data: imagePayload.data,
-                    preferredExtension: imagePayload.preferredExtension,
-                    remotePath: Self.remoteClipboardImagePath(preferredExtension: imagePayload.preferredExtension)
-                )
-            }
-
-            let uploadImage: @Sendable (ClipboardImageUploadPlan) async -> ClipboardImageUploadResult = { uploadPlan in
-                guard !Task.isCancelled else {
-                    return ClipboardImageUploadResult(plan: uploadPlan, success: false)
+        Task { [weak self] in
+            var pastedCount = 0
+            for upload in uploads {
+                guard let remotePath = await upload.value else { continue }
+                if pastedCount > 0 {
+                    try? await Task.sleep(for: Self.clipboardImagePasteEventDelay)
                 }
-
-                let result = await ssh.writeRemoteFile(
-                    uploadPlan.data,
-                    remotePath: uploadPlan.remotePath,
-                    executable: false
-                )
-                return ClipboardImageUploadResult(plan: uploadPlan, success: (try? result.get()) != nil)
+                ssh.send(Self.bracketedPasteData(for: remotePath))
+                pastedCount += 1
             }
-
-            await withTaskGroup(of: ClipboardImageUploadResult.self) { group in
-                var nextUploadPlanIndex = 0
-                let initialUploadCount = min(Self.maximumConcurrentClipboardImageUploads, uploadPlans.count)
-
-                for _ in 0..<initialUploadCount {
-                    let uploadPlan = uploadPlans[nextUploadPlanIndex]
-                    nextUploadPlanIndex += 1
-                    group.addTask {
-                        await uploadImage(uploadPlan)
-                    }
-                }
-
-                for await uploadResult in group {
-                    if nextUploadPlanIndex < uploadPlans.count {
-                        let uploadPlan = uploadPlans[nextUploadPlanIndex]
-                        nextUploadPlanIndex += 1
-                        group.addTask {
-                            await uploadImage(uploadPlan)
-                        }
-                    }
-
-                    pendingResults[uploadResult.plan.index] = uploadResult
-
-                    // Preserve clipboard order even when uploads finish out of order.
-                    while let readyResult = pendingResults.removeValue(forKey: nextResultIndex) {
-                        if readyResult.success {
-                            ssh.send(Self.bracketedPasteData(for: readyResult.plan.remotePath))
-                            uploadedCount += 1
-                            if nextResultIndex < uploadPlans.count - 1 {
-                                try? await Task.sleep(nanoseconds: Self.clipboardImagePasteEventDelayNanoseconds)
-                            }
-                            EsmaLog.terminal.info(
-                                "clipboard image uploaded bytes=\(readyResult.plan.data.count) remote_path=\(readyResult.plan.remotePath, privacy: .public)"
-                            )
-                        } else {
-                            failedCount += 1
-                            EsmaLog.terminal.error(
-                                "clipboard image upload failed extension=\(readyResult.plan.preferredExtension, privacy: .public)"
-                            )
-                        }
-                        nextResultIndex += 1
-                    }
-                }
+            EsmaLog.terminal.info("clipboard images pasted=\(pastedCount) failed=\(uploads.count - pastedCount)")
+            if pastedCount == 0 {
+                self?.sendFallbackBytes(fallbackBytes, for: ssh)
             }
-
-            guard uploadedCount > 0 else {
-                EsmaLog.terminal.error("clipboard image batch upload failed count=\(failedCount)")
-                self.sendFallbackBytes(fallbackBytes, for: ssh)
-                return
-            }
-
-            EsmaLog.terminal.info(
-                "clipboard image batch pasted uploaded=\(uploadedCount) failed=\(failedCount)"
-            )
         }
     }
 
     func insertClipboardFiles(_ fileProviders: [any TerminalClipboardItemProvider], fallbackBytes: [UInt8]) {
-        guard !fileProviders.isEmpty else { return }
         guard let ssh else {
             EsmaLog.terminal.error("clipboard file insert failed: ssh unavailable")
             return
         }
 
-        let generation = connectionGeneration
-        let activeSSH = ssh
         clipboardFileInsertTask?.cancel()
-        clipboardFileInsertTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-
-            var uploadedRemotePaths: [String] = []
-            uploadedRemotePaths.reserveCapacity(fileProviders.count)
-            var failedCount = 0
-
+        clipboardFileInsertTask = Task { [weak self] in
+            var remotePaths: [String] = []
             for fileProvider in fileProviders {
-                guard !Task.isCancelled,
-                      self.connectionGeneration == generation,
-                      self.ssh === activeSSH else {
-                    EsmaLog.terminal.notice("clipboard file batch canceled before upload")
-                    return
-                }
-
-                guard let filePayload = await fileProvider.loadFilePayload() else {
-                    failedCount += 1
-                    continue
-                }
-
-                guard !Task.isCancelled,
-                      self.connectionGeneration == generation,
-                      self.ssh === activeSSH else {
-                    TerminalClipboard.removeTemporaryFile(at: filePayload.localFileURL)
-                    EsmaLog.terminal.notice("clipboard file batch canceled after local file resolution")
-                    return
-                }
-
-                let remotePath = filePayload.remotePath
-                let didUpload = await activeSSH.writeRemoteFile(
-                    from: filePayload.localFileURL,
-                    remotePath: remotePath,
+                guard let payload = await fileProvider.loadFilePayload() else { continue }
+                defer { TerminalClipboard.removeTemporaryFile(at: payload.localFileURL) }
+                guard !Task.isCancelled else { return }
+                let didUpload = await ssh.writeRemoteFile(
+                    from: payload.localFileURL,
+                    remotePath: payload.remotePath,
                     executable: false
                 )
-                guard !Task.isCancelled,
-                      self.connectionGeneration == generation,
-                      self.ssh === activeSSH else {
-                    TerminalClipboard.removeTemporaryFile(at: filePayload.localFileURL)
-                    EsmaLog.terminal.notice("clipboard file batch canceled during upload")
-                    return
-                }
-                TerminalClipboard.removeTemporaryFile(at: filePayload.localFileURL)
-
+                guard !Task.isCancelled else { return }
                 if didUpload {
-                    uploadedRemotePaths.append(remotePath)
-                    EsmaLog.terminal.info(
-                        "clipboard file uploaded bytes=\(filePayload.byteCount) remote_path=\(remotePath, privacy: .public)"
-                    )
-                } else {
-                    failedCount += 1
-                    EsmaLog.terminal.error(
-                        "clipboard file upload failed bytes=\(filePayload.byteCount, privacy: .public)"
-                    )
+                    remotePaths.append(payload.remotePath)
                 }
             }
 
-            guard !uploadedRemotePaths.isEmpty else {
-                EsmaLog.terminal.error("clipboard file batch upload failed count=\(failedCount)")
-                self.sendFallbackBytes(fallbackBytes, for: activeSSH)
-                return
-            }
-
-            guard !Task.isCancelled,
-                  self.connectionGeneration == generation,
-                  self.ssh === activeSSH else {
-                EsmaLog.terminal.notice("clipboard file batch canceled before final paste")
-                return
-            }
-
-            let pastedRemotePaths = uploadedRemotePaths.joined(separator: " ")
-            activeSSH.send(Self.bracketedPasteData(for: pastedRemotePaths))
             EsmaLog.terminal.info(
-                "clipboard file batch pasted uploaded=\(uploadedRemotePaths.count) failed=\(failedCount)"
+                "clipboard files pasted=\(remotePaths.count) failed=\(fileProviders.count - remotePaths.count)"
             )
+            guard !remotePaths.isEmpty else {
+                self?.sendFallbackBytes(fallbackBytes, for: ssh)
+                return
+            }
+            ssh.send(Self.bracketedPasteData(for: remotePaths.joined(separator: " ")))
         }
     }
 
@@ -789,7 +538,7 @@ final class TerminalBridge {
 
         queuedTmuxShellSwipes.append(direction)
         if queuedTmuxShellSwipes.count == 1 {
-            terminalInboundDataRouter.setSwipeNotifyActive(true)
+            terminalOutput.setSwipeNotifyActive(true)
             sendTmuxShellSwipe(direction, using: ssh)
         }
         return true
@@ -798,7 +547,6 @@ final class TerminalBridge {
     private func sendTmuxShellSwipe(_ direction: TerminalShellSwipeDirection, using ssh: SSHClientSession) {
         let command = Self.tmuxShellSwipeCommand(
             direction: direction,
-            maxShellCount: Self.maxTmuxShellCount,
             reuseRightmostWorkingDirectory: NewShellWorkingDirectorySetting.persistedValue()
         )
 
@@ -817,10 +565,10 @@ final class TerminalBridge {
             return
         }
         shellSelectionRevision &+= 1
-        terminalInboundDataRouter.setSwipeNotifyActive(false)
+        terminalOutput.setSwipeNotifyActive(false)
         tmuxShellSwipesDidEnd?()
         if shouldPollShellState {
-            pollShellState(includeLineCounts: false)
+            pollShellState(tracksTitles: false)
         }
     }
 
@@ -838,7 +586,7 @@ final class TerminalBridge {
             CaptureFixture.redrawTerminal = { [weak self] in
                 self?.maybeStartSSHConnection(reason: "capture redraw")
             }
-            injectTerminalOutputLocally(Data(output.utf8), source: "capture")
+            terminalOutput.write(Data(output.utf8))
             return
         }
         #endif
@@ -846,36 +594,23 @@ final class TerminalBridge {
     }
 
     private func startSSHConnection(reason: String, localCloseReason: String) {
-        guard !isShuttingDown else { return }
-        guard let activeConnectionTarget else {
-            return
-        }
-        guard let activeHost else {
-            return
-        }
+        guard let connectionTarget = activeConnectionTarget, let activeHost else { return }
         guard let latestWindowSize else {
             preconditionFailure("terminal size must be known before starting SSH connection")
         }
 
-        reconnectWorkItem?.cancel()
-        reconnectWorkItem = nil
-
+        cancelReconnect()
         connectionGeneration += 1
         let generation = connectionGeneration
-        let connectionTarget = activeConnectionTarget
-        terminalInboundDataRouter.updateConnection(generation: generation, acceptingData: false)
-        terminalInboundDataRouter.setSwipeNotifyActive(false)
 
         closeAndClearSSH(localCloseReason: localCloseReason)
-        activeRouteMode = nil
         reconnectRetryDeadline = nil
         clearConnectionRecoveryRequest()
-        setHostConnectionMethod(nil)
         setHostConnectionPhase(.connecting)
         // The phase may already have been `.connecting` through backoff, so the
         // screen still needs to learn that the countdown is over.
         refreshReconnectScreen()
-        beginConnectionDiagnostics(generation: generation, reason: reason)
+        beginConnectionDiagnostics(reason: reason)
 
         emitStatusLine(
             "[agentty] connecting to \(connectionTarget.username)@\(connectionTarget.host):\(connectionTarget.port) (tmux: \(AgenTTYConnection.tmuxSessionName))..."
@@ -884,7 +619,6 @@ final class TerminalBridge {
             "starting ssh generation=\(generation) reason=\(reason, privacy: .public) host=\(connectionTarget.host, privacy: .public)"
         )
 
-        connectPreflightTask?.cancel()
         connectPreflightTask = Task { [weak self] in
             guard let self else { return }
 
@@ -897,16 +631,14 @@ final class TerminalBridge {
                 try Task.checkCancellation()
 
                 guard self.connectionGeneration == generation,
-                      self.activeConnectionTarget == connectionTarget,
-                      self.activeHost?.id == activeHost.id,
-                      !self.isShuttingDown else {
+                      self.activeConnectionTarget == connectionTarget else {
                     resolvedRoute.bridge?.close()
                     return
                 }
 
                 self.relayBridge = resolvedRoute.bridge
                 self.activeRouteMode = resolvedRoute.mode
-                self.recordResolvedRoute(resolvedRoute.mode, generation: generation)
+                self.recordResolvedRoute()
                 switch resolvedRoute.mode {
                 case .relay:
                     self.setHostConnectionMethod(.relay)
@@ -945,12 +677,10 @@ final class TerminalBridge {
     private func handleNetworkPathChange(isSatisfied: Bool) {
         AgenTTYConnectionRouteResolver.invalidateRouteMemory()
         refreshReconnectScreen()
-        guard !isShuttingDown, activeConnectionTarget != nil, isSatisfied else { return }
+        guard activeConnectionTarget != nil, isSatisfied else { return }
 
         if reconnectWorkItem != nil, isApplicationActive {
             EsmaLog.terminal.info("network path changed; firing pending reconnect immediately")
-            reconnectWorkItem?.cancel()
-            reconnectWorkItem = nil
             reconnectAttempt = 0
             maybeStartSSHConnection(reason: "network path changed")
             return
@@ -965,7 +695,7 @@ final class TerminalBridge {
     /// dead (typical after Wi-Fi <-> cellular transitions: the socket buffers
     /// writes for minutes before TCP gives up while the UI looks connected).
     private func verifyTransportLiveness(_ trigger: SSHLivenessTrigger) {
-        guard !isShuttingDown, let ssh, hostConnectionPhase == .connected, livenessTask == nil else { return }
+        guard let ssh, hostConnectionPhase == .connected, livenessTask == nil else { return }
         let generation = connectionGeneration
         let baseline = ssh.inboundReadCount
         let start = DispatchTime.now().uptimeNanoseconds
@@ -980,9 +710,8 @@ final class TerminalBridge {
             self.livenessTask = nil
             let elapsed = EsmaDiagnostics.elapsedMilliseconds(since: start)
             let inbound = ssh.inboundReadCount != baseline
-            let route = self.activeRouteMode == .relay ? "relay" : "direct"
             EsmaLog.terminal.info(
-                "liveness trigger=\(trigger.rawValue, privacy: .public) generation=\(generation) route=\(route, privacy: .public) attempts=\(check.attempts) elapsed_ms=\(elapsed) inbound=\(inbound) outcome=\(check.outcome.rawValue, privacy: .public)"
+                "liveness trigger=\(trigger.rawValue, privacy: .public) generation=\(generation) route=\(self.routeDescription, privacy: .public) attempts=\(check.attempts) elapsed_ms=\(elapsed) inbound=\(inbound) outcome=\(check.outcome.rawValue, privacy: .public)"
             )
             guard check.outcome == .failed, !inbound else { return }
             self.emitStatusLine("[agentty] connection unresponsive; reconnecting...")
@@ -998,10 +727,13 @@ final class TerminalBridge {
         windowSize: TerminalWindowSize,
         generation: Int
     ) {
-        beginAnalyticsSSHSession(connectionTarget: connectionTarget, generation: generation)
-        terminalInboundDataRouter.updateConnection(generation: generation, acceptingData: true)
-        let inboundDataRouter = terminalInboundDataRouter
-        let ioQueue = terminalIOQueue
+        analyticsSSHSession = AgenTTYAnalyticsSSHSession(
+            sessionID: UUID().uuidString.lowercased(),
+            hostID: connectionTarget.hostID,
+            startedAt: Date(),
+            authMode: Self.analyticsAuthMode(for: connectionTarget.authentication)
+        )
+        terminalOutput.acceptInbound(generation: generation)
         let session = SSHClientSession(
             connectionTarget: connectionTarget,
             userAuthentication: userAuthentication,
@@ -1022,13 +754,8 @@ final class TerminalBridge {
                     self.refreshReconnectScreen()
                 }
             },
-            outputHandler: { [weak self] data in
-                inboundDataRouter.routeRemoteData(
-                    data,
-                    generation: generation,
-                    source: "ssh",
-                    terminalIOQueue: ioQueue
-                ) { [weak self] in
+            outputHandler: { [weak self, terminalOutput] data in
+                terminalOutput.receive(data, generation: generation) {
                     DispatchQueue.main.async {
                         self?.terminalDataDidUpdate?()
                     }
@@ -1040,7 +767,6 @@ final class TerminalBridge {
                 }
             },
             disconnectHandler: { [weak self] outcome in
-                NSLog("ssh disconnected: %@", outcome.rawReason)
                 DispatchQueue.main.async {
                     self?.handleDisconnect(
                         outcome: outcome,
@@ -1051,12 +777,7 @@ final class TerminalBridge {
             }
         )
         ssh = session
-        session.updateWindowSize(
-            columns: windowSize.columns,
-            rows: windowSize.rows,
-            widthPx: windowSize.widthPx,
-            heightPx: windowSize.heightPx
-        )
+        session.updateWindowSize(windowSize)
         session.connect()
     }
 
@@ -1073,11 +794,11 @@ final class TerminalBridge {
         lastPublishedShellStateSignature = nil
         lastPublishedActiveShellContextSignature = nil
         setHostConnectionPhase(.connected)
-        markAnalyticsSSHSessionReady(generation: generation)
+        analyticsSSHSession?.wasReady = true
         emitStatusLine("[agentty] ssh connected (tmux session: \(AgenTTYConnection.tmuxSessionName))")
         EsmaLog.terminal.info("ssh generation=\(generation) connected")
-        let diagnosticData = connectionDiagnosticData(generation: generation)
-        endConnectionDiagnostics(generation: generation, outcome: "ready")
+        let diagnosticData = connectionDiagnosticData()
+        endConnectionDiagnostics(outcome: "ready")
         AgenTTYSentryService.addBreadcrumb(
             message: "SSH connection ready",
             category: "ssh.connection",
@@ -1251,7 +972,7 @@ final class TerminalBridge {
         connectionTarget: AgenTTYConnectionTarget
     ) {
         guard connectionGeneration == generation else { return }
-        endAnalyticsSSHSessionIfNeeded(outcome: outcome, generation: generation)
+        endAnalyticsSSHSessionIfNeeded(outcome: outcome)
 
         // A direct-route connection that died from a network-class failure before
         // becoming ready means the direct path is suspect: forget the cached
@@ -1262,11 +983,8 @@ final class TerminalBridge {
             AgenTTYConnectionRouteResolver.recordDirectRouteFailure(for: connectionTarget.hostID)
         }
 
-        let diagnosticData = connectionDiagnosticData(
-            generation: generation,
-            outcome: outcome
-        )
-        endConnectionDiagnostics(generation: generation, outcome: "disconnected")
+        let diagnosticData = connectionDiagnosticData(outcome: outcome)
+        endConnectionDiagnostics(outcome: "disconnected")
         let failedMethod = hostConnectionMethod
         clearTransportState()
         endBackgroundWarmHoldIfNeeded(reason: "transport_disconnected")
@@ -1290,7 +1008,7 @@ final class TerminalBridge {
             )
         }
 
-        if shouldReconnect, !isShuttingDown, isApplicationActive, activeConnectionTarget != nil {
+        if shouldReconnect, isApplicationActive, activeConnectionTarget != nil {
             setHostConnectionPhase(.connecting)
         } else {
             setHostConnectionPhase(.disconnected)
@@ -1306,10 +1024,8 @@ final class TerminalBridge {
             data: diagnosticData
         )
 
-        guard !isShuttingDown else { return }
         if shouldPresentRecovery {
-            reconnectWorkItem?.cancel()
-            reconnectWorkItem = nil
+            cancelReconnect()
             setConnectionRecoveryRequest(
                 AgenTTYConnectionRecoveryRequest(hostID: connectionTarget.hostID, outcome: outcome)
             )
@@ -1333,27 +1049,19 @@ final class TerminalBridge {
     }
 
     func handleApplicationWillResignActive() {
-        isApplicationActive = false
-        refreshReconnectScreen()
-        applyConnectionLifecycleAction(
-            AgenTTYConnectionLifecyclePolicy.action(
-                for: .willResignActive,
-                state: connectionLifecycleState()
-            ),
-            reason: "willResignActive"
-        )
+        handleApplicationDeactivation(reason: "willResignActive")
     }
 
     func handleApplicationDidEnterBackground() {
+        handleApplicationDeactivation(reason: "didEnterBackground")
+    }
+
+    private func handleApplicationDeactivation(reason: String) {
         isApplicationActive = false
         refreshReconnectScreen()
-        applyConnectionLifecycleAction(
-            AgenTTYConnectionLifecyclePolicy.action(
-                for: .didEnterBackground,
-                state: connectionLifecycleState()
-            ),
-            reason: "didEnterBackground"
-        )
+        if hasLiveTransport || hasPendingConnectionWork {
+            beginBackgroundWarmHoldIfNeeded(reason: reason)
+        }
     }
 
     func handleApplicationDidBecomeActive() {
@@ -1361,31 +1069,24 @@ final class TerminalBridge {
         endBackgroundWarmHoldIfNeeded(reason: "didBecomeActive")
         Task { [weak self] in await self?.refreshNotificationPermission() }
         refreshReconnectScreen()
-        applyConnectionLifecycleAction(
-            AgenTTYConnectionLifecyclePolicy.action(
-                for: .didBecomeActive,
-                state: connectionLifecycleState()
-            ),
-            reason: "app became active"
-        )
+        guard activeConnectionTarget != nil else { return }
+
+        if hasLiveTransport {
+            // The transport may have died silently while the app was inactive
+            // (network switch during background), so probe it instead of
+            // trusting the socket.
+            verifyTransportLiveness(.foreground)
+        } else if !hasPendingConnectionWork, connectionRecoveryRequest == nil {
+            reconnectAttempt = 0
+            maybeStartSSHConnection(reason: "app became active")
+        }
         if hostConnectionPhase == .connected {
-            pollShellState(includeLineCounts: false)
+            pollShellState(tracksTitles: false)
         }
     }
 
-    private func applyConnectionLifecycleAction(_ action: AgenTTYConnectionLifecycleAction, reason: String) {
-        switch action {
-        case .none:
-            return
-        case .beginBackgroundWarmHold:
-            beginBackgroundWarmHoldIfNeeded(reason: reason)
-        case .reconnectActiveHost:
-            reconnectAttempt = 0
-            maybeStartSSHConnection(reason: reason)
-        case .verifyTransportLiveness:
-            verifyTransportLiveness(.foreground)
-        }
-    }
+    private var hasLiveTransport: Bool { ssh != nil || relayBridge != nil }
+    private var hasPendingConnectionWork: Bool { connectPreflightTask != nil || reconnectWorkItem != nil }
 
     private func beginBackgroundWarmHoldIfNeeded(reason: String) {
         guard backgroundWarmHoldTask == .invalid else {
@@ -1397,7 +1098,7 @@ final class TerminalBridge {
         let taskID = UIApplication.shared.beginBackgroundTask(
             withName: "AgenTTY SSH Warm Hold"
         ) { [weak self] in
-            self?.handleBackgroundWarmHoldExpired()
+            self?.endBackgroundWarmHoldIfNeeded(reason: "expiration")
         }
         guard taskID != .invalid else {
             EsmaLog.terminal.error(
@@ -1419,14 +1120,6 @@ final class TerminalBridge {
         EsmaLog.terminal.info(
             "ended background warm hold reason=\(reason, privacy: .public)"
         )
-    }
-
-    private func handleBackgroundWarmHoldExpired() {
-        guard backgroundWarmHoldTask != .invalid else { return }
-        EsmaLog.terminal.info(
-            "background warm hold expired; leaving terminal connection state unchanged"
-        )
-        endBackgroundWarmHoldIfNeeded(reason: "expiration")
     }
 
     private func setHostConnectionPhase(_ phase: AgenTTYHostConnectionPhase) {
@@ -1495,15 +1188,13 @@ final class TerminalBridge {
         preReadyFailureCircuitBreaker.reset()
         clearConnectionRecoveryRequest()
         reconnectAttempt = 0
-        reconnectWorkItem?.cancel()
-        reconnectWorkItem = nil
         maybeStartSSHConnection(reason: "manual recovery retry")
     }
 
     private func scheduleReconnect() {
         guard activeConnectionTarget != nil else { return }
         reconnectAttempt += 1
-        let delaySeconds = min(8, max(1, 1 << min(reconnectAttempt - 1, 3)))
+        let delaySeconds = 1 << min(reconnectAttempt - 1, 3)
         let attempt = reconnectAttempt
 
         emitStatusLine("[agentty] reconnecting in \(delaySeconds)s (attempt \(attempt))...")
@@ -1515,92 +1206,75 @@ final class TerminalBridge {
             guard let self else { return }
             self.maybeStartSSHConnection(reason: "reconnect attempt \(attempt)")
         }
-        reconnectWorkItem?.cancel()
+        cancelReconnect()
         reconnectWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delaySeconds), execute: work)
     }
 
-    private func beginConnectionDiagnostics(generation: Int, reason: String) {
-        endConnectionDiagnostics(outcome: "superseded")
-        let startedAtNanoseconds = DispatchTime.now().uptimeNanoseconds
+    private func cancelReconnect() {
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+    }
+
+    private func beginConnectionDiagnostics(reason: String) {
         let id = connectionSignposter.makeSignpostID()
-        let state = connectionSignposter.beginInterval("SSH Connection", id: id)
         connectionSignpost = (
-            generation: generation,
             id: id,
-            state: state,
-            startedAtNanoseconds: startedAtNanoseconds
+            state: connectionSignposter.beginInterval("SSH Connection", id: id),
+            startedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
         )
         AgenTTYSentryService.addBreadcrumb(
             message: "SSH connection started",
             category: "ssh.connection",
             level: "info",
             data: [
-                "generation": String(generation),
+                "generation": String(connectionGeneration),
                 "reason": reason,
             ]
         )
     }
 
-    private func recordResolvedRoute(
-        _ routeMode: AgenTTYResolvedConnectionRouteMode,
-        generation: Int
-    ) {
-        guard let connectionSignpost, connectionSignpost.generation == generation else { return }
-        connectionSignposter.emitEvent("SSH Route Resolved", id: connectionSignpost.id)
-        let route = routeMode == .direct ? "direct" : "relay"
-        let elapsedMilliseconds = connectionElapsedMilliseconds(generation: generation)
+    private func recordResolvedRoute() {
+        if let connectionSignpost {
+            connectionSignposter.emitEvent("SSH Route Resolved", id: connectionSignpost.id)
+        }
         EsmaLog.terminal.info(
-            "ssh route resolved generation=\(generation) route=\(route, privacy: .public) elapsed_ms=\(elapsedMilliseconds ?? 0)"
+            "ssh route resolved generation=\(self.connectionGeneration) route=\(self.routeDescription, privacy: .public) elapsed_ms=\(self.connectionElapsedMilliseconds)"
         )
         AgenTTYSentryService.addBreadcrumb(
             message: "SSH route resolved",
             category: "ssh.connection",
             level: "info",
-            data: [
-                "generation": String(generation),
-                "route": route,
-                "elapsed_ms": String(elapsedMilliseconds ?? 0),
-            ]
+            data: connectionDiagnosticData()
         )
     }
 
-    private func endConnectionDiagnostics(generation: Int? = nil, outcome: String) {
-        guard let connectionSignpost,
-              generation == nil || connectionSignpost.generation == generation else { return }
+    private func endConnectionDiagnostics(outcome: String) {
+        guard let connectionSignpost else { return }
         connectionSignposter.endInterval("SSH Connection", connectionSignpost.state)
-        let elapsedMilliseconds = connectionElapsedMilliseconds(generation: connectionSignpost.generation)
         EsmaLog.terminal.info(
-            "ssh connection interval ended generation=\(connectionSignpost.generation) outcome=\(outcome, privacy: .public) elapsed_ms=\(elapsedMilliseconds ?? 0)"
+            "ssh connection interval ended generation=\(self.connectionGeneration) outcome=\(outcome, privacy: .public) elapsed_ms=\(self.connectionElapsedMilliseconds)"
         )
         self.connectionSignpost = nil
     }
 
-    private func connectionElapsedMilliseconds(generation: Int) -> UInt64? {
-        guard let connectionSignpost,
-              connectionSignpost.generation == generation else { return nil }
-        return EsmaDiagnostics.elapsedMilliseconds(
-            since: connectionSignpost.startedAtNanoseconds
-        )
+    private var connectionElapsedMilliseconds: UInt64 {
+        connectionSignpost.map { EsmaDiagnostics.elapsedMilliseconds(since: $0.startedAtNanoseconds) } ?? 0
     }
 
-    private func connectionDiagnosticData(
-        generation: Int,
-        outcome: AgenTTYSSHTerminationOutcome? = nil
-    ) -> [String: String] {
-        let route: String
+    private var routeDescription: String {
         switch activeRouteMode {
-        case .direct:
-            route = "direct"
-        case .relay:
-            route = "relay"
-        case nil:
-            route = "unresolved"
+        case .direct: "direct"
+        case .relay: "relay"
+        case nil: "unresolved"
         }
+    }
+
+    private func connectionDiagnosticData(outcome: AgenTTYSSHTerminationOutcome? = nil) -> [String: String] {
         var data = [
-            "generation": String(generation),
-            "route": route,
-            "elapsed_ms": String(connectionElapsedMilliseconds(generation: generation) ?? 0),
+            "generation": String(connectionGeneration),
+            "route": routeDescription,
+            "elapsed_ms": String(connectionElapsedMilliseconds),
         ]
         if let outcome {
             data["disconnect_category"] = outcome.category.analyticsValue.rawValue
@@ -1627,8 +1301,7 @@ final class TerminalBridge {
     private func clearTransportState() {
         livenessTask?.cancel()
         livenessTask = nil
-        terminalInboundDataRouter.setAcceptingData(false)
-        terminalInboundDataRouter.setSwipeNotifyActive(false)
+        terminalOutput.rejectInbound()
         connectPreflightTask?.cancel()
         connectPreflightTask = nil
         clipboardFileInsertTask?.cancel()
@@ -1661,43 +1334,8 @@ final class TerminalBridge {
         activeRouteMode = nil
     }
 
-    private func connectionLifecycleState() -> AgenTTYConnectionLifecycleState {
-        AgenTTYConnectionLifecycleState(
-            hasActiveConnectionTarget: activeConnectionTarget != nil,
-            hasLiveTransport: ssh != nil || relayBridge != nil,
-            hasPendingConnectionWork: connectPreflightTask != nil || reconnectWorkItem != nil,
-            hasRecoveryRequest: connectionRecoveryRequest != nil,
-            isShuttingDown: isShuttingDown
-        )
-    }
-
-    private func beginAnalyticsSSHSession(connectionTarget: AgenTTYConnectionTarget, generation: Int) {
-        analyticsSSHSession = AgenTTYAnalyticsSSHSession(
-            sessionID: UUID().uuidString.lowercased(),
-            hostID: connectionTarget.hostID,
-            generation: generation,
-            startedAt: Date(),
-            authMode: Self.analyticsAuthMode(for: connectionTarget.authentication),
-            wasReady: false,
-            hadTerminalInput: false,
-            inputEventCount: 0
-        )
-    }
-
-    private func markAnalyticsSSHSessionReady(generation: Int) {
-        guard let current = analyticsSSHSession, current.generation == generation else { return }
-        analyticsSSHSession?.wasReady = true
-    }
-
-    private func endAnalyticsSSHSessionIfNeeded(
-        outcome: AgenTTYSSHTerminationOutcome,
-        generation: Int? = nil
-    ) {
+    private func endAnalyticsSSHSessionIfNeeded(outcome: AgenTTYSSHTerminationOutcome) {
         guard let current = analyticsSSHSession else { return }
-        if let generation, current.generation != generation {
-            return
-        }
-
         analyticsSSHSession = nil
         let sessionDuration = Date().timeIntervalSince(current.startedAt)
         let analyticsClient = self.analyticsClient
@@ -1712,7 +1350,7 @@ final class TerminalBridge {
                     disconnectReason: outcome.rawReason,
                     failureStage: outcome.failureStage?.analyticsValue
                         ?? (current.wasReady ? .postReadySession : nil),
-                    hadTerminalInput: current.hadTerminalInput,
+                    hadTerminalInput: current.inputEventCount > 0,
                     inputEventCount: current.inputEventCount,
                     authMode: current.authMode
                 )
@@ -1740,25 +1378,17 @@ final class TerminalBridge {
         }
 
         let windows = Self.parseTmuxWindowStates(from: output)
+        publishShellState(from: windows)
+        // Ensures curtain fade can proceed even if inbound bytes landed
+        // while tmuxShellSwipeInFlight was still true.
+        terminalDataDidUpdate?()
         guard !windows.isEmpty else {
             EsmaLog.terminal.error(
                 "tmux shell swipe failed direction=\(directionDescription, privacy: .public): command returned no windows"
             )
-            terminalDataDidUpdate?()
             finishTmuxShellSwipe(shouldPollShellState: true)
             return
         }
-
-        let activePosition = windows.firstIndex(where: { $0.isActive }) ?? max(windows.count - 1, 0)
-        publishShellState(from: windows)
-
-        EsmaLog.terminal.info(
-            "tmux shell swipe succeeded direction=\(directionDescription, privacy: .public) windows=\(windows.count) active_position=\(activePosition)"
-        )
-
-        // Ensures curtain fade can proceed even if inbound bytes landed
-        // while tmuxShellSwipeInFlight was still true.
-        terminalDataDidUpdate?()
 
         finishTmuxShellSwipe(shouldPollShellState: false)
     }
@@ -1780,7 +1410,7 @@ final class TerminalBridge {
                 EsmaLog.terminal.error("selectTmuxWindow failed windowId=\(windowId)")
                 self.verifyTransportLiveness(.select)
             }
-            self.pollShellState(includeLineCounts: false)
+            self.pollShellState(tracksTitles: false)
         }
     }
 
@@ -1801,17 +1431,12 @@ final class TerminalBridge {
             guard case .success(let output) = result else {
                 EsmaLog.terminal.error("createTmuxWindowAndSelect failed")
                 self.verifyTransportLiveness(.create)
-                self.pollShellState(includeLineCounts: false)
+                self.pollShellState(tracksTitles: false)
                 return
             }
 
-            let windows = Self.parseTmuxWindowStates(from: output)
-            if windows.isEmpty {
-                EsmaLog.terminal.error("createTmuxWindowAndSelect failed: command returned no windows")
-            } else {
-                self.publishShellState(from: windows)
-            }
-            self.pollShellState(includeLineCounts: false)
+            self.publishShellState(from: Self.parseTmuxWindowStates(from: output))
+            self.pollShellState(tracksTitles: false)
         }
     }
 
@@ -1850,7 +1475,6 @@ final class TerminalBridge {
         shortcutShellCommandExecution = request
         let command = Self.tmuxCreateWindowAndRunCommand(
             request.command,
-            maxShellCount: Self.maxTmuxShellCount,
             reuseRightmostWorkingDirectory: NewShellWorkingDirectorySetting.persistedValue()
         )
         Task { [weak self] in
@@ -1863,20 +1487,15 @@ final class TerminalBridge {
 
             switch result {
             case .success(let output):
-                let windows = Self.parseTmuxWindowStates(from: output)
-                if windows.isEmpty {
-                    EsmaLog.terminal.error("shortcut shell command succeeded without returning window state")
-                } else {
-                    self.publishShellState(from: windows)
-                }
-                self.pollShellState(includeLineCounts: false)
+                self.publishShellState(from: Self.parseTmuxWindowStates(from: output))
+                self.pollShellState(tracksTitles: false)
                 request.completion(true)
             case .failure(let failure):
                 EsmaLog.terminal.error(
                     "shortcut shell command failed host_id=\(request.hostID.uuidString, privacy: .public) error=\(failure.localizedDescription, privacy: .private(mask: .hash))"
                 )
                 self.emitStatusLine("[agentty] failed to start the shortcut command in a new shell")
-                self.pollShellState(includeLineCounts: false)
+                self.pollShellState(tracksTitles: false)
                 request.completion(false)
             }
 
@@ -1885,14 +1504,8 @@ final class TerminalBridge {
     }
 
     private func discardPendingShortcutShellCommands(notFor hostID: UUID?) {
-        let droppedCommands: [AgenTTYPendingShortcutShellCommand]
-        if let hostID {
-            droppedCommands = pendingShortcutShellCommands.filter { $0.hostID != hostID }
-            pendingShortcutShellCommands.removeAll(where: { $0.hostID != hostID })
-        } else {
-            droppedCommands = pendingShortcutShellCommands
-            pendingShortcutShellCommands.removeAll(keepingCapacity: false)
-        }
+        let droppedCommands = pendingShortcutShellCommands.filter { $0.hostID != hostID }
+        pendingShortcutShellCommands.removeAll { $0.hostID != hostID }
         for command in droppedCommands {
             command.completion(false)
         }
@@ -1924,12 +1537,6 @@ final class TerminalBridge {
         return Data(payload.utf8)
     }
 
-    private static func cursorStyleControlSequence(isDirectionalPadActive: Bool) -> Data {
-        // DECSCUSR (CSI Ps SP q): 2 = steady block, 5 = blinking bar.
-        let sequence = isDirectionalPadActive ? "\u{1B}[2 q" : "\u{1B}[5 q"
-        return Data(sequence.utf8)
-    }
-
     private static let noHostsOnboardingLines = [
         "",
         " __        __   _                              _          ",
@@ -1948,171 +1555,51 @@ final class TerminalBridge {
         "Tap the menu button in the top-left, then open Hosts."
     ]
 
-    private static let terminalFocusLostSequence = Data("\u{1B}[O".utf8)
-    private static let terminalFocusGainedSequence = Data("\u{1B}[I".utf8)
-
-    private func injectTerminalOutputLocally(_ data: Data, source: String) {
-        guard !data.isEmpty else { return }
-        EsmaLog.terminal.debug(
-            "inject local terminal output source=\(source, privacy: .public) bytes=\(data.count)"
-        )
-
-        let surfaceBits = unsafe UInt(bitPattern: self.surface)
-        terminalIOQueue.async {
-            guard let surface = unsafe UnsafeMutableRawPointer(bitPattern: surfaceBits) else { return }
-            unsafe data.withUnsafeBytes { rawBuffer in
-                guard let base = unsafe rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }
-                unsafe ghostty_surface_write_pty_output(surface, base, UInt(data.count))
-            }
-        }
-    }
-
     private func emitStatusLine(_ line: String) {
-        if !hasSizedSurface {
+        guard latestWindowSize != nil else {
             pendingStatusLines.append(line)
-            EsmaLog.terminal.debug("queued status line until surface ready: \(line, privacy: .public)")
-            return
-        }
-
-        // The reconnect screen owns the whole terminal while it is up; letting
-        // status lines through would scroll the centered block apart.
-        if reconnectScreen.isPresenting {
-            EsmaLog.terminal.info("status line (suppressed by reconnect screen): \(line, privacy: .public)")
             return
         }
 
         EsmaLog.terminal.info("status line: \(line, privacy: .public)")
-        let text = "\u{1B}[0m\(line)\u{1B}[0m\r\n"
-        guard let data = text.data(using: .utf8) else { return }
-        injectTerminalOutputLocally(data, source: "status")
+        // The reconnect screen owns the whole terminal while it is up; letting
+        // status lines through would scroll the centered block apart.
+        guard !reconnectScreen.isPresenting else { return }
+        terminalOutput.write(Data("\u{1B}[0m\(line)\u{1B}[0m\r\n".utf8))
     }
 
-    private func emitNoHostsOnboardingIfNeeded(force: Bool, reason: String) {
-        guard hasNoHosts else { return }
-        guard force || !didRenderNoHostsOnboarding else { return }
+    private func renderNoHostsOnboardingIfNeeded() {
+        guard hasNoHosts, let size = latestWindowSize,
+              renderedOnboardingSize?.columns != size.columns || renderedOnboardingSize?.rows != size.rows else { return }
 
-        guard hasSizedSurface else {
-            pendingNoHostsOnboarding = true
-            EsmaLog.terminal.debug(
-                "queued no-host onboarding until surface ready reason=\(reason, privacy: .public)"
-            )
-            return
-        }
-
-        let columns = max(latestWindowSize?.columns ?? 80, 1)
-        let rows = max(latestWindowSize?.rows ?? 24, 1)
-        let centeredBlock = Self.centeredTextBlock(
-            lines: Self.noHostsOnboardingLines,
-            columns: columns,
-            rows: rows
-        )
-        let onboardingText = "\u{1B}[2J\u{1B}[H\u{1B}[0m\(centeredBlock)\r\n\u{1B}[0m"
-        guard let data = onboardingText.data(using: .utf8) else { return }
-
-        pendingNoHostsOnboarding = false
-        didRenderNoHostsOnboarding = true
-        lastRenderedNoHostsOnboardingSize = (columns, rows)
-        EsmaLog.terminal.info(
-            "rendered no-host onboarding screen reason=\(reason, privacy: .public) cols=\(columns) rows=\(rows)"
-        )
-        injectTerminalOutputLocally(data, source: "onboarding")
+        renderedOnboardingSize = size
+        let lines = Self.noHostsOnboardingLines
+        let topPadding = String(repeating: "\r\n", count: max((size.rows - lines.count) / 2, 0))
+        let block = lines
+            .map { AgenTTYReconnectScreenRenderer.centered($0, columns: size.columns) }
+            .joined(separator: "\r\n")
+        terminalOutput.write(Data("\u{1B}[2J\u{1B}[H\u{1B}[0m\(topPadding)\(block)\r\n\u{1B}[0m".utf8))
     }
 
-    private func flushPendingNoHostsOnboardingIfNeeded() {
-        guard pendingNoHostsOnboarding else { return }
-        emitNoHostsOnboardingIfNeeded(force: true, reason: "surface became size-ready")
-    }
-
-    private func flushPendingStatusLines() {
-        guard !pendingStatusLines.isEmpty else { return }
-        let queued = pendingStatusLines
-        pendingStatusLines.removeAll(keepingCapacity: false)
-        for line in queued {
-            emitStatusLine(line)
-        }
-    }
-
-    private static func centeredTextBlock(lines: [String], columns: Int, rows: Int) -> String {
-        let availableColumns = max(columns, 1)
-        let availableRows = max(rows, 1)
-        let fittedLines = lines.map { line in
-            if line.count <= availableColumns {
-                return line
-            }
-            return String(line.prefix(availableColumns))
-        }
-        let topPaddingLineCount = max((availableRows - fittedLines.count) / 2, 0)
-        let topPadding = String(repeating: "\r\n", count: topPaddingLineCount)
-        let centeredLines = fittedLines.map { line -> String in
-            let horizontalPadding = max((availableColumns - line.count) / 2, 0)
-            return String(repeating: " ", count: horizontalPadding) + line
-        }.joined(separator: "\r\n")
-        return "\(topPadding)\(centeredLines)"
-    }
-
-    private func renderSurface(reason: String) {
-        renderCallCount += 1
-        if EsmaDiagnostics.shouldLog(counter: renderCallCount, defaultLimit: 4) {
-            EsmaLog.terminal.info("render #\(self.renderCallCount) reason=\(reason, privacy: .public)")
-        }
+    private func performSyntheticFocusRefreshPass(reason: SyntheticFocusRefreshReason) {
+        guard let latestWindowSize, let ssh else { return }
+        ssh.updateWindowSize(latestWindowSize)
         unsafe runtime.render(surface: surface)
-    }
-
-    private func scheduleSyntheticFocusRefreshFollowUpRender(reason: SyntheticFocusRefreshReason) {
-        syntheticFocusRefreshRenderGeneration &+= 1
-        let generation = syntheticFocusRefreshRenderGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + syntheticFocusRefreshFollowUpRenderDelay) { [weak self] in
-            guard let self else { return }
-            guard self.syntheticFocusRefreshRenderGeneration == generation else { return }
-            guard self.hasSizedSurface, self.ssh != nil else { return }
-            self.performSyntheticFocusRefreshPass(reason: reason, passLabel: "pass2")
-        }
-    }
-
-    private func performSyntheticFocusRefreshPass(reason: SyntheticFocusRefreshReason, passLabel: String) {
-        let rawReason = reason.rawValue
         if reason == .themeChange {
-            sendSyntheticWindowSizeRefresh(reason: "\(rawReason)-\(passLabel)-pre")
-            renderSurface(reason: "focus-refresh:\(rawReason)-\(passLabel)-pre")
-            emitSyntheticFocusPulse(reason: "\(rawReason)-\(passLabel)-post")
-            return
+            emitSyntheticFocusPulse()
         }
-
-        sendSyntheticWindowSizeRefresh(reason: "\(rawReason)-\(passLabel)")
-        renderSurface(reason: "focus-refresh:\(rawReason)-\(passLabel)")
     }
 
-    private func emitSyntheticFocusPulse(reason: String) {
+    private func emitSyntheticFocusPulse() {
         // Focus bytes may only travel once the tmux attach is up. Bytes sent
         // while connecting are queued and flushed exactly when the bootstrap
         // starts, so an ESC[O can reach the tmux server's tty before the
         // attaching client has a session bound — tmux (through master) derefs
         // c->session->curw for focus events without a null check and the
         // whole server segfaults, killing every shell.
-        guard hostConnectionPhase == .connected else {
-            EsmaLog.terminal.debug(
-                "skip synthetic focus-refresh pulse: not connected reason=\(reason, privacy: .public)"
-            )
-            return
-        }
-        EsmaLog.terminal.info(
-            "sending synthetic focus-refresh pulse reason=\(reason, privacy: .public)"
-        )
-        ssh?.send(Self.terminalFocusLostSequence)
-        ssh?.send(Self.terminalFocusGainedSequence)
-    }
-
-    private func sendSyntheticWindowSizeRefresh(reason: String) {
-        guard let windowSize = latestWindowSize else {
-            EsmaLog.terminal.debug(
-                "skip synthetic window-size refresh: missing latest size reason=\(reason, privacy: .public)"
-            )
-            return
-        }
-        forwardWindowSizeToSSH(windowSize)
-        EsmaLog.terminal.info(
-            "sent synthetic window-size refresh reason=\(reason, privacy: .public) cols=\(windowSize.columns) rows=\(windowSize.rows)"
-        )
+        guard hostConnectionPhase == .connected else { return }
+        ssh?.send(Data("\u{1B}[O".utf8))
+        ssh?.send(Data("\u{1B}[I".utf8))
     }
 
     private func shouldAdoptConnectionTargetWithoutReconnect(
@@ -2137,15 +1624,6 @@ final class TerminalBridge {
         }
 
         return false
-    }
-
-    private func forwardWindowSizeToSSH(_ windowSize: TerminalWindowSize) {
-        ssh?.updateWindowSize(
-            columns: windowSize.columns,
-            rows: windowSize.rows,
-            widthPx: windowSize.widthPx,
-            heightPx: windowSize.heightPx
-        )
     }
 
     private func runPasswordBootstrapIfNeeded(
@@ -2190,9 +1668,8 @@ final class TerminalBridge {
     private func startShellPolling() {
         cancelShellPolling()
         shellTitleObservationsByWindowID.removeAll(keepingCapacity: true)
-        shellPollTicksSinceLineCountRefresh = shellLineCountPollCadence
         let work = DispatchWorkItem { [weak self] in
-            self?.pollShellState(includeLineCounts: true)
+            self?.pollShellState(tracksTitles: true)
         }
         shellPollWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + initialShellPollDelay, execute: work)
@@ -2201,37 +1678,33 @@ final class TerminalBridge {
     private func cancelShellPolling() {
         shellPollWorkItem?.cancel()
         shellPollWorkItem = nil
-        shellPollTicksSinceLineCountRefresh = 0
+        shellPollTicksSinceTitleTracking = 0
         cancelImmediateShellPolls()
     }
 
-    private func pollShellState(includeLineCounts: Bool) {
-        guard !isShuttingDown, let ssh else {
+    private func pollShellState(tracksTitles: Bool) {
+        guard let ssh else {
             cancelShellPolling()
             return
         }
 
-        if includeLineCounts {
-            shellPollTicksSinceLineCountRefresh = 0
+        if tracksTitles {
+            shellPollTicksSinceTitleTracking = 0
         }
 
         let selectionRevision = shellSelectionRevision
-        let command = includeLineCounts ? Self.tmuxListWindowsWithLineCountsCommand : Self.tmuxListWindowsCommand
         let timeout = interactiveTmuxCommandTimeout
         Task { [weak self] in
-            let result = await ssh.runCommand(command, timeout: timeout)
-            guard let self, self.ssh === ssh, !self.isShuttingDown else { return }
+            let result = await ssh.runCommand(Self.tmuxListWindowsCommand, timeout: timeout)
+            guard let self, self.ssh === ssh else { return }
 
             switch result {
             case .success(let output):
                 guard !self.tmuxShellSwipeInFlight, self.shellSelectionRevision == selectionRevision else { break }
-                if includeLineCounts {
-                    let windows = Self.parseTmuxWindowStatesWithLineCounts(from: output)
-                    self.publishShellState(from: windows)
+                let windows = Self.parseTmuxWindowStates(from: output)
+                self.publishShellState(from: windows)
+                if tracksTitles {
                     self.updateShellTitleTracking(for: windows)
-                } else {
-                    let windows = Self.parseTmuxWindowStates(from: output)
-                    self.publishShellState(from: windows)
                 }
             case .failure:
                 // A failed/timed-out poll on a "connected" transport is the
@@ -2246,131 +1719,57 @@ final class TerminalBridge {
 
     private func publishShellState(from windows: [TmuxWindowState]) {
         guard !windows.isEmpty else { return }
-        let activePosition = windows.firstIndex(where: { $0.isActive }) ?? 0
-        let windowIds = windows.map(\.id)
-        publishShellState(ShellStateSignature(
-            windowIds: windowIds, activePosition: activePosition, activePaneID: windows[activePosition].activePaneID
-        ))
-        publishShellWorkingDirectories(from: windows)
-        publishActiveShellContext(from: windows)
-    }
-
-    private func publishShellState(_ signature: ShellStateSignature) {
-        guard lastPublishedShellStateSignature != signature else { return }
-        lastPublishedShellStateSignature = signature
-        shellStateDidChange?(signature.activePosition, signature.windowIds)
-        publishKnownShellTitles(for: signature.windowIds)
-    }
-
-    private func publishActiveShellContext(from windows: [TmuxWindowState]) {
-        guard let activeWindow = windows.first(where: { $0.isActive }) ?? windows.first else { return }
-        let normalizedPath = Self.normalizeWorkingDirectoryPath(activeWindow.workingDirectoryPath)
-        let cachedResolution = shellContextGitHeadByWorkingDirectory[normalizedPath] ?? .unknown
-        publishActiveShellContext(
-            windowID: activeWindow.id,
-            workingDirectoryPath: normalizedPath,
-            gitHead: cachedResolution
+        let activePosition = windows.firstIndex(where: \.isActive) ?? 0
+        let activeWindow = windows[activePosition]
+        let signature = ShellStateSignature(
+            windowIds: windows.map(\.id),
+            activePosition: activePosition,
+            activePaneID: activeWindow.activePaneID
         )
-        maybeResolveGitHeadForActiveShell(
-            windowID: activeWindow.id,
-            workingDirectoryPath: normalizedPath
-        )
-    }
-
-    private func publishShellWorkingDirectories(from windows: [TmuxWindowState]) {
-        for window in windows {
-            shellWorkingDirectoryDidChange?(
-                window.id,
-                Self.normalizeWorkingDirectoryPath(window.workingDirectoryPath)
-            )
+        if lastPublishedShellStateSignature != signature {
+            lastPublishedShellStateSignature = signature
+            shellStateDidChange?(signature.activePosition, signature.windowIds)
+            publishKnownShellTitles(for: signature.windowIds)
         }
+        for window in windows {
+            shellWorkingDirectoryDidChange?(window.id, window.workingDirectoryPath)
+        }
+        publishActiveShellContext(windowID: activeWindow.id, workingDirectoryPath: activeWindow.workingDirectoryPath)
+        refreshBranch(forWorkingDirectoryPath: activeWindow.workingDirectoryPath)
     }
 
-    private func publishActiveShellContext(
-        windowID: Int,
-        workingDirectoryPath: String,
-        gitHead: GitHeadResolution
-    ) {
+    private func publishActiveShellContext(windowID: Int, workingDirectoryPath: String) {
         let signature = ActiveShellContextSignature(
             windowID: windowID,
             workingDirectoryPath: workingDirectoryPath,
-            branchName: gitHead.branchName
+            branchName: shellContextBranchByWorkingDirectory[workingDirectoryPath]
         )
         guard signature != lastPublishedActiveShellContextSignature else { return }
         lastPublishedActiveShellContextSignature = signature
-        activeShellContextDidChange?(
-            windowID,
-            workingDirectoryPath,
-            gitHead.branchName
-        )
+        activeShellContextDidChange?(windowID, workingDirectoryPath, signature.branchName)
     }
 
-    private func maybeResolveGitHeadForActiveShell(
-        windowID: Int,
-        workingDirectoryPath: String
-    ) {
-        guard let ssh else { return }
-        guard !workingDirectoryPath.isEmpty else { return }
-
+    private func refreshBranch(forWorkingDirectoryPath path: String) {
+        guard let ssh, !path.isEmpty, shellContextBranchLookupInFlight != path else { return }
         let now = Date()
-        let lastLookupDate = shellContextLastLookupDateByWorkingDirectory[workingDirectoryPath]
-        let shouldRefresh: Bool
-        if let lastLookupDate {
-            shouldRefresh = now.timeIntervalSince(lastLookupDate) >= shellContextBranchRefreshInterval
-        } else {
-            shouldRefresh = true
-        }
-        guard shouldRefresh else { return }
-
-        if let inFlightLookup = shellContextBranchLookupInFlight,
-           inFlightLookup.workingDirectoryPath == workingDirectoryPath {
+        if let lastLookup = shellContextLastLookupDateByWorkingDirectory[path],
+           now.timeIntervalSince(lastLookup) < shellContextBranchRefreshInterval {
             return
         }
+        shellContextBranchLookupInFlight = path
+        shellContextLastLookupDateByWorkingDirectory[path] = now
 
-        shellContextBranchLookupRequestSequence += 1
-        let request = ShellContextBranchLookupRequest(
-            requestID: shellContextBranchLookupRequestSequence,
-            windowID: windowID,
-            workingDirectoryPath: workingDirectoryPath
-        )
-        shellContextBranchLookupInFlight = request
-        shellContextLastLookupDateByWorkingDirectory[workingDirectoryPath] = now
-
-        let command = Self.gitHeadStateCommand(forWorkingDirectoryPath: workingDirectoryPath)
         Task { [weak self] in
-            let result = await ssh.runCommand(command)
-            self?.handleGitHeadLookupResult(result, request: request)
+            let result = await ssh.runCommand(Self.gitBranchCommand(forWorkingDirectoryPath: path))
+            guard let self, self.ssh === ssh, self.shellContextBranchLookupInFlight == path else { return }
+            self.shellContextBranchLookupInFlight = nil
+            let branch = (try? result.get())?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            self.shellContextBranchByWorkingDirectory[path] = branch.isEmpty ? nil : branch
+
+            if let active = self.lastPublishedActiveShellContextSignature, active.workingDirectoryPath == path {
+                self.publishActiveShellContext(windowID: active.windowID, workingDirectoryPath: path)
+            }
         }
-    }
-
-    private func handleGitHeadLookupResult(
-        _ result: SSHCommandResult,
-        request: ShellContextBranchLookupRequest
-    ) {
-        guard shellContextBranchLookupInFlight?.requestID == request.requestID else { return }
-        shellContextBranchLookupInFlight = nil
-
-        let resolvedHead: GitHeadResolution
-        if case .success(let output) = result {
-            resolvedHead = Self.parseGitHeadResolution(from: output)
-        } else {
-            resolvedHead = .unknown
-        }
-        shellContextGitHeadByWorkingDirectory[request.workingDirectoryPath] = resolvedHead
-
-        guard
-            let activeSignature = lastPublishedActiveShellContextSignature,
-            activeSignature.windowID == request.windowID,
-            activeSignature.workingDirectoryPath == request.workingDirectoryPath
-        else {
-            return
-        }
-
-        publishActiveShellContext(
-            windowID: request.windowID,
-            workingDirectoryPath: request.workingDirectoryPath,
-            gitHead: resolvedHead
-        )
     }
 
     private func updateShellTitleTracking(for windows: [TmuxWindowState]) {
@@ -2379,10 +1778,7 @@ final class TerminalBridge {
         let now = Date()
         var didMutateState = false
         let liveWindowIDs = Set(windows.map(\.id))
-        let staleWindowIDs = shellTitleObservationsByWindowID.keys.filter { !liveWindowIDs.contains($0) }
-        for staleWindowID in staleWindowIDs {
-            shellTitleObservationsByWindowID[staleWindowID] = nil
-        }
+        shellTitleObservationsByWindowID = shellTitleObservationsByWindowID.filter { liveWindowIDs.contains($0.key) }
 
         for window in windows {
             guard let sessionCreated = window.sessionCreated else { continue }
@@ -2391,8 +1787,6 @@ final class TerminalBridge {
             let progress: Int
             let milestone: Int
             let sourceRevision: Int
-            let contextCommand: String
-            let usesHostAgentState: Bool
 
             if let provider = window.agentTitleProvider,
                let providerSessionID = window.agentTitleSessionID,
@@ -2408,39 +1802,22 @@ final class TerminalBridge {
                 progress = max(completedTurnCount, 0)
                 milestone = Self.shellTitleTurnMilestone(for: progress)
                 sourceRevision = max(agentTitleRevision, 0)
-                contextCommand = Self.shellTitleHostStateCommand(
-                    sessionCreated: sessionCreated,
-                    windowID: window.id
-                )
-                usesHostAgentState = true
+            } else if window.hasAnyAgentTitleMetadata || window.alternateScreenActive {
+                if shellTitleObservationsByWindowID.removeValue(forKey: window.id) != nil {
+                    shellTitleDidChange?(window.id, "")
+                }
+                continue
             } else {
-                if window.hasAnyAgentTitleMetadata {
-                    if shellTitleObservationsByWindowID.removeValue(forKey: window.id) != nil {
-                        shellTitleDidChange?(window.id, "")
-                    }
-                    continue
-                }
-                guard !window.alternateScreenActive else {
-                    if shellTitleObservationsByWindowID.removeValue(forKey: window.id) != nil {
-                        shellTitleDidChange?(window.id, "")
-                    }
-                    continue
-                }
                 identity = ShellTitleIdentity(
                     hostID: hostID,
                     sessionCreated: sessionCreated,
                     windowID: window.id,
-                    provider: "shell",
-                    providerSessionID: "shell"
+                    provider: ShellTitleIdentity.plainShellProvider,
+                    providerSessionID: ShellTitleIdentity.plainShellProvider
                 )
-                progress = max(window.lineCount, 0)
+                progress = window.lineCount
                 milestone = Self.shellTitleLineMilestone(for: progress)
                 sourceRevision = progress
-                contextCommand = Self.tmuxCapturePaneTailCommand(
-                    windowID: window.id,
-                    maxLines: shellTitleContextLineLimit
-                )
-                usesHostAgentState = false
             }
 
             let previousObservation = shellTitleObservationsByWindowID.updateValue(
@@ -2481,18 +1858,14 @@ final class TerminalBridge {
             ) else {
                 continue
             }
-            guard shellTitleAIEnabled else { continue }
-            guard shellTitleGenerationTasksByIdentity[identity] == nil else { continue }
+            guard shellTitleAIEnabled, shellTitleGenerationTasksByIdentity[identity] == nil else { continue }
 
             startShellTitleGeneration(
                 ShellTitleGenerationRequest(
                     identity: identity,
-                    windowID: window.id,
                     milestone: milestone,
                     sourceRevision: sourceRevision,
                     connectionGeneration: connectionGeneration,
-                    contextCommand: contextCommand,
-                    usesHostAgentState: usesHostAgentState,
                     currentTitle: state.title
                 )
             )
@@ -2514,47 +1887,38 @@ final class TerminalBridge {
     }
 
     private func startShellTitleGeneration(_ request: ShellTitleGenerationRequest) {
-        guard shellTitleAIEnabled else { return }
         guard let ssh else { return }
 
-        let task = Task { [weak self] in
+        shellTitleGenerationTasksByIdentity[request.identity] = Task { [weak self] in
+            let context = await Self.shellTitleContext(for: request.identity, using: ssh)
             guard let self else { return }
-
-            let capturedOutput = (try? await ssh.runCommand(request.contextCommand).get()) ?? ""
-            let context: String?
-            if request.usesHostAgentState {
-                context = await Self.shellTitleContext(fromHostStateJSON: capturedOutput)
-            } else {
-                context = capturedOutput
+            var title: String?
+            if let context {
+                title = await self.generateShellTitle(from: context, currentTitle: request.currentTitle)
             }
-            let outcome: ShellTitleGenerationOutcome
-            if let context,
-               !context.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                outcome = await self.generateShellTitle(
-                    from: context,
-                    currentTitle: request.currentTitle
-                )
-            } else {
-                outcome = .failure
-            }
-            self.finishShellTitleGeneration(
-                request: request,
-                outcome: outcome
-            )
+            self.finishShellTitleGeneration(request: request, title: title)
         }
-
-        shellTitleGenerationTasksByIdentity[request.identity] = task
     }
 
-    private func finishShellTitleGeneration(
-        request: ShellTitleGenerationRequest,
-        outcome: ShellTitleGenerationOutcome
-    ) {
-        defer {
-            shellTitleGenerationTasksByIdentity[request.identity] = nil
-        }
+    private static func shellTitleContext(
+        for identity: ShellTitleIdentity,
+        using ssh: SSHClientSession
+    ) async -> String? {
+        let isPlainShell = identity.provider == ShellTitleIdentity.plainShellProvider
+        let command = isPlainShell
+            ? tmuxCapturePaneTailCommand(windowID: identity.windowID)
+            : shellTitleHostStateCommand(sessionCreated: identity.sessionCreated, windowID: identity.windowID)
+        guard case .success(let output) = await ssh.runCommand(command) else { return nil }
+        let context = await isPlainShell ? output : shellTitleContext(fromHostStateJSON: output)
+        let trimmed = context?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
 
-        let currentObservation = shellTitleObservationsByWindowID[request.windowID]
+    private func finishShellTitleGeneration(request: ShellTitleGenerationRequest, title: String?) {
+        shellTitleGenerationTasksByIdentity[request.identity] = nil
+
+        let windowID = request.identity.windowID
+        let currentObservation = shellTitleObservationsByWindowID[windowID]
         guard Self.isShellTitleGenerationResultCurrent(
             requestIdentity: request.identity,
             requestRevision: request.sourceRevision,
@@ -2562,30 +1926,23 @@ final class TerminalBridge {
             currentIdentity: currentObservation?.identity,
             currentRevision: currentObservation?.sourceRevision,
             currentConnectionGeneration: connectionGeneration
-        ) else {
+        ), var state = shellTitleStatesByIdentity[request.identity] else {
             return
         }
-        guard var state = shellTitleStatesByIdentity[request.identity] else { return }
 
         let now = Date()
-        switch outcome {
-        case .success(let generatedTitle):
-            state.lastGeneratedMilestone = max(
-                state.lastGeneratedMilestone,
-                request.milestone
-            )
+        if let title {
+            state.lastGeneratedMilestone = max(state.lastGeneratedMilestone, request.milestone)
             state.consecutiveFailureCount = 0
             state.retryAfter = nil
-            if generatedTitle != state.title {
-                state.title = generatedTitle
-                shellTitleDidChange?(request.windowID, generatedTitle)
+            if title != state.title {
+                state.title = title
+                shellTitleDidChange?(windowID, title)
             }
-        case .failure:
+        } else {
             state.consecutiveFailureCount += 1
             state.retryAfter = now.addingTimeInterval(
-                Self.shellTitleRetryDelay(
-                    consecutiveFailureCount: state.consecutiveFailureCount
-                )
+                Self.shellTitleRetryDelay(consecutiveFailureCount: state.consecutiveFailureCount)
             )
         }
         state.updatedAt = now
@@ -2593,30 +1950,19 @@ final class TerminalBridge {
         scheduleShellTitlePersistence()
     }
 
-    private func generateShellTitle(
-        from shellText: String,
-        currentTitle: String
-    ) async -> ShellTitleGenerationOutcome {
-        let trimmedShellText = shellText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedShellText.isEmpty else {
-            return .failure
-        }
+    private func generateShellTitle(from shellText: String, currentTitle: String) async -> String? {
         let characterLimit = shellTitleCharacterLimit
-
+        let model = shellTitleGenerationModel
         do {
             let generated = try await AgenTTYLLMClient.generateShellTitle(
-                from: trimmedShellText,
-                model: shellTitleGenerationModel,
+                from: shellText,
+                model: model,
                 maxCharacters: characterLimit,
                 currentTitle: currentTitle
             )
             let title = Self.sanitizeShellTitle(generated, maxCharacters: characterLimit)
-            guard !title.isEmpty else {
-                return .failure
-            }
-            return .success(title)
+            return title.isEmpty ? nil : title
         } catch {
-            let model = self.shellTitleGenerationModel
             let errorSummary = Self.logErrorSummary(error)
             EsmaLog.terminal.error(
                 "shell title generation failed provider=gemini model=\(model, privacy: .public) error=\(errorSummary, privacy: .public)"
@@ -2626,7 +1972,7 @@ final class TerminalBridge {
                 object: nil,
                 userInfo: ["error": "[gemini/\(model)] \(errorSummary)"]
             )
-            return .failure
+            return nil
         }
     }
 
@@ -2639,7 +1985,6 @@ final class TerminalBridge {
             self.shellTitlePersistWorkItem = nil
         }
         shellTitlePersistWorkItem = work
-
         DispatchQueue.main.asyncAfter(
             deadline: .now() + shellTitlePersistenceDebounce,
             execute: work
@@ -2677,10 +2022,10 @@ final class TerminalBridge {
     }
 
     private func scheduleNextShellPoll() {
-        guard !isShuttingDown else { return }
-        let includeLineCounts = shouldIncludeLineCountsInNextPoll()
+        shellPollTicksSinceTitleTracking += 1
+        let tracksTitles = shellPollTicksSinceTitleTracking > shellTitlePollCadence
         let work = DispatchWorkItem { [weak self] in
-            self?.pollShellState(includeLineCounts: includeLineCounts)
+            self?.pollShellState(tracksTitles: tracksTitles)
         }
         shellPollWorkItem?.cancel()
         shellPollWorkItem = work
@@ -2688,31 +2033,14 @@ final class TerminalBridge {
         DispatchQueue.main.asyncAfter(deadline: .now() + interval, execute: work)
     }
 
-    private func shouldIncludeLineCountsInNextPoll() -> Bool {
-        if shellPollTicksSinceLineCountRefresh >= shellLineCountPollCadence {
-            shellPollTicksSinceLineCountRefresh = 0
-            return true
-        }
-        shellPollTicksSinceLineCountRefresh += 1
-        return false
-    }
-
     private func scheduleImmediateShellPollingIfNeeded(for data: Data) {
-        guard data.contains(0x04) else { return }
-        guard !isShuttingDown, ssh != nil else { return }
+        guard data.contains(0x04), ssh != nil else { return }
         // Ctrl+D often closes the active tmux window. Run a short burst of refresh polls so
         // the shell indicator updates immediately instead of waiting for the next periodic poll.
-        scheduleImmediateShellPollBurst(delays: [0.12, 0.35, 0.75])
-    }
-
-    private func scheduleImmediateShellPollBurst(delays: [TimeInterval]) {
         cancelImmediateShellPolls()
-        let lastDelayIndex = delays.indices.last
-        for (delayIndex, delay) in delays.enumerated() {
-            let includeLineCounts = delayIndex == lastDelayIndex
+        for (delay, tracksTitles) in [(0.12, false), (0.35, false), (0.75, true)] {
             let work = DispatchWorkItem { [weak self] in
-                guard let self, !self.isShuttingDown, self.ssh != nil else { return }
-                self.pollShellState(includeLineCounts: includeLineCounts)
+                self?.pollShellState(tracksTitles: tracksTitles)
             }
             shellImmediatePollWorkItems.append(work)
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -2723,10 +2051,8 @@ final class TerminalBridge {
         for work in shellImmediatePollWorkItems {
             work.cancel()
         }
-        shellImmediatePollWorkItems.removeAll(keepingCapacity: false)
+        shellImmediatePollWorkItems.removeAll()
     }
-
-
 }
 
 extension Notification.Name {

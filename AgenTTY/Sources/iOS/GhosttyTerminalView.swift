@@ -66,13 +66,6 @@ private struct GhosttySurfaceRepresentableIOS: UIViewRepresentable {
         let hasUsableBounds = boundsSize.width > 0 && boundsSize.height > 0
         let effectiveSize = hasUsableBounds ? boundsSize : size
 
-        if themeDidChange || EsmaDiagnostics.verboseLoggingEnabled {
-            let sizeSource = hasUsableBounds ? "bounds" : "geometry"
-            EsmaLog.ghostty.info(
-                "updateUIView themeDidChange=\(themeDidChange) size_source=\(sizeSource, privacy: .public) geometry_pt=\(size.width, privacy: .public)x\(size.height, privacy: .public) bounds_pt=\(boundsSize.width, privacy: .public)x\(boundsSize.height, privacy: .public)"
-            )
-        }
-
         uiView.attachInputRouter(terminal.inputRouter)
         uiView.attachShellState(terminal.shellState)
         uiView.updateHostAvailability(terminal.hasNoHosts)
@@ -90,9 +83,9 @@ private struct GhosttySurfaceRepresentableIOS: UIViewRepresentable {
         if themeDidChange || uiView.backgroundColor?.isEqual(targetBackgroundColor) != true {
             uiView.backgroundColor = targetBackgroundColor
         }
-        uiView.sizeDidChange(effectiveSize, reason: "swiftui-update")
+        uiView.sizeDidChange(effectiveSize)
         if themeDidChange {
-            uiView.scheduleThemeResyncPasses(reason: "theme-deferred-resync")
+            uiView.scheduleThemeResyncPasses()
             uiView.sendSyntheticTerminalFocusRefresh(reason: .themeChange)
         }
     }

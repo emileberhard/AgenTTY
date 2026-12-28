@@ -224,10 +224,8 @@ The spacebar keeps the directional slide transition for shell navigation. First 
 ## Theme System
 
 ### Resolution flow
-1. `GhosttyRuntime.applyResolvedIOSThemeColors` reads named colors + 256-entry palette from Ghostty config
-2. Reads bundled theme file for extra named colors
-3. Synthesizes missing semantic colors (selection, cursor)
-4. Pushes `GhosttyResolvedTheme` into `AppTheme`
+1. `GhosttyRuntime.resolvedTheme(from:)` reads the named colors and the first 16 palette entries from the Ghostty config, with the foreground standing in for a missing selection or cursor color
+2. `AppTheme` derives its `Palette` from that `GhosttyResolvedTheme`
 
 ### AppTheme
 `@MainActor enum` with static `Palette` holding all derived colors. Keyboard and chrome colors are derived from the Ghostty theme palette (mixing terminal background/foreground with ANSI palette entries). All SwiftUI views consume colors via static `AppTheme` computed properties.
@@ -284,7 +282,7 @@ Single taps dispatch Ghostty link-opening click attempts using modifier-aware fa
 | `TerminalTipsSheet.swift` | Tips and tricks quick-reference sheet |
 | `TerminalHostsSheet.swift` | Host management UI (list/select/add/delete) |
 | `TerminalSurfaceViewIOS.swift` | UIKit surface, IOSurface management, sizing, input sink, swipe visuals |
-| `TerminalSurfaceCallbacks.swift` | Ghostty PTY callback boundary + cross-file signature structs (`QuantizationSignature`, `ShellSelection`, `SurfaceGeometry`) |
+| `TerminalSurfaceCallbacks.swift` | Ghostty PTY callback boundary + cross-file signature structs (`ShellSelection`, `SurfaceGeometry`) |
 | `TerminalSurfaceLifecycleController.swift` | Focus/occlusion lifecycle |
 | `TerminalTouchGeometry.swift` | Shared interior-bounds clamping for touch controllers |
 | `TerminalTouchScrollController.swift` | Vertical scroll, momentum, tap-to-click |

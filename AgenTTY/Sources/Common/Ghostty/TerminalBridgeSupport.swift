@@ -5,50 +5,22 @@ extension TerminalBridge {
         output
             .split(whereSeparator: \.isNewline)
             .compactMap { line in
-                let columns = line.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false)
-                guard columns.count == 4 else { return nil }
-                guard let windowID = TmuxWindowIDParsing.parse(columns[0]) else { return nil }
-                guard let windowIndex = Int(columns[1]) else { return nil }
-                let workingDirectoryPath = String(columns[3]).trimmingCharacters(in: .whitespacesAndNewlines)
-                return TmuxWindowState(
-                    id: windowID,
-                    index: windowIndex,
-                    activePaneID: Int(columns[2].dropFirst()),
-                    workingDirectoryPath: workingDirectoryPath
-                )
-            }
-            // Keep indicator/swipe order as oldest -> newest creation order, independent of tmux index gaps/reuse.
-            .sorted { ($0.id, $0.index) < ($1.id, $1.index) }
-    }
-
-    static func parseTmuxWindowStatesWithLineCounts(from output: String) -> [TmuxWindowState] {
-        output
-            .split(whereSeparator: \.isNewline)
-            .compactMap { line in
                 let columns = line.split(separator: "\t", maxSplits: 10, omittingEmptySubsequences: false)
-                guard columns.count == 11 else { return nil }
-                guard let windowID = TmuxWindowIDParsing.parse(columns[0]) else { return nil }
-                guard let windowIndex = Int(columns[1]) else { return nil }
-                let historySize = Int(columns[3]) ?? 0
-                let alternateScreenActive = String(columns[4]).trimmingCharacters(in: .whitespaces) == "1"
-                let sessionCreated = Int64(columns[5])
-                let agentTitleProvider = nonEmptyString(columns[6])
-                let agentTitleSessionID = nonEmptyString(columns[7])
-                let agentCompletedTurnCount = Int(columns[8])
-                let agentTitleRevision = Int(columns[9])
-                let workingDirectoryPath = String(columns[10]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard columns.count == 11,
+                      let windowID = TmuxWindowIDParsing.parse(columns[0]),
+                      let windowIndex = Int(columns[1]) else { return nil }
                 return TmuxWindowState(
                     id: windowID,
                     index: windowIndex,
                     activePaneID: Int(columns[2].dropFirst()),
-                    lineCount: max(0, historySize),
-                    workingDirectoryPath: workingDirectoryPath,
-                    alternateScreenActive: alternateScreenActive,
-                    sessionCreated: sessionCreated,
-                    agentTitleProvider: agentTitleProvider,
-                    agentTitleSessionID: agentTitleSessionID,
-                    agentCompletedTurnCount: agentCompletedTurnCount,
-                    agentTitleRevision: agentTitleRevision
+                    lineCount: max(0, Int(columns[3]) ?? 0),
+                    workingDirectoryPath: columns[10].trimmingCharacters(in: .whitespacesAndNewlines),
+                    alternateScreenActive: columns[4] == "1",
+                    sessionCreated: Int64(columns[5]),
+                    agentTitleProvider: nonEmptyString(columns[6]),
+                    agentTitleSessionID: nonEmptyString(columns[7]),
+                    agentCompletedTurnCount: Int(columns[8]),
+                    agentTitleRevision: Int(columns[9])
                 )
             }
             // Keep indicator/swipe order as oldest -> newest creation order, independent of tmux index gaps/reuse.
@@ -56,52 +28,13 @@ extension TerminalBridge {
     }
 
     private static func nonEmptyString(_ rawValue: Substring) -> String? {
-        let value = String(rawValue).trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? nil : value
     }
 
-    static func normalizeWorkingDirectoryPath(_ path: String) -> String {
-        path.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    static func parseGitHeadResolution(from output: String) -> GitHeadResolution {
-        let trimmedOutput = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedOutput.hasPrefix("repo:") {
-            let rawBranchName = String(trimmedOutput.dropFirst("repo:".count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return .repository(branchName: rawBranchName.isEmpty ? nil : rawBranchName)
-        }
-        if trimmedOutput.hasPrefix("norepo:") {
-            return .notRepository
-        }
-        return .unknown
-    }
-
-    static func gitHeadStateCommand(forWorkingDirectoryPath path: String) -> String {
-        let escapedPath = shellSingleQuoted(path)
-        return """
-set +e
-TARGET_PATH=\(escapedPath)
-
-if [ -z "$TARGET_PATH" ]; then
-  printf 'norepo:'
-elif git -C "$TARGET_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  branch_name="$(git -C "$TARGET_PATH" symbolic-ref --quiet --short HEAD 2>/dev/null)"
-  if [ -n "$branch_name" ]; then
-    printf 'repo:%s' "$branch_name"
-  else
-    detached_head="$(git -C "$TARGET_PATH" rev-parse --short HEAD 2>/dev/null)"
-    printf 'repo:%s' "$detached_head"
-  fi
-else
-  printf 'norepo:'
-fi
-"""
-    }
-
-    static func shellSingleQuoted(_ rawValue: String) -> String {
-        let escapedValue = rawValue.replacingOccurrences(of: "'", with: "'\"'\"'")
-        return "'\(escapedValue)'"
+    static func gitBranchCommand(forWorkingDirectoryPath path: String) -> String {
+        let git = "git -C \(SSHClientSession.shellSingleQuoted(path))"
+        return "\(git) symbolic-ref --quiet --short HEAD 2>/dev/null || \(git) rev-parse --short HEAD 2>/dev/null || true"
     }
 
     static func shellTitleLineMilestone(for lineCount: Int) -> Int {
@@ -173,16 +106,14 @@ SESSION_NAME='\(AgenTTYConnection.tmuxSessionName)'
 
     static func tmuxCreateWindowAndRunCommand(
         _ command: String,
-        maxShellCount: Int,
         reuseRightmostWorkingDirectory: Bool
     ) -> String {
         let encodedCommand = Data(command.utf8).base64EncodedString()
-        let boundedMaxShellCount = max(maxShellCount, 1)
         return """
 set -e
 SESSION_NAME='\(AgenTTYConnection.tmuxSessionName)'
-MAX_SHELL_COUNT=\(boundedMaxShellCount)
-COMMAND_BASE64=\(shellSingleQuoted(encodedCommand))
+MAX_SHELL_COUNT=\(maxTmuxShellCount)
+COMMAND_BASE64=\(SSHClientSession.shellSingleQuoted(encodedCommand))
 
 \(AgenTTYHostRuntime.tmuxWrapperShellLiteral) has-session -t "$SESSION_NAME" >/dev/null 2>&1
 window_count="$(\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) list-windows -t "$SESSION_NAME" -F '#{window_id}' | awk 'NF { count += 1 } END { print count + 0 }')"
@@ -222,16 +153,14 @@ fi
 
     static func tmuxShellSwipeCommand(
         direction: TerminalShellSwipeDirection,
-        maxShellCount: Int,
         reuseRightmostWorkingDirectory: Bool
     ) -> String {
         let directionValue = direction == .forward ? "forward" : "backward"
-        let boundedMaxShellCount = max(maxShellCount, 1)
         return """
 set -e
 SESSION_NAME='\(AgenTTYConnection.tmuxSessionName)'
 DIRECTION='\(directionValue)'
-MAX_SHELL_COUNT=\(boundedMaxShellCount)
+MAX_SHELL_COUNT=\(maxTmuxShellCount)
 
 \(AgenTTYHostRuntime.tmuxWrapperShellLiteral) has-session -t "$SESSION_NAME" >/dev/null 2>&1
 window_list="$(\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) list-windows -t "$SESSION_NAME" -F '#{window_id}:#{window_index}:#{window_active}' | sort -t ':' -k1.2n)"
@@ -270,23 +199,12 @@ fi
 """
     }
 
-    private static let tmuxWindowColumns = "#{window_id}\t#{window_index}\t#{?window_active,#{pane_id},}"
-
     static let tmuxListWindowsCommand = """
-\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) list-windows -t \(AgenTTYConnection.tmuxSessionName) -F '\(tmuxWindowColumns)\t#{pane_current_path}'
+\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) list-windows -t \(AgenTTYConnection.tmuxSessionName) -F '#{window_id}\t#{window_index}\t#{?window_active,#{pane_id},}\t#{history_size}\t#{alternate_on}\t#{session_created}\t#{@agentty_title_provider}\t#{@agentty_title_session}\t#{@agentty_title_turn_count}\t#{@agentty_title_revision}\t#{pane_current_path}'
 """
 
-    static let tmuxListWindowsWithLineCountsCommand = """
-\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) list-windows -t \(AgenTTYConnection.tmuxSessionName) -F '\(tmuxWindowColumns)\t#{history_size}\t#{alternate_on}\t#{session_created}\t#{@agentty_title_provider}\t#{@agentty_title_session}\t#{@agentty_title_turn_count}\t#{@agentty_title_revision}\t#{pane_current_path}'
-"""
-
-    static func tmuxCapturePaneTailCommand(windowID: Int, maxLines: Int) -> String {
-        let boundedLineCount = max(1, min(maxLines, 5_000))
-        return """
-set -e
-\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) has-session -t \(AgenTTYConnection.tmuxSessionName) >/dev/null 2>&1
-\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) capture-pane -p -J -t @\(windowID) -S -\(boundedLineCount)
-"""
+    static func tmuxCapturePaneTailCommand(windowID: Int) -> String {
+        "\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) capture-pane -p -J -t @\(windowID) -S -5000"
     }
 
     static func shellTitleHostStateCommand(sessionCreated: Int64, windowID: Int) -> String {
@@ -319,13 +237,8 @@ set -e
     }
 
     static func sanitizeShellTitle(_ title: String, maxCharacters: Int) -> String {
-        let collapsedWhitespace = title
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
-        let trimmed = collapsedWhitespace.trimmingCharacters(in: .whitespacesAndNewlines)
-        let unquoted = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "\"'`"))
-        guard !unquoted.isEmpty else { return "" }
-        return String(unquoted.prefix(maxCharacters))
+        let singleSpaced = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return String(singleSpaced.trimmingCharacters(in: CharacterSet(charactersIn: "\"'`")).prefix(maxCharacters))
     }
 
     static func logErrorSummary(_ error: any Error, maxCharacters: Int = 220) -> String {
@@ -334,17 +247,6 @@ set -e
             return singleLine
         }
         return String(singleLine.prefix(maxCharacters)) + "…"
-    }
-
-    enum GitHeadResolution: Equatable {
-        case unknown
-        case notRepository
-        case repository(branchName: String?)
-
-        var branchName: String? {
-            guard case .repository(let branchName) = self else { return nil }
-            return branchName
-        }
     }
 
     struct ShellStateSignature: Equatable {
@@ -359,25 +261,19 @@ set -e
         let branchName: String?
     }
 
-    struct ShellContextBranchLookupRequest {
-        let requestID: Int
-        let windowID: Int
-        let workingDirectoryPath: String
-    }
-
     struct TmuxWindowState {
         let id: Int
         let index: Int
         let activePaneID: Int?
         var isActive: Bool { activePaneID != nil }
-        var lineCount = 0
+        let lineCount: Int
         let workingDirectoryPath: String
-        var alternateScreenActive = false
-        var sessionCreated: Int64?
-        var agentTitleProvider: String?
-        var agentTitleSessionID: String?
-        var agentCompletedTurnCount: Int?
-        var agentTitleRevision: Int?
+        let alternateScreenActive: Bool
+        let sessionCreated: Int64?
+        let agentTitleProvider: String?
+        let agentTitleSessionID: String?
+        let agentCompletedTurnCount: Int?
+        let agentTitleRevision: Int?
 
         var hasAnyAgentTitleMetadata: Bool {
             agentTitleProvider != nil
@@ -388,6 +284,8 @@ set -e
     }
 
     struct ShellTitleIdentity: Codable, Hashable, Sendable {
+        static let plainShellProvider = "shell"
+
         let hostID: UUID
         let sessionCreated: Int64
         let windowID: Int
@@ -411,18 +309,10 @@ set -e
 
     struct ShellTitleGenerationRequest: Sendable {
         let identity: ShellTitleIdentity
-        let windowID: Int
         let milestone: Int
         let sourceRevision: Int
         let connectionGeneration: Int
-        let contextCommand: String
-        let usesHostAgentState: Bool
         let currentTitle: String
-    }
-
-    enum ShellTitleGenerationOutcome: Sendable {
-        case success(String)
-        case failure
     }
 
     struct PersistedShellTitleState: Codable, Sendable {

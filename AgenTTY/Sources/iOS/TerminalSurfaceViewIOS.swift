@@ -16,15 +16,11 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     private let swipeCommitVelocityThreshold: CGFloat = 500
     private let swipeDataTimeout: TimeInterval = 0.6
     private var bridge: TerminalBridge?
-    private var didLogIOSurfaceLayerCount = false
-    private var didLogCustomKeyboardPath = false
-    private var quantizationLogCount = 0
-    private var lastLoggedQuantizationSignature: QuantizationSignature?
     private var deferredSurfaceResyncWorkItem: DispatchWorkItem?
     private var themeResyncGeneration: UInt = 0
     private var geometryVerifyResyncGeneration: UInt = 0
     private var lastAppliedSurfaceGeometry: SurfaceGeometry?
-    private var lastSyncedTerminalWindowSignature: TerminalWindowSyncSignature?
+    private var lastSyncedWindowSize: TerminalWindowSize?
     private var appliedTerminalFontSize: Double?
     private var isDirectionalPadCursorStyleActive = false
     private weak var shellState: ShellIndicatorState?
@@ -155,12 +151,7 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     func addSublayer(_ sublayer: CALayer) {
         layer.addSublayer(sublayer)
         sublayer.frame = layer.bounds
-        if EsmaDiagnostics.verboseLoggingEnabled {
-            EsmaLog.ghostty.info(
-                "iosurface addSublayer type=\(String(describing: type(of: sublayer)), privacy: .public) layer_bounds_pt=\(self.layer.bounds.width, privacy: .public)x\(self.layer.bounds.height, privacy: .public) sublayer_frame_pt=\(sublayer.frame.width, privacy: .public)x\(sublayer.frame.height, privacy: .public)"
-            )
-        }
-        scheduleDeferredSurfaceResync(reason: "iosurface-added")
+        scheduleDeferredSurfaceResync()
     }
 
     init(
@@ -246,7 +237,7 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        sizeDidChange(bounds.size, reason: "didMoveToWindow")
+        sizeDidChange(bounds.size)
         lifecycleController.didMoveToWindow()
 
         if window != nil {
@@ -267,10 +258,10 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        sizeDidChange(bounds.size, reason: "layoutSubviews")
+        sizeDidChange(bounds.size)
     }
 
-    func sizeDidChange(_ size: CGSize, reason: String) {
+    func sizeDidChange(_ size: CGSize) {
         guard let surface = unsafe ghosttySurface else { return }
 
         let scale = screenScale
@@ -294,38 +285,23 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
         }
 
         let terminalSize = unsafe ghostty_surface_size(surface)
-        let windowSignature = TerminalWindowSyncSignature(
+        let windowSize = TerminalWindowSize(
             columns: Int(terminalSize.columns),
             rows: Int(terminalSize.rows),
             widthPx: widthPx,
             heightPx: heightPx
         )
-        if windowSignature != lastSyncedTerminalWindowSignature {
-            lastSyncedTerminalWindowSignature = windowSignature
-            bridge?.updateWindowSize(
-                columns: windowSignature.columns,
-                rows: windowSignature.rows,
-                widthPx: widthPx,
-                heightPx: heightPx
-            )
+        if windowSize != lastSyncedWindowSize {
+            lastSyncedWindowSize = windowSize
+            bridge?.updateWindowSize(windowSize)
         }
-
-        logQuantizationDetails(
-            reason: reason,
-            requestedSizePoints: size,
-            boundsSizePoints: bounds.size,
-            scale: scale,
-            requestedWidthPx: widthPx,
-            requestedHeightPx: heightPx,
-            reported: terminalSize
-        )
     }
 
-    func scheduleDeferredSurfaceResync(reason: String) {
+    private func scheduleDeferredSurfaceResync() {
         deferredSurfaceResyncWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            self.sizeDidChange(self.bounds.size, reason: reason)
+            self.sizeDidChange(self.bounds.size)
             self.deferredSurfaceResyncWorkItem = nil
         }
         deferredSurfaceResyncWorkItem = work
@@ -336,25 +312,24 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
         geometryVerifyResyncGeneration &+= 1
         let generation = geometryVerifyResyncGeneration
         let delays: [TimeInterval] = [1.0 / 60.0, 0.08, 0.3]
-        for (index, delay) in delays.enumerated() {
+        for delay in delays {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, self.geometryVerifyResyncGeneration == generation else { return }
-                self.sizeDidChange(self.bounds.size, reason: "geometry-verify-pass\(index + 1)")
+                self.sizeDidChange(self.bounds.size)
             }
         }
     }
 
-    func scheduleThemeResyncPasses(reason: String) {
+    func scheduleThemeResyncPasses() {
         themeResyncGeneration &+= 1
         let generation = themeResyncGeneration
         let delays: [TimeInterval] = [0, 1.0 / 60.0, 0.08]
         setNeedsLayout()
         layoutIfNeeded()
-        for (index, delay) in delays.enumerated() {
-            let passReason = "\(reason)-pass\(index + 1)"
+        for delay in delays {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, self.themeResyncGeneration == generation else { return }
-                self.sizeDidChange(self.bounds.size, reason: passReason)
+                self.sizeDidChange(self.bounds.size)
             }
         }
     }
@@ -390,17 +365,12 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
         )
         let hasUsableBounds = bounds.width > 0 && bounds.height > 0
         if hasUsableBounds {
-            sizeDidChange(bounds.size, reason: "font-size-action")
+            sizeDidChange(bounds.size)
         }
     }
 
     private func configureIOSurfaceLayers(size: CGSize, scale: CGFloat) {
         let ioLayers = layer.sublayers?.filter { String(describing: type(of: $0)) == "IOSurfaceLayer" } ?? []
-
-        if !didLogIOSurfaceLayerCount {
-            didLogIOSurfaceLayerCount = true
-            EsmaLog.ghostty.info("iosurface layer count=\(ioLayers.count)")
-        }
 
         guard !ioLayers.isEmpty else { return }
 
@@ -528,29 +498,13 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
             bridge?.createTmuxWindowAndSelect()
         }
     }
-    private func sendDataToSSH(_ data: Data) {
-        unsafe data.withUnsafeBytes { rawBuf in
-            guard let base = unsafe rawBuf.bindMemory(to: UInt8.self).baseAddress else { return }
-            unsafe bridge?.sendRawBytes(base, count: data.count)
-        }
-    }
 
     func handlePtyInputFromGhosttyCallback(_ data: Data) {
-        sendDataToSSH(data)
+        bridge?.sendRawBytes(data)
     }
 
     func sendTerminalBytes(_ bytes: [UInt8]) {
-        guard !bytes.isEmpty else { return }
-
-        if !didLogCustomKeyboardPath {
-            didLogCustomKeyboardPath = true
-            EsmaLog.terminal.info("in-app keyboard input routed directly to SSH byte stream")
-        }
-
-        bytes.withUnsafeBufferPointer { buffer in
-            guard let base = buffer.baseAddress else { return }
-            unsafe bridge?.sendRawBytes(base, count: bytes.count)
-        }
+        bridge?.sendRawBytes(Data(bytes))
     }
 
     var dictationDestination: TerminalBridge.DictationDestination? {
@@ -925,73 +879,6 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     private func clearSwipeMask() {
         swipeMaskingView?.removeFromSuperview()
         swipeMaskingView = nil
-    }
-
-    private func logQuantizationDetails(
-        reason: String,
-        requestedSizePoints: CGSize,
-        boundsSizePoints: CGSize,
-        scale: CGFloat,
-        requestedWidthPx: Int,
-        requestedHeightPx: Int,
-        reported: ghostty_surface_size_s
-    ) {
-        let columns = Int(reported.columns)
-        let rows = Int(reported.rows)
-        let cellWidthPx = Int(reported.cell_width_px)
-        let cellHeightPx = Int(reported.cell_height_px)
-        let reportedWidthPx = Int(reported.width_px)
-        let reportedHeightPx = Int(reported.height_px)
-
-        let gridWidthPx = columns * cellWidthPx
-        let gridHeightPx = rows * cellHeightPx
-
-        let requestedRemainderWidthPx = max(requestedWidthPx - gridWidthPx, 0)
-        let requestedRemainderHeightPx = max(requestedHeightPx - gridHeightPx, 0)
-        let reportedRemainderWidthPx = max(reportedWidthPx - gridWidthPx, 0)
-        let reportedRemainderHeightPx = max(reportedHeightPx - gridHeightPx, 0)
-
-        let rawWidthPx = Double(requestedSizePoints.width * scale)
-        let rawHeightPx = Double(requestedSizePoints.height * scale)
-        let widthCastLossPx = rawWidthPx - Double(requestedWidthPx)
-        let heightCastLossPx = rawHeightPx - Double(requestedHeightPx)
-
-        let signature = QuantizationSignature(
-            requestedWidthPx: requestedWidthPx,
-            requestedHeightPx: requestedHeightPx,
-            reportedWidthPx: reportedWidthPx,
-            reportedHeightPx: reportedHeightPx,
-            columns: columns,
-            rows: rows,
-            cellWidthPx: cellWidthPx,
-            cellHeightPx: cellHeightPx,
-            requestedRemainderWidthPx: requestedRemainderWidthPx,
-            requestedRemainderHeightPx: requestedRemainderHeightPx
-        )
-
-        let shouldLogUpdate = EsmaDiagnostics.verboseLoggingEnabled || signature != lastLoggedQuantizationSignature
-        guard shouldLogUpdate else { return }
-        lastLoggedQuantizationSignature = signature
-
-        quantizationLogCount += 1
-        guard EsmaDiagnostics.shouldLog(counter: quantizationLogCount, defaultLimit: 15) else {
-            return
-        }
-
-        let ghosttyConfig = AgenTTYGhosttyConfig.iOSInitialization
-        let ioSurfaceWidthsPt = layer.sublayers?
-            .filter { String(describing: type(of: $0)) == "IOSurfaceLayer" }
-            .prefix(3)
-            .map { String(describing: $0.frame.width) } ?? []
-        let ioSurfaceWidthsSummary = ioSurfaceWidthsPt.isEmpty ? "none" : ioSurfaceWidthsPt.joined(separator: ",")
-        EsmaLog.ghostty.info(
-            """
-            quantization reason=\(reason, privacy: .public) requested_pt=\(requestedSizePoints.width, privacy: .public)x\(requestedSizePoints.height, privacy: .public) bounds_pt=\(boundsSizePoints.width, privacy: .public)x\(boundsSizePoints.height, privacy: .public) scale=\(scale, privacy: .public) raw_px=\(rawWidthPx, privacy: .public)x\(rawHeightPx, privacy: .public) cast_loss_px=\(widthCastLossPx, privacy: .public)x\(heightCastLossPx, privacy: .public) requested_px=\(requestedWidthPx, privacy: .public)x\(requestedHeightPx, privacy: .public) reported_px=\(reportedWidthPx, privacy: .public)x\(reportedHeightPx, privacy: .public)
-            quantization grid cols=\(columns, privacy: .public) rows=\(rows, privacy: .public) cell_px=\(cellWidthPx, privacy: .public)x\(cellHeightPx, privacy: .public) grid_px=\(gridWidthPx, privacy: .public)x\(gridHeightPx, privacy: .public) remainder_requested_px=\(requestedRemainderWidthPx, privacy: .public)x\(requestedRemainderHeightPx, privacy: .public) remainder_reported_px=\(reportedRemainderWidthPx, privacy: .public)x\(reportedRemainderHeightPx, privacy: .public)
-            quantization iosurface widths_pt=\(ioSurfaceWidthsSummary, privacy: .public)
-            quantization config padding_x=\(ghosttyConfig.windowPaddingX.cliValue, privacy: .public) padding_y=\(ghosttyConfig.windowPaddingY.cliValue, privacy: .public) padding_balance=\(ghosttyConfig.windowPaddingBalance.rawValue, privacy: .public) padding_color=\(ghosttyConfig.windowPaddingColor.rawValue, privacy: .public)
-            """
-        )
     }
 }
 

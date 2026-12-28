@@ -7,7 +7,6 @@ nonisolated final class ShellChannelHandler: ChannelInboundHandler, @unchecked S
     typealias InboundIn = SSHChannelData
 
     private let outputHandler: SSHClientSession.OutputHandler
-    private var inboundPacketCount = 0
 
     init(outputHandler: @escaping SSHClientSession.OutputHandler) {
         self.outputHandler = outputHandler
@@ -25,18 +24,7 @@ nonisolated final class ShellChannelHandler: ChannelInboundHandler, @unchecked S
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let packet = unwrapInboundIn(data)
-        inboundPacketCount += 1
-        let packetBytes = packet.data.readableBytes
-        if EsmaDiagnostics.shouldLog(counter: inboundPacketCount, defaultLimit: 10) {
-            EsmaLog.ssh.info("inbound packet #\(self.inboundPacketCount) type=\(String(describing: packet.type), privacy: .public) bytes=\(packetBytes)")
-        }
-
-        guard case .byteBuffer(var buffer) = packet.data else {
-            if EsmaDiagnostics.shouldLog(counter: inboundPacketCount, defaultLimit: 10) {
-                EsmaLog.ssh.info("inbound packet #\(self.inboundPacketCount) ignored: non-byteBuffer payload")
-            }
-            return
-        }
+        guard case .byteBuffer(var buffer) = packet.data else { return }
 
         guard let bytes = buffer.readBytes(length: buffer.readableBytes), !bytes.isEmpty else {
             return
