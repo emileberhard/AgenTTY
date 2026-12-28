@@ -92,8 +92,10 @@ The SSH startup always runs `AgenTTYConnection.tmuxBootstrapCommand` via `/bin/s
 5. Ensures the `agentty-main` session exists on that socket
 6. Sets global/session `PATH`, `TERMINFO_DIRS`, `default-command`, and `default-terminal=tmux-256color` so the initial window and all new panes launch through `~/.agentty/bin/agentty-shell` with AgenTTY-managed terminfo
 7. Applies session/window options (`mouse on`, `focus-events on`, `status off`, cursor style, copy-mode wheel bindings)
-8. Installs shell-manifest hooks (`window-linked`, `window-unlinked`, `client-attached`, `client-detached`, `session-window-changed` → `run-shell -b ~/.agentty/bin/agentty-manifest`) that keep `~/.agentty/state/shell-manifest.tsv` current, and writes an initial dump
+8. Installs shell-manifest hooks (`window-linked`, `window-unlinked`, `client-attached`, `client-detached`, `session-window-changed` → `run-shell -b ~/.agentty/bin/agentty-manifest`) that keep `~/.agentty/state/shell-manifest.tsv` current; the attach in step 9 fires the first dump
 9. Attaches with loop guards
+
+Steps 3 to 8 run on every connect and reconnect, so they are three `tmux` calls with `\;` between their commands. One call per command took ten times as long, before every prompt.
 
 When step 5 finds no session (fresh server — first use or a server death), the bootstrap first archives any existing shell manifest into `~/.agentty/logs/shell-manifest-<timestamp>.tsv` (newest 20 kept) and appends a `server-start` line to `~/.agentty/logs/tmux-server.log` naming the archive, so the shells that were open at server death remain restorable. The restoration procedure lives in `docs/agent-guides/observability-and-debugging.md`.
 
