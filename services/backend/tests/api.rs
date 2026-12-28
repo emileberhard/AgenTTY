@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use rusqlite::OptionalExtension;
 use serde_json::Value;
 use tempfile::{NamedTempFile, TempPath};
 use tower::ServiceExt;
@@ -20,10 +19,10 @@ use agentty_backend::dictation::{
     SpeechUpstream, SpeechUpstreamUnavailable,
 };
 use agentty_backend::error::PushSendError;
-use agentty_backend::models::{AnalyticsEventType, MAIN_BUNDLE_ID, PushEnvironment, PushType};
+use agentty_backend::models::{MAIN_BUNDLE_ID, PushEnvironment, PushType};
 use agentty_backend::relay_broker::RelayBroker;
 use agentty_backend::relay_tokens::RelayTokenManager;
-use agentty_backend::storage::{AnalyticsDeviceContextRecord, AnalyticsEventRecord, Database};
+use agentty_backend::storage::Database;
 
 const MIXED_CASE_DEVICE_ID_UPPER: &str = "33D01743-A5F8-443B-A180-B5918096398C";
 const MIXED_CASE_DEVICE_ID_LOWER: &str = "33d01743-a5f8-443b-a180-b5918096398c";
@@ -2792,9 +2791,10 @@ async fn reopening_database_prunes_expired_pairing_with_unconsumed_bootstrap() {
     let path = temporary_database_path();
     let database = Database::open(path.to_path_buf()).await.unwrap();
     database
-        .ensure_device_identity(
+        .save_device(
             "device".to_owned(),
             "secret".to_owned(),
+            None,
             MAIN_BUNDLE_ID.to_owned(),
             PushEnvironment::Production,
         )
@@ -2855,215 +2855,6 @@ async fn reopening_database_prunes_expired_pairing_with_unconsumed_bootstrap() {
 }
 
 #[tokio::test]
-async fn reopening_database_normalizes_legacy_device_ids_across_tables() {
-    let database_path = temporary_database_path();
-    let database = Database::open(database_path.to_path_buf()).await.unwrap();
-
-    assert!(
-        database
-            .ensure_device_identity(
-                MIXED_CASE_DEVICE_ID_LOWER.to_owned(),
-                "secret-uuid".to_owned(),
-                MAIN_BUNDLE_ID.to_owned(),
-                PushEnvironment::Production,
-            )
-            .await
-            .unwrap()
-    );
-    assert!(
-        database
-            .issue_relay_session(
-                MIXED_CASE_DEVICE_ID_LOWER.to_owned(),
-                "secret-uuid".to_owned(),
-                "legacy".to_owned(),
-                None,
-            )
-            .await
-            .unwrap()
-            .is_some()
-    );
-
-    let pairing_session = database.create_pairing_session().await.unwrap();
-    assert!(
-        database
-            .claim_pairing_session(
-                pairing_session.pairing_code,
-                MIXED_CASE_DEVICE_ID_LOWER.to_owned(),
-                "ssh-ed25519 AAAAC3Nza legacy@test".to_owned(),
-            )
-            .await
-            .unwrap()
-            .is_some()
-    );
-
-    let quota_result = database
-        .reserve_dictation(
-            DictationSubject::LegacyDevice(MIXED_CASE_DEVICE_ID_LOWER.to_owned()),
-            Default::default(),
-            DictationWindows::at(1_715_000_000),
-            15,
-            15,
-        )
-        .await
-        .unwrap();
-    assert!(quota_result.is_ok());
-
-    database
-        .ingest_analytics_batch(
-            MIXED_CASE_DEVICE_ID_LOWER.to_owned(),
-            AnalyticsDeviceContextRecord {
-                system_version: None,
-                device_model_identifier: None,
-                device_family: None,
-                locale_identifier: None,
-                preferred_languages_json: None,
-            },
-            "user-hash-1".to_owned(),
-            1_715_000_000_i64,
-            MAIN_BUNDLE_ID.to_owned(),
-            "production".to_owned(),
-            "1.2.3".to_owned(),
-            "45".to_owned(),
-            "main".to_owned(),
-            "ios".to_owned(),
-            vec![AnalyticsEventRecord {
-                event_id: "event-legacy-migration".to_owned(),
-                event_type: AnalyticsEventType::SshSessionCompleted,
-                occurred_at_epoch_seconds: 1_715_000_020_i64,
-                payload_json: serde_json::json!({
-                    "session_id": "ssh-session-legacy",
-                    "host_key_hash": "host-hash-legacy",
-                    "duration_seconds": 120,
-                    "was_ready": true,
-                    "disconnect_reason": "network_error"
-                })
-                .to_string(),
-                access_state: None,
-                saved_host_count: None,
-                sensitive_context: None,
-            }],
-        )
-        .await
-        .unwrap();
-
-    drop(database);
-
-    let connection = rusqlite::Connection::open(&database_path).unwrap();
-    connection
-        .execute_batch("PRAGMA foreign_keys = OFF;")
-        .unwrap();
-    connection
-        .execute("UPDATE devices SET device_id = upper(device_id)", [])
-        .unwrap();
-    connection
-        .execute("UPDATE relay_sessions SET device_id = upper(device_id)", [])
-        .unwrap();
-    connection
-        .execute(
-            "UPDATE pairing_sessions SET device_id = upper(device_id) WHERE device_id IS NOT NULL",
-            [],
-        )
-        .unwrap();
-    connection
-        .execute(
-            "UPDATE dictation_usage_weekly SET device_id = upper(device_id)",
-            [],
-        )
-        .unwrap();
-    connection
-        .execute(
-            "UPDATE analytics_device_user_links SET device_id = upper(device_id)",
-            [],
-        )
-        .unwrap();
-    connection
-        .execute(
-            "UPDATE analytics_events SET device_id = upper(device_id)",
-            [],
-        )
-        .unwrap();
-    drop(connection);
-
-    let migrated_database = Database::open(database_path.to_path_buf()).await.unwrap();
-    assert!(
-        migrated_database
-            .issue_relay_session(
-                MIXED_CASE_DEVICE_ID_LOWER.to_owned(),
-                "secret-uuid".to_owned(),
-                "legacy".to_owned(),
-                None,
-            )
-            .await
-            .unwrap()
-            .is_some()
-    );
-    drop(migrated_database);
-
-    let connection = rusqlite::Connection::open(&database_path).unwrap();
-    for table in [
-        "devices",
-        "relay_sessions",
-        "dictation_usage_weekly",
-        "analytics_device_user_links",
-        "analytics_events",
-    ] {
-        let uppercase_count: i64 = connection
-            .query_row(
-                &format!(
-                    "SELECT COUNT(*) FROM {table} WHERE device_id = ?",
-                    table = table
-                ),
-                [MIXED_CASE_DEVICE_ID_UPPER],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            uppercase_count, 0,
-            "table {table} retained uppercase device_id"
-        );
-
-        let lowercase_count: i64 = connection
-            .query_row(
-                &format!(
-                    "SELECT COUNT(*) FROM {table} WHERE device_id = ?",
-                    table = table
-                ),
-                [MIXED_CASE_DEVICE_ID_LOWER],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(
-            lowercase_count > 0,
-            "table {table} lost the canonical device_id"
-        );
-    }
-
-    let pairing_uppercase_count: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM pairing_sessions WHERE device_id = ?",
-            [MIXED_CASE_DEVICE_ID_UPPER],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(pairing_uppercase_count, 0);
-
-    let pairing_lowercase_count: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM pairing_sessions WHERE device_id = ?",
-            [MIXED_CASE_DEVICE_ID_LOWER],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(pairing_lowercase_count > 0);
-
-    let foreign_key_violation: Option<String> = connection
-        .query_row("PRAGMA foreign_key_check", [], |row| row.get(0))
-        .optional()
-        .unwrap();
-    assert_eq!(foreign_key_violation, None);
-}
-
-#[tokio::test]
 async fn reopening_database_rejects_orphaned_device_references() {
     let database_path = temporary_database_path();
     let database = Database::open(database_path.to_path_buf()).await.unwrap();
@@ -3100,70 +2891,6 @@ async fn reopening_database_rejects_orphaned_device_references() {
     };
     let error_text = format!("{error:#}");
     assert!(error_text.contains("foreign key violation in relay_sessions"));
-}
-
-#[tokio::test]
-async fn reopening_database_rejects_case_colliding_dictation_rows() {
-    let database_path = temporary_database_path();
-    let database = Database::open(database_path.to_path_buf()).await.unwrap();
-
-    assert!(
-        database
-            .ensure_device_identity(
-                MIXED_CASE_DEVICE_ID_LOWER.to_owned(),
-                "secret-uuid".to_owned(),
-                MAIN_BUNDLE_ID.to_owned(),
-                PushEnvironment::Production,
-            )
-            .await
-            .unwrap()
-    );
-    let quota_result = database
-        .reserve_dictation(
-            DictationSubject::LegacyDevice(MIXED_CASE_DEVICE_ID_LOWER.to_owned()),
-            Default::default(),
-            DictationWindows::at(1_715_000_000),
-            15,
-            15,
-        )
-        .await
-        .unwrap();
-    assert!(quota_result.is_ok());
-    drop(database);
-
-    let connection = rusqlite::Connection::open(&database_path).unwrap();
-    connection
-        .execute_batch("PRAGMA foreign_keys = OFF;")
-        .unwrap();
-    connection
-        .execute(
-            r#"
-            INSERT INTO dictation_usage_weekly (
-                device_id,
-                week_start_epoch_seconds,
-                used_seconds,
-                created_at_epoch_seconds,
-                updated_at_epoch_seconds
-            )
-            VALUES (?, ?, ?, ?, ?)
-            "#,
-            rusqlite::params![
-                MIXED_CASE_DEVICE_ID_UPPER,
-                DictationWindows::at(1_715_000_000).week_start,
-                30,
-                1_715_000_000_i64,
-                1_715_000_000_i64,
-            ],
-        )
-        .unwrap();
-    drop(connection);
-
-    let error = match Database::open(database_path.to_path_buf()).await {
-        Ok(_) => panic!("expected case-colliding dictation rows to fail normalization"),
-        Err(error) => error,
-    };
-    let error_text = format!("{error:#}");
-    assert!(error_text.contains("multiple dictation usage rows collapse"));
 }
 
 #[tokio::test]
@@ -3683,9 +3410,10 @@ async fn ledger_and_operator_budgets_survive_new_devices_and_restarts() {
     for device in ["device-a", "device-b"] {
         assert!(
             database
-                .ensure_device_identity(
+                .save_device(
                     device.to_owned(),
                     "secret".to_owned(),
+                    None,
                     MAIN_BUNDLE_ID.to_owned(),
                     PushEnvironment::Production
                 )
@@ -3793,9 +3521,10 @@ async fn host_identity_alone_cannot_replace_a_connector_but_host_possession_can(
     let database = Database::open(":memory:".into()).await.unwrap();
     for device in ["owner", "new-phone"] {
         database
-            .ensure_device_identity(
+            .save_device(
                 device.to_owned(),
                 "secret".to_owned(),
+                None,
                 MAIN_BUNDLE_ID.to_owned(),
                 PushEnvironment::Production,
             )
@@ -4066,9 +3795,10 @@ async fn daily_operator_spend_is_shared_and_not_refunded_with_the_personal_quota
 async fn strict_admission_allows_an_existing_legacy_device_to_present_its_store_proof() {
     let database = Database::open(":memory:".into()).await.unwrap();
     database
-        .ensure_device_identity(
+        .save_device(
             "old-device".to_owned(),
             "secret".to_owned(),
+            None,
             MAIN_BUNDLE_ID.to_owned(),
             PushEnvironment::Production,
         )

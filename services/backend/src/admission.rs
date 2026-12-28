@@ -1,4 +1,4 @@
-use crate::{AppState, config::DictationLimits};
+use crate::{AppState, config::DictationLimits, storage::constant_time_eq};
 use axum::{
     extract::{Request, State},
     http::StatusCode,
@@ -10,7 +10,6 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 
 pub struct Admission {
@@ -129,7 +128,7 @@ pub async fn limit(State(state): State<AppState>, request: Request, next: Next) 
                 state
                     .internal_clients
                     .iter()
-                    .any(|client| client.token.as_bytes().ct_eq(token.as_bytes()).unwrap_u8() == 1)
+                    .any(|client| constant_time_eq(&client.token, token))
             });
     if path == "/healthz" || trusted_internal {
         return next.run(request).await;

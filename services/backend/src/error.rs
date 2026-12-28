@@ -5,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::models::{AnalyticsValidationError, InternalRequestValidationError};
+use crate::models::{AnalyticsValidationDiagnostic, InternalRequestValidationError};
 
 #[derive(Debug, Error)]
 pub enum PushSendError {
@@ -35,13 +35,11 @@ pub enum ApiError {
         detail: &'static str,
     },
     #[error("{detail}")]
-    Http {
-        status: StatusCode,
+    Http { status: StatusCode, detail: String },
+    #[error("{detail}")]
+    AnalyticsRejected {
         detail: String,
-        event_id: Option<String>,
-        event_type: Option<String>,
-        field: Option<String>,
-        rule: Option<String>,
+        diagnostic: AnalyticsValidationDiagnostic,
     },
     #[error("{detail}")]
     DictationQuotaExceeded {
@@ -60,7 +58,7 @@ pub enum ApiError {
     Internal(#[from] AnyhowError),
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 struct ErrorBody {
     detail: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -76,11 +74,17 @@ struct ErrorBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     event_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    event_type: Option<String>,
+    event_type: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    field: Option<String>,
+    field: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    rule: Option<String>,
+    rule: Option<&'static str>,
+}
+
+impl ErrorBody {
+    fn respond(self, status: StatusCode) -> Response {
+        (status, Json(self)).into_response()
+    }
 }
 
 impl ApiError {
@@ -88,10 +92,6 @@ impl ApiError {
         Self::Http {
             status: StatusCode::BAD_REQUEST,
             detail: detail.into(),
-            event_id: None,
-            event_type: None,
-            field: None,
-            rule: None,
         }
     }
 
@@ -99,10 +99,6 @@ impl ApiError {
         Self::Http {
             status: StatusCode::UNAUTHORIZED,
             detail: detail.into(),
-            event_id: None,
-            event_type: None,
-            field: None,
-            rule: None,
         }
     }
 
@@ -110,10 +106,6 @@ impl ApiError {
         Self::Http {
             status: StatusCode::FORBIDDEN,
             detail: detail.into(),
-            event_id: None,
-            event_type: None,
-            field: None,
-            rule: None,
         }
     }
 
@@ -132,27 +124,6 @@ impl ApiError {
         Self::Http {
             status: StatusCode::NOT_FOUND,
             detail: detail.into(),
-            event_id: None,
-            event_type: None,
-            field: None,
-            rule: None,
-        }
-    }
-
-    pub fn analytics_validation(
-        detail: impl Into<String>,
-        event_id: Option<String>,
-        event_type: Option<String>,
-        field: Option<String>,
-        rule: Option<String>,
-    ) -> Self {
-        Self::Http {
-            status: StatusCode::BAD_REQUEST,
-            detail: detail.into(),
-            event_id,
-            event_type,
-            field,
-            rule,
         }
     }
 }
@@ -182,12 +153,6 @@ impl From<InternalRequestValidationError> for ApiError {
     }
 }
 
-impl From<AnalyticsValidationError> for ApiError {
-    fn from(error: AnalyticsValidationError) -> Self {
-        Self::bad_request(error.to_string())
-    }
-}
-
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         match self {
@@ -195,70 +160,44 @@ impl IntoResponse for ApiError {
             Self::ResourceLimit { code, detail } => {
                 coded(StatusCode::TOO_MANY_REQUESTS, code, detail)
             }
-            Self::Http {
-                status,
+            Self::Http { status, detail } => ErrorBody {
                 detail,
-                event_id,
-                event_type,
-                field,
-                rule,
-            } => (
-                status,
-                Json(ErrorBody {
-                    detail,
-                    remaining_seconds_this_week: None,
-                    quota_resets_at_epoch_seconds: None,
-                    apns_status: None,
-                    apns_reason: None,
-                    apns_id: None,
-                    event_id,
-                    event_type,
-                    field,
-                    rule,
-                }),
-            )
-                .into_response(),
+                ..Default::default()
+            }
+            .respond(status),
+            Self::AnalyticsRejected { detail, diagnostic } => ErrorBody {
+                detail,
+                event_id: diagnostic.failed_event_id,
+                event_type: diagnostic.failed_event_type,
+                field: diagnostic.validation_field,
+                rule: diagnostic.validation_rule,
+                ..Default::default()
+            }
+            .respond(StatusCode::BAD_REQUEST),
             Self::DictationQuotaExceeded {
                 detail,
                 remaining_seconds_this_week,
                 quota_resets_at_epoch_seconds,
-            } => (
-                StatusCode::TOO_MANY_REQUESTS,
-                Json(ErrorBody {
-                    detail: detail.to_owned(),
-                    remaining_seconds_this_week: Some(remaining_seconds_this_week),
-                    quota_resets_at_epoch_seconds: Some(quota_resets_at_epoch_seconds),
-                    apns_status: None,
-                    apns_reason: None,
-                    apns_id: None,
-                    event_id: None,
-                    event_type: None,
-                    field: None,
-                    rule: None,
-                }),
-            )
-                .into_response(),
+            } => ErrorBody {
+                detail: detail.to_owned(),
+                remaining_seconds_this_week: Some(remaining_seconds_this_week),
+                quota_resets_at_epoch_seconds: Some(quota_resets_at_epoch_seconds),
+                ..Default::default()
+            }
+            .respond(StatusCode::TOO_MANY_REQUESTS),
             Self::PushRejected {
                 status,
                 detail,
                 apns_reason,
                 apns_id,
-            } => (
-                status,
-                Json(ErrorBody {
-                    detail,
-                    remaining_seconds_this_week: None,
-                    quota_resets_at_epoch_seconds: None,
-                    apns_status: Some(status.as_u16()),
-                    apns_reason,
-                    apns_id,
-                    event_id: None,
-                    event_type: None,
-                    field: None,
-                    rule: None,
-                }),
-            )
-                .into_response(),
+            } => ErrorBody {
+                detail,
+                apns_status: Some(status.as_u16()),
+                apns_reason,
+                apns_id,
+                ..Default::default()
+            }
+            .respond(status),
             Self::Internal(error) => {
                 if let Some(capacity) = error
                     .chain()
@@ -275,22 +214,11 @@ impl IntoResponse for ApiError {
                     return Self::ResourceLimit { code: "relay_storage", detail: "Relay storage capacity reached. Please try again later." }.into_response();
                 }
                 tracing::error!("agentty_backend internal_error detail={error:#}");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(ErrorBody {
-                        detail: "Internal server error.".to_owned(),
-                        remaining_seconds_this_week: None,
-                        quota_resets_at_epoch_seconds: None,
-                        apns_status: None,
-                        apns_reason: None,
-                        apns_id: None,
-                        event_id: None,
-                        event_type: None,
-                        field: None,
-                        rule: None,
-                    }),
-                )
-                    .into_response()
+                ErrorBody {
+                    detail: "Internal server error.".to_owned(),
+                    ..Default::default()
+                }
+                .respond(StatusCode::INTERNAL_SERVER_ERROR)
             }
         }
     }

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 
 use crate::models::PushType;
+use crate::storage::constant_time_eq;
 
 // Remove these legacy aliases after the renamed backend deployment and iOS build are broadly
 // distributed; they only exist to keep the live App Store rollout on the existing backend state.
@@ -42,6 +43,14 @@ pub struct DictationLimits {
     pub free_monthly_seconds: i64,
     pub lifetime_monthly_seconds: i64,
     pub lifetime_product_id: Option<String>,
+}
+
+impl DictationLimits {
+    pub fn trusts_device(&self, device_id: &str, secret_hash: &str) -> bool {
+        self.trusted_devices.iter().any(|(id, hash)| {
+            id.eq_ignore_ascii_case(device_id) && constant_time_eq(hash, secret_hash)
+        })
+    }
 }
 
 impl Default for DictationLimits {

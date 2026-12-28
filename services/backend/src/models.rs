@@ -5,6 +5,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::TryRng;
 use rand::rngs::SysRng;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -212,12 +213,6 @@ pub struct DeviceRegistrationRequest {
     pub bundle_id: NonEmptyString,
     pub push_environment: PushEnvironment,
     pub signed_app_transaction: Option<NonEmptyString>,
-}
-
-impl DeviceRegistrationRequest {
-    pub fn validate_bundle_environment(&self) -> Result<(), BundleEnvironmentError> {
-        validate_bundle_environment_pair(self.bundle_id.as_str(), self.push_environment)
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -505,34 +500,6 @@ pub enum AnalyticsKeyMaterialFailureReason {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct AnalyticsAccessStatePayload {
-    pub has_lifetime_access: bool,
-    pub trial_expired: bool,
-    pub trial_consumed_usage_seconds: f64,
-    pub trial_remaining_usage_seconds: f64,
-}
-
-impl AnalyticsAccessStatePayload {
-    pub fn from_fields(
-        has_lifetime_access: bool,
-        trial_expired: bool,
-        trial_consumed_usage_seconds: f64,
-        trial_remaining_usage_seconds: f64,
-    ) -> Result<Self, AnalyticsValidationError> {
-        if trial_consumed_usage_seconds < 0.0 || trial_remaining_usage_seconds < 0.0 {
-            return Err(AnalyticsValidationError::InvalidAccessStatePayload);
-        }
-
-        Ok(Self {
-            has_lifetime_access,
-            trial_expired,
-            trial_consumed_usage_seconds,
-            trial_remaining_usage_seconds,
-        })
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnalyticsAccessStateSnapshotPayload {
     #[serde(default)]
@@ -545,17 +512,6 @@ pub struct AnalyticsAccessStateSnapshotPayload {
     pub trial_remaining_usage_seconds: f64,
     pub interactive_content_allowed: bool,
     pub gate_blocking: bool,
-}
-
-impl AnalyticsAccessStateSnapshotPayload {
-    pub fn access_state(&self) -> Result<AnalyticsAccessStatePayload, AnalyticsValidationError> {
-        AnalyticsAccessStatePayload::from_fields(
-            self.has_lifetime_access,
-            self.trial_expired,
-            self.trial_consumed_usage_seconds,
-            self.trial_remaining_usage_seconds,
-        )
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -584,31 +540,6 @@ pub struct AnalyticsAppSessionCompletedPayload {
     pub had_terminal_input: bool,
 }
 
-impl AnalyticsAppSessionCompletedPayload {
-    pub fn validate(&self) -> Result<(), AnalyticsValidationError> {
-        if self.duration_seconds < 0
-            || self.saved_host_count < 0
-            || self.ssh_session_count < 0
-            || self.ready_ssh_session_count < 0
-            || self.ready_ssh_session_count > self.ssh_session_count
-        {
-            return Err(AnalyticsValidationError::InvalidAppSessionPayload);
-        }
-
-        let _ = self.access_state()?;
-        Ok(())
-    }
-
-    pub fn access_state(&self) -> Result<AnalyticsAccessStatePayload, AnalyticsValidationError> {
-        AnalyticsAccessStatePayload::from_fields(
-            self.has_lifetime_access,
-            self.trial_expired,
-            self.trial_consumed_usage_seconds,
-            self.trial_remaining_usage_seconds,
-        )
-    }
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnalyticsSshSessionCompletedPayload {
@@ -633,18 +564,6 @@ pub struct AnalyticsSshSessionCompletedPayload {
     pub input_event_count: i64,
     #[serde(default)]
     pub auth_mode: Option<AnalyticsSshAuthMode>,
-}
-
-impl AnalyticsSshSessionCompletedPayload {
-    pub fn validate(&self) -> Result<(), AnalyticsValidationError> {
-        if self.duration_seconds < 0 || self.input_event_count < 0 {
-            return Err(AnalyticsValidationError::InvalidSshSessionPayload);
-        }
-        if self.host_id_hash.is_none() && self.host_key_hash.is_none() {
-            return Err(AnalyticsValidationError::InvalidSshSessionPayload);
-        }
-        Ok(())
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -734,26 +653,6 @@ pub struct AnalyticsKeyMaterialPayload {
     pub failure_detail: Option<NonEmptyString>,
 }
 
-impl AnalyticsHostSetupFlowPayload {
-    pub fn validate(&self) -> Result<(), AnalyticsValidationError> {
-        AnalyticsHostSetupFlowPayloadV2::from(self.clone()).validate()
-    }
-}
-
-impl AnalyticsKeyMaterialPayload {
-    pub fn validate(&self) -> Result<(), AnalyticsValidationError> {
-        if matches!(self.stage, AnalyticsKeyMaterialStage::Failed) && self.failure_reason.is_none()
-        {
-            return Err(AnalyticsValidationError::InvalidKeyMaterialPayload);
-        }
-        if !matches!(self.stage, AnalyticsKeyMaterialStage::Failed) && self.failure_reason.is_some()
-        {
-            return Err(AnalyticsValidationError::InvalidKeyMaterialPayload);
-        }
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnalyticsPaywallPayload {
@@ -797,18 +696,11 @@ pub struct AnalyticsAccessStatePayloadV2 {
 }
 
 impl AnalyticsAccessStatePayloadV2 {
-    pub fn validate(&self) -> Result<(), AnalyticsValidationError> {
-        let _ = self.summary()?;
+    fn validate(&self) -> Result<(), AnalyticsValidationError> {
+        if self.trial_consumed_usage_seconds < 0.0 || self.trial_remaining_usage_seconds < 0.0 {
+            return Err(AnalyticsValidationError::InvalidAccessStatePayload);
+        }
         Ok(())
-    }
-
-    pub fn summary(&self) -> Result<AnalyticsAccessStatePayload, AnalyticsValidationError> {
-        AnalyticsAccessStatePayload::from_fields(
-            self.has_lifetime_access,
-            self.trial_expired,
-            self.trial_consumed_usage_seconds,
-            self.trial_remaining_usage_seconds,
-        )
     }
 }
 
@@ -1043,61 +935,6 @@ pub struct AnalyticsHostSetupFlowPayloadV2 {
     pub error: Option<AnalyticsHostSetupErrorPayloadV2>,
 }
 
-#[derive(Debug, Serialize)]
-struct AnalyticsRedactedDetectedUsernamePayloadV2 {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<PairingDetectedUsernameSource>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suspicious: Option<bool>,
-}
-
-#[derive(Debug, Serialize)]
-struct AnalyticsRedactedSelectedCandidatePayloadV2 {
-    pub kind: AnalyticsHostCandidateKind,
-    pub source: AnalyticsHostCandidateSource,
-    pub rank: i64,
-}
-
-#[derive(Debug, Serialize)]
-struct AnalyticsRedactedCandidateSummaryPayloadV2 {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub selected: Option<AnalyticsRedactedSelectedCandidatePayloadV2>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub count: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub high_confidence_count: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub all_low_confidence: Option<bool>,
-}
-
-#[derive(Debug, Serialize)]
-struct AnalyticsRedactedHostSetupErrorPayloadV2 {
-    pub category: AnalyticsHostSetupErrorCategory,
-}
-
-#[derive(Debug, Serialize)]
-struct AnalyticsRedactedHostSetupFlowPayloadV2 {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context: Option<AnalyticsContextPayloadV2>,
-    pub flow: AnalyticsHostSetupFlowInfoPayloadV2,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<AnalyticsHostReferencePayloadV2>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detected_username: Option<AnalyticsRedactedDetectedUsernamePayloadV2>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub edits: Option<AnalyticsHostSetupEditsPayloadV2>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub candidates: Option<AnalyticsRedactedCandidateSummaryPayloadV2>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_environment: Option<AnalyticsHostEnvironmentPayloadV2>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reachability: Option<AnalyticsReachabilityPayloadV2>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verification: Option<AnalyticsVerificationPayloadV2>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<AnalyticsRedactedHostSetupErrorPayloadV2>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnalyticsKeyMaterialPayloadV2 {
@@ -1120,7 +957,7 @@ pub struct AnalyticsPaywallPayloadV2 {
     pub access_state: AnalyticsAccessStatePayloadV2,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AnalyticsSensitiveContext {
     pub raw_detected_username: Option<String>,
     pub raw_selected_candidate_value: Option<String>,
@@ -1129,19 +966,14 @@ pub struct AnalyticsSensitiveContext {
     pub raw_error_detail: Option<String>,
 }
 
-impl AnalyticsSensitiveContext {
-    pub fn is_empty(&self) -> bool {
-        self.raw_detected_username.is_none()
-            && self.raw_selected_candidate_value.is_none()
-            && self.raw_candidate_values_json.is_none()
-            && self.raw_disconnect_reason.is_none()
-            && self.raw_error_detail.is_none()
-    }
-}
-
-#[derive(Debug)]
-pub struct AnalyticsStoredPayload {
+#[derive(Debug, Clone)]
+pub struct AnalyticsEventRecord {
+    pub event_id: String,
+    pub event_type: AnalyticsEventType,
+    pub occurred_at_epoch_seconds: i64,
     pub payload_json: String,
+    pub access_state: Option<AnalyticsAccessStatePayloadV2>,
+    pub saved_host_count: Option<i64>,
     pub sensitive_context: Option<AnalyticsSensitiveContext>,
 }
 
@@ -1240,14 +1072,8 @@ impl From<AnalyticsHostSetupFlowPayload> for AnalyticsHostSetupFlowPayloadV2 {
     }
 }
 
-impl AnalyticsAccessStateSnapshotPayloadV2 {
-    pub fn validate(&self) -> Result<(), AnalyticsValidationError> {
-        self.access_state.validate()
-    }
-}
-
 impl AnalyticsAppSessionCompletedPayloadV2 {
-    pub fn validate(&self) -> Result<(), AnalyticsValidationError> {
+    fn validate(&self) -> Result<(), AnalyticsValidationError> {
         if self.session.duration_seconds < 0
             || self.session.saved_host_count < 0
             || self.session.ssh_session_count < 0
@@ -1262,7 +1088,7 @@ impl AnalyticsAppSessionCompletedPayloadV2 {
 }
 
 impl AnalyticsSshSessionCompletedPayloadV2 {
-    pub fn validate(&self) -> Result<(), AnalyticsValidationError> {
+    fn validate(&self) -> Result<(), AnalyticsValidationError> {
         if self.session.duration_seconds < 0 || self.input.event_count < 0 {
             return Err(AnalyticsValidationError::InvalidSshSessionPayload);
         }
@@ -1274,7 +1100,7 @@ impl AnalyticsSshSessionCompletedPayloadV2 {
 }
 
 impl AnalyticsHostSetupFlowPayloadV2 {
-    pub fn validate(&self) -> Result<(), AnalyticsValidationError> {
+    fn validate(&self) -> Result<(), AnalyticsValidationError> {
         if self
             .host
             .as_ref()
@@ -1431,53 +1257,32 @@ impl AnalyticsHostSetupFlowPayloadV2 {
         Ok(())
     }
 
-    pub fn redacted_payload_shape_json(&self) -> Option<String> {
-        serde_json::to_string(&self.redacted_payload()).ok()
-    }
-
-    fn redacted_payload(&self) -> AnalyticsRedactedHostSetupFlowPayloadV2 {
-        let detected_username = self.detected_username.as_ref().map(|detected_username| {
-            AnalyticsRedactedDetectedUsernamePayloadV2 {
-                source: detected_username.source,
-                suspicious: detected_username.suspicious,
+    fn take_sensitive_context(&mut self) -> AnalyticsSensitiveContext {
+        let mut context = AnalyticsSensitiveContext {
+            raw_detected_username: self
+                .detected_username
+                .as_mut()
+                .and_then(|username| username.value.take())
+                .map(NonEmptyString::into_inner),
+            raw_error_detail: self
+                .error
+                .as_mut()
+                .and_then(|error| error.message.take())
+                .map(NonEmptyString::into_inner),
+            ..Default::default()
+        };
+        if let Some(candidates) = &mut self.candidates {
+            context.raw_selected_candidate_value = candidates
+                .selected
+                .as_mut()
+                .and_then(|selected| selected.value.take())
+                .map(NonEmptyString::into_inner);
+            let values = std::mem::take(&mut candidates.all_values);
+            if !values.is_empty() {
+                context.raw_candidate_values_json = serde_json::to_string(&values).ok();
             }
-        });
-
-        let candidates = self.candidates.as_ref().map(|candidates| {
-            let selected = candidates.selected.as_ref().map(|selected| {
-                AnalyticsRedactedSelectedCandidatePayloadV2 {
-                    kind: selected.kind,
-                    source: selected.source,
-                    rank: selected.rank,
-                }
-            });
-            AnalyticsRedactedCandidateSummaryPayloadV2 {
-                selected,
-                count: candidates.count,
-                high_confidence_count: candidates.high_confidence_count,
-                all_low_confidence: candidates.all_low_confidence,
-            }
-        });
-
-        let error = self
-            .error
-            .as_ref()
-            .map(|error| AnalyticsRedactedHostSetupErrorPayloadV2 {
-                category: error.category,
-            });
-
-        AnalyticsRedactedHostSetupFlowPayloadV2 {
-            context: self.context.clone(),
-            flow: self.flow.clone(),
-            host: self.host.clone(),
-            detected_username,
-            edits: self.edits.clone(),
-            candidates,
-            host_environment: self.host_environment.clone(),
-            reachability: self.reachability.clone(),
-            verification: self.verification.clone(),
-            error,
         }
+        context
     }
 }
 
@@ -1486,7 +1291,7 @@ fn invalid_host_setup_payload(field: &'static str, rule: &'static str) -> Analyt
 }
 
 impl AnalyticsKeyMaterialPayloadV2 {
-    pub fn validate(&self) -> Result<(), AnalyticsValidationError> {
+    fn validate(&self) -> Result<(), AnalyticsValidationError> {
         if matches!(self.stage, AnalyticsKeyMaterialStage::Failed) && self.error.is_none() {
             return Err(AnalyticsValidationError::InvalidKeyMaterialPayload);
         }
@@ -1497,14 +1302,9 @@ impl AnalyticsKeyMaterialPayloadV2 {
     }
 }
 
-impl AnalyticsPaywallPayloadV2 {
-    pub fn validate(&self) -> Result<(), AnalyticsValidationError> {
-        self.access_state.validate()
-    }
-}
-
-#[derive(Debug, Clone)]
-pub enum AnalyticsParsedEventPayload {
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+enum AnalyticsParsedEventPayload {
     AppSessionCompleted(AnalyticsAppSessionCompletedPayloadV2),
     AccessStateSnapshot(AnalyticsAccessStateSnapshotPayloadV2),
     SshSessionCompleted(AnalyticsSshSessionCompletedPayloadV2),
@@ -1515,123 +1315,58 @@ pub enum AnalyticsParsedEventPayload {
 }
 
 impl AnalyticsParsedEventPayload {
-    pub fn access_state(
-        &self,
-    ) -> Result<Option<AnalyticsAccessStatePayload>, AnalyticsValidationError> {
+    fn validate(&self) -> Result<(), AnalyticsValidationError> {
         match self {
-            Self::AppSessionCompleted(payload) => payload.access_state.summary().map(Some),
-            Self::AccessStateSnapshot(payload) => payload.access_state.summary().map(Some),
-            Self::Paywall(payload) => payload.access_state.summary().map(Some),
-            Self::SshSessionCompleted(_)
-            | Self::PurchaseFlow(_)
-            | Self::HostSetupFlow(_)
-            | Self::KeyMaterial(_) => Ok(None),
+            Self::AppSessionCompleted(payload) => payload.validate(),
+            Self::AccessStateSnapshot(payload) => payload.access_state.validate(),
+            Self::SshSessionCompleted(payload) => payload.validate(),
+            Self::PurchaseFlow(_) => Ok(()),
+            Self::HostSetupFlow(payload) => payload.validate(),
+            Self::Paywall(payload) => payload.access_state.validate(),
+            Self::KeyMaterial(payload) => payload.validate(),
         }
     }
 
-    pub fn saved_host_count(&self) -> Option<i64> {
+    fn access_state(&self) -> Option<&AnalyticsAccessStatePayloadV2> {
         match self {
-            Self::AppSessionCompleted(payload) => Some(payload.session.saved_host_count),
-            Self::HostSetupFlow(payload) => {
-                payload.host.as_ref().and_then(|host| host.saved_host_count)
-            }
-            Self::AccessStateSnapshot(_)
-            | Self::SshSessionCompleted(_)
+            Self::AppSessionCompleted(payload) => Some(&payload.access_state),
+            Self::AccessStateSnapshot(payload) => Some(&payload.access_state),
+            Self::Paywall(payload) => Some(&payload.access_state),
+            Self::SshSessionCompleted(_)
             | Self::PurchaseFlow(_)
-            | Self::Paywall(_)
+            | Self::HostSetupFlow(_)
             | Self::KeyMaterial(_) => None,
         }
     }
 
-    pub fn into_storage_payload(self) -> Result<AnalyticsStoredPayload, AnalyticsValidationError> {
+    fn saved_host_count(&self) -> Option<i64> {
         match self {
-            Self::AppSessionCompleted(payload) => Ok(AnalyticsStoredPayload {
-                payload_json: serde_json::to_string(&payload)
-                    .map_err(|_| AnalyticsValidationError::InvalidAppSessionPayload)?,
-                sensitive_context: None,
-            }),
-            Self::AccessStateSnapshot(payload) => Ok(AnalyticsStoredPayload {
-                payload_json: serde_json::to_string(&payload)
-                    .map_err(|_| AnalyticsValidationError::InvalidAccessStateSnapshotPayload)?,
-                sensitive_context: None,
-            }),
-            Self::SshSessionCompleted(mut payload) => {
-                let sensitive_context =
-                    payload
-                        .disconnect
-                        .reason
-                        .take()
-                        .map(|reason| AnalyticsSensitiveContext {
-                            raw_disconnect_reason: Some(reason.into_inner()),
-                            ..Default::default()
-                        });
-                Ok(AnalyticsStoredPayload {
-                    payload_json: serde_json::to_string(&payload)
-                        .map_err(|_| AnalyticsValidationError::InvalidSshSessionPayload)?,
-                    sensitive_context,
-                })
-            }
-            Self::PurchaseFlow(mut payload) => {
-                let sensitive_context =
-                    payload.error.take().map(|error| AnalyticsSensitiveContext {
-                        raw_error_detail: Some(error.message.into_inner()),
-                        ..Default::default()
-                    });
-                Ok(AnalyticsStoredPayload {
-                    payload_json: serde_json::to_string(&payload)
-                        .map_err(|_| AnalyticsValidationError::InvalidPurchaseFlowPayload)?,
-                    sensitive_context,
-                })
-            }
-            Self::HostSetupFlow(payload) => {
-                let payload_json = serde_json::to_string(&payload.redacted_payload())
-                    .map_err(|_| invalid_host_setup_payload("payload", "serializable"))?;
-                let mut sensitive_context = AnalyticsSensitiveContext {
-                    raw_detected_username: payload
-                        .detected_username
-                        .and_then(|detected_username| detected_username.value)
-                        .map(NonEmptyString::into_inner),
-                    raw_error_detail: payload
-                        .error
-                        .and_then(|error| error.message)
-                        .map(NonEmptyString::into_inner),
-                    ..Default::default()
-                };
-                if let Some(candidates) = payload.candidates {
-                    if !candidates.all_values.is_empty() {
-                        sensitive_context.raw_candidate_values_json =
-                            serde_json::to_string(&candidates.all_values).ok();
-                    }
-                    sensitive_context.raw_selected_candidate_value = candidates
-                        .selected
-                        .and_then(|selected| selected.value)
-                        .map(NonEmptyString::into_inner);
-                }
-
-                Ok(AnalyticsStoredPayload {
-                    payload_json,
-                    sensitive_context: (!sensitive_context.is_empty()).then_some(sensitive_context),
-                })
-            }
-            Self::Paywall(payload) => Ok(AnalyticsStoredPayload {
-                payload_json: serde_json::to_string(&payload)
-                    .map_err(|_| AnalyticsValidationError::InvalidPaywallPayload)?,
-                sensitive_context: None,
-            }),
-            Self::KeyMaterial(mut payload) => {
-                let sensitive_context = payload.error.as_mut().and_then(|error| {
-                    error.detail.take().map(|detail| AnalyticsSensitiveContext {
-                        raw_error_detail: Some(detail.into_inner()),
-                        ..Default::default()
-                    })
-                });
-                Ok(AnalyticsStoredPayload {
-                    payload_json: serde_json::to_string(&payload)
-                        .map_err(|_| AnalyticsValidationError::InvalidKeyMaterialPayload)?,
-                    sensitive_context,
-                })
-            }
+            Self::AppSessionCompleted(payload) => Some(payload.session.saved_host_count),
+            Self::HostSetupFlow(payload) => payload.host.as_ref()?.saved_host_count,
+            _ => None,
         }
+    }
+
+    fn take_sensitive_context(&mut self) -> Option<AnalyticsSensitiveContext> {
+        let context = match self {
+            Self::SshSessionCompleted(payload) => AnalyticsSensitiveContext {
+                raw_disconnect_reason: Some(payload.disconnect.reason.take()?.into_inner()),
+                ..Default::default()
+            },
+            Self::PurchaseFlow(payload) => AnalyticsSensitiveContext {
+                raw_error_detail: Some(payload.error.take()?.message.into_inner()),
+                ..Default::default()
+            },
+            Self::HostSetupFlow(payload) => payload.take_sensitive_context(),
+            Self::KeyMaterial(payload) => AnalyticsSensitiveContext {
+                raw_error_detail: Some(payload.error.as_mut()?.detail.take()?.into_inner()),
+                ..Default::default()
+            },
+            Self::AppSessionCompleted(_) | Self::AccessStateSnapshot(_) | Self::Paywall(_) => {
+                return None;
+            }
+        };
+        (context != AnalyticsSensitiveContext::default()).then_some(context)
     }
 }
 
@@ -1647,36 +1382,11 @@ pub struct AnalyticsEventRequest {
 }
 
 #[derive(Debug, Clone)]
-pub struct ValidatedAnalyticsEvent {
-    pub event_id: NonEmptyString,
-    pub event_type: AnalyticsEventType,
-    pub occurred_at_epoch_seconds: i64,
-    pub payload_version: u8,
-    pub parsed_payload: AnalyticsParsedEventPayload,
-}
-
-#[derive(Debug, Clone)]
-pub struct ValidatedAnalyticsIngestRequest {
-    pub device_id: DeviceId,
-    pub device_secret: NonEmptyString,
-    pub app_transaction_id: NonEmptyString,
-    pub original_purchase_date_epoch_seconds: i64,
-    pub bundle_id: NonEmptyString,
-    pub app_transaction_environment: AnalyticsAppTransactionEnvironment,
-    pub app_version: NonEmptyString,
-    pub build_number: NonEmptyString,
-    pub flavor: AnalyticsFlavor,
-    pub platform: AnalyticsPlatform,
-    pub device_context: Option<AnalyticsDeviceContext>,
-    pub events: Vec<ValidatedAnalyticsEvent>,
-}
-
-#[derive(Debug, Clone)]
 pub struct AnalyticsValidationDiagnostic {
     pub failed_event_id: Option<String>,
-    pub failed_event_type: Option<String>,
-    pub validation_field: Option<String>,
-    pub validation_rule: Option<String>,
+    pub failed_event_type: Option<&'static str>,
+    pub validation_field: Option<&'static str>,
+    pub validation_rule: Option<&'static str>,
     pub payload_version: Option<i64>,
     pub redacted_payload_shape_json: Option<String>,
 }
@@ -1700,65 +1410,74 @@ pub struct AnalyticsIngestRequest {
 }
 
 impl AnalyticsEventRequest {
-    fn redacted_payload_shape_json(&self, payload_version: u8) -> Option<String> {
-        if self.event_type != AnalyticsEventType::HostSetupFlowEvent {
-            return None;
-        }
-
-        match payload_version {
-            1 => serde_json::from_value::<AnalyticsHostSetupFlowPayload>(self.payload.clone())
-                .ok()
-                .map(AnalyticsHostSetupFlowPayloadV2::from)
-                .and_then(|payload| payload.redacted_payload_shape_json()),
-            2 => serde_json::from_value::<AnalyticsHostSetupFlowPayloadV2>(self.payload.clone())
-                .ok()
-                .and_then(|payload| payload.redacted_payload_shape_json()),
-            _ => None,
-        }
-    }
-
-    fn into_validated(self) -> Result<ValidatedAnalyticsEvent, AnalyticsValidationError> {
+    pub fn record(&self) -> Result<AnalyticsEventRecord, AnalyticsValidationError> {
         if self.occurred_at_epoch_seconds <= 0 {
             return Err(AnalyticsValidationError::NonPositiveEventTimestamp);
         }
-        let payload_version = self.payload_version.unwrap_or(1);
-        let parsed_payload = self.parsed_payload(payload_version)?;
-        Ok(ValidatedAnalyticsEvent {
-            event_id: self.event_id,
+        let mut payload = self.parsed_payload()?;
+        payload.validate()?;
+        let sensitive_context = payload.take_sensitive_context();
+        Ok(AnalyticsEventRecord {
+            event_id: self.event_id.as_str().to_owned(),
             event_type: self.event_type,
             occurred_at_epoch_seconds: self.occurred_at_epoch_seconds,
-            payload_version,
-            parsed_payload,
+            payload_json: serde_json::to_string(&payload)
+                .expect("analytics payloads contain only JSON values"),
+            access_state: payload.access_state().cloned(),
+            saved_host_count: payload.saved_host_count(),
+            sensitive_context,
         })
     }
 
-    pub fn parsed_payload(
-        &self,
-        payload_version: u8,
-    ) -> Result<AnalyticsParsedEventPayload, AnalyticsValidationError> {
+    fn payload_version(&self) -> u8 {
+        self.payload_version.unwrap_or(1)
+    }
+
+    fn redacted_payload_shape_json(&self) -> Option<String> {
+        let Ok(AnalyticsParsedEventPayload::HostSetupFlow(mut payload)) = self.parsed_payload()
+        else {
+            return None;
+        };
+        payload.take_sensitive_context();
+        serde_json::to_string(&payload).ok()
+    }
+
+    fn parsed_payload(&self) -> Result<AnalyticsParsedEventPayload, AnalyticsValidationError> {
         if !self.payload.is_object() {
             return Err(AnalyticsValidationError::PayloadMustBeObject);
         }
 
-        match payload_version {
+        match self.payload_version() {
             1 => self.parsed_payload_v1(),
             2 => self.parsed_payload_v2(),
             other => Err(AnalyticsValidationError::UnsupportedPayloadVersion(other)),
         }
     }
 
+    fn parse<T: DeserializeOwned>(
+        &self,
+        error: AnalyticsValidationError,
+    ) -> Result<T, AnalyticsValidationError> {
+        T::deserialize(&self.payload).map_err(|_| error)
+    }
+
+    fn parsed_app_session(&self) -> Result<AnalyticsParsedEventPayload, AnalyticsValidationError> {
+        self.parse::<AnalyticsAppSessionCompletedPayloadV2>(
+            AnalyticsValidationError::InvalidAppSessionPayload,
+        )
+        .or_else(|error| {
+            self.parse::<AnalyticsAppSessionCompletedPayload>(error)
+                .map(AnalyticsAppSessionCompletedPayloadV2::from)
+        })
+        .map(AnalyticsParsedEventPayload::AppSessionCompleted)
+    }
+
     fn parsed_payload_v1(&self) -> Result<AnalyticsParsedEventPayload, AnalyticsValidationError> {
         match self.event_type {
-            AnalyticsEventType::AppSessionCompleted => {
-                Ok(AnalyticsParsedEventPayload::AppSessionCompleted(
-                    parse_app_session_completed_payload_v1_or_v2(&self.payload)?,
-                ))
-            }
+            AnalyticsEventType::AppSessionCompleted => self.parsed_app_session(),
             AnalyticsEventType::AccessStateSnapshot => {
                 let payload: AnalyticsAccessStateSnapshotPayload =
-                    serde_json::from_value(self.payload.clone())
-                        .map_err(|_| AnalyticsValidationError::InvalidAccessStateSnapshotPayload)?;
-                let _ = payload.access_state()?;
+                    self.parse(AnalyticsValidationError::InvalidAccessStateSnapshotPayload)?;
                 Ok(AnalyticsParsedEventPayload::AccessStateSnapshot(
                     AnalyticsAccessStateSnapshotPayloadV2 {
                         context: payload
@@ -1780,9 +1499,7 @@ impl AnalyticsEventRequest {
             }
             AnalyticsEventType::SshSessionCompleted => {
                 let payload: AnalyticsSshSessionCompletedPayload =
-                    serde_json::from_value(self.payload.clone())
-                        .map_err(|_| AnalyticsValidationError::InvalidSshSessionPayload)?;
-                payload.validate()?;
+                    self.parse(AnalyticsValidationError::InvalidSshSessionPayload)?;
                 Ok(AnalyticsParsedEventPayload::SshSessionCompleted(
                     AnalyticsSshSessionCompletedPayloadV2 {
                         context: payload
@@ -1815,8 +1532,7 @@ impl AnalyticsEventRequest {
             }
             AnalyticsEventType::PurchaseFlowEvent => {
                 let payload: AnalyticsPurchaseFlowPayload =
-                    serde_json::from_value(self.payload.clone())
-                        .map_err(|_| AnalyticsValidationError::InvalidPurchaseFlowPayload)?;
+                    self.parse(AnalyticsValidationError::InvalidPurchaseFlowPayload)?;
                 Ok(AnalyticsParsedEventPayload::PurchaseFlow(
                     AnalyticsPurchaseFlowPayloadV2 {
                         kind: payload.kind,
@@ -1827,24 +1543,15 @@ impl AnalyticsEventRequest {
                     },
                 ))
             }
-            AnalyticsEventType::HostSetupFlowEvent => {
-                let payload: AnalyticsHostSetupFlowPayload =
-                    serde_json::from_value(self.payload.clone()).map_err(|_| {
-                        invalid_host_setup_payload("payload", "matches_host_setup_schema")
-                    })?;
-                let payload = AnalyticsHostSetupFlowPayloadV2::from(payload);
-                payload.validate()?;
-                Ok(AnalyticsParsedEventPayload::HostSetupFlow(payload))
-            }
+            AnalyticsEventType::HostSetupFlowEvent => self
+                .parse::<AnalyticsHostSetupFlowPayload>(invalid_host_setup_payload(
+                    "payload",
+                    "matches_host_setup_schema",
+                ))
+                .map(|payload| AnalyticsParsedEventPayload::HostSetupFlow(payload.into())),
             AnalyticsEventType::PaywallEvent => {
-                let payload: AnalyticsPaywallPayload = serde_json::from_value(self.payload.clone())
-                    .map_err(|_| AnalyticsValidationError::InvalidPaywallPayload)?;
-                let _ = AnalyticsAccessStatePayload::from_fields(
-                    payload.has_lifetime_access,
-                    payload.trial_expired,
-                    payload.trial_consumed_usage_seconds,
-                    payload.trial_remaining_usage_seconds,
-                )?;
+                let payload: AnalyticsPaywallPayload =
+                    self.parse(AnalyticsValidationError::InvalidPaywallPayload)?;
                 Ok(AnalyticsParsedEventPayload::Paywall(
                     AnalyticsPaywallPayloadV2 {
                         context: None,
@@ -1864,9 +1571,7 @@ impl AnalyticsEventRequest {
             }
             AnalyticsEventType::KeyMaterialEvent => {
                 let payload: AnalyticsKeyMaterialPayload =
-                    serde_json::from_value(self.payload.clone())
-                        .map_err(|_| AnalyticsValidationError::InvalidKeyMaterialPayload)?;
-                payload.validate()?;
+                    self.parse(AnalyticsValidationError::InvalidKeyMaterialPayload)?;
                 Ok(AnalyticsParsedEventPayload::KeyMaterial(
                     AnalyticsKeyMaterialPayloadV2 {
                         context: payload
@@ -1890,108 +1595,59 @@ impl AnalyticsEventRequest {
     }
 
     fn parsed_payload_v2(&self) -> Result<AnalyticsParsedEventPayload, AnalyticsValidationError> {
+        use AnalyticsParsedEventPayload as Parsed;
+        use AnalyticsValidationError as Error;
         match self.event_type {
-            AnalyticsEventType::AppSessionCompleted => {
-                Ok(AnalyticsParsedEventPayload::AppSessionCompleted(
-                    parse_app_session_completed_payload_v2_or_v1(&self.payload)?,
+            AnalyticsEventType::AppSessionCompleted => self.parsed_app_session(),
+            AnalyticsEventType::AccessStateSnapshot => self
+                .parse(Error::InvalidAccessStateSnapshotPayload)
+                .map(Parsed::AccessStateSnapshot),
+            AnalyticsEventType::SshSessionCompleted => self
+                .parse(Error::InvalidSshSessionPayload)
+                .map(Parsed::SshSessionCompleted),
+            AnalyticsEventType::PurchaseFlowEvent => self
+                .parse(Error::InvalidPurchaseFlowPayload)
+                .map(Parsed::PurchaseFlow),
+            AnalyticsEventType::HostSetupFlowEvent => self
+                .parse(invalid_host_setup_payload(
+                    "payload",
+                    "matches_host_setup_schema",
                 ))
-            }
-            AnalyticsEventType::AccessStateSnapshot => {
-                let payload: AnalyticsAccessStateSnapshotPayloadV2 =
-                    serde_json::from_value(self.payload.clone())
-                        .map_err(|_| AnalyticsValidationError::InvalidAccessStateSnapshotPayload)?;
-                payload.validate()?;
-                Ok(AnalyticsParsedEventPayload::AccessStateSnapshot(payload))
-            }
-            AnalyticsEventType::SshSessionCompleted => {
-                let payload: AnalyticsSshSessionCompletedPayloadV2 =
-                    serde_json::from_value(self.payload.clone())
-                        .map_err(|_| AnalyticsValidationError::InvalidSshSessionPayload)?;
-                payload.validate()?;
-                Ok(AnalyticsParsedEventPayload::SshSessionCompleted(payload))
-            }
-            AnalyticsEventType::PurchaseFlowEvent => {
-                let payload: AnalyticsPurchaseFlowPayloadV2 =
-                    serde_json::from_value(self.payload.clone())
-                        .map_err(|_| AnalyticsValidationError::InvalidPurchaseFlowPayload)?;
-                Ok(AnalyticsParsedEventPayload::PurchaseFlow(payload))
-            }
-            AnalyticsEventType::HostSetupFlowEvent => {
-                let payload: AnalyticsHostSetupFlowPayloadV2 =
-                    serde_json::from_value(self.payload.clone()).map_err(|_| {
-                        invalid_host_setup_payload("payload", "matches_host_setup_schema")
-                    })?;
-                payload.validate()?;
-                Ok(AnalyticsParsedEventPayload::HostSetupFlow(payload))
-            }
-            AnalyticsEventType::PaywallEvent => {
-                let payload: AnalyticsPaywallPayloadV2 =
-                    serde_json::from_value(self.payload.clone())
-                        .map_err(|_| AnalyticsValidationError::InvalidPaywallPayload)?;
-                payload.validate()?;
-                Ok(AnalyticsParsedEventPayload::Paywall(payload))
-            }
-            AnalyticsEventType::KeyMaterialEvent => {
-                let payload: AnalyticsKeyMaterialPayloadV2 =
-                    serde_json::from_value(self.payload.clone())
-                        .map_err(|_| AnalyticsValidationError::InvalidKeyMaterialPayload)?;
-                payload.validate()?;
-                Ok(AnalyticsParsedEventPayload::KeyMaterial(payload))
-            }
+                .map(Parsed::HostSetupFlow),
+            AnalyticsEventType::PaywallEvent => self
+                .parse(Error::InvalidPaywallPayload)
+                .map(Parsed::Paywall),
+            AnalyticsEventType::KeyMaterialEvent => self
+                .parse(Error::InvalidKeyMaterialPayload)
+                .map(Parsed::KeyMaterial),
         }
     }
 }
 
-fn parse_legacy_app_session_completed_payload(
-    payload: &Value,
-) -> Result<AnalyticsAppSessionCompletedPayloadV2, AnalyticsValidationError> {
-    let payload: AnalyticsAppSessionCompletedPayload = serde_json::from_value(payload.clone())
-        .map_err(|_| AnalyticsValidationError::InvalidAppSessionPayload)?;
-    payload.validate()?;
-    Ok(AnalyticsAppSessionCompletedPayloadV2 {
-        session: AnalyticsAppSessionInfoPayloadV2 {
-            id: payload.app_session_id,
-            duration_seconds: payload.duration_seconds,
-            saved_host_count: payload.saved_host_count,
-            active_host_present: payload.active_host_present,
-            had_paywall_visible: payload.had_paywall_visible,
-            ssh_session_count: payload.ssh_session_count,
-            ready_ssh_session_count: payload.ready_ssh_session_count,
-            had_terminal_input: payload.had_terminal_input,
-        },
-        access_state: AnalyticsAccessStatePayloadV2 {
-            has_finished_initial_access_load: payload.has_finished_initial_access_load,
-            has_lifetime_access: payload.has_lifetime_access,
-            trial_expired: payload.trial_expired,
-            trial_consumed_usage_seconds: payload.trial_consumed_usage_seconds,
-            trial_remaining_usage_seconds: payload.trial_remaining_usage_seconds,
-            interactive_content_allowed: payload.interactive_content_allowed,
-            gate_blocking: payload.gate_blocking,
-        },
-    })
-}
-
-fn parse_nested_app_session_completed_payload(
-    payload: &Value,
-) -> Result<AnalyticsAppSessionCompletedPayloadV2, AnalyticsValidationError> {
-    let payload: AnalyticsAppSessionCompletedPayloadV2 = serde_json::from_value(payload.clone())
-        .map_err(|_| AnalyticsValidationError::InvalidAppSessionPayload)?;
-    payload.validate()?;
-    Ok(payload)
-}
-
-fn parse_app_session_completed_payload_v1_or_v2(
-    payload: &Value,
-) -> Result<AnalyticsAppSessionCompletedPayloadV2, AnalyticsValidationError> {
-    parse_legacy_app_session_completed_payload(payload)
-        .or_else(|_| parse_nested_app_session_completed_payload(payload))
-}
-
-fn parse_app_session_completed_payload_v2_or_v1(
-    payload: &Value,
-) -> Result<AnalyticsAppSessionCompletedPayloadV2, AnalyticsValidationError> {
-    parse_nested_app_session_completed_payload(payload)
-        .or_else(|_| parse_legacy_app_session_completed_payload(payload))
+impl From<AnalyticsAppSessionCompletedPayload> for AnalyticsAppSessionCompletedPayloadV2 {
+    fn from(payload: AnalyticsAppSessionCompletedPayload) -> Self {
+        Self {
+            session: AnalyticsAppSessionInfoPayloadV2 {
+                id: payload.app_session_id,
+                duration_seconds: payload.duration_seconds,
+                saved_host_count: payload.saved_host_count,
+                active_host_present: payload.active_host_present,
+                had_paywall_visible: payload.had_paywall_visible,
+                ssh_session_count: payload.ssh_session_count,
+                ready_ssh_session_count: payload.ready_ssh_session_count,
+                had_terminal_input: payload.had_terminal_input,
+            },
+            access_state: AnalyticsAccessStatePayloadV2 {
+                has_finished_initial_access_load: payload.has_finished_initial_access_load,
+                has_lifetime_access: payload.has_lifetime_access,
+                trial_expired: payload.trial_expired,
+                trial_consumed_usage_seconds: payload.trial_consumed_usage_seconds,
+                trial_remaining_usage_seconds: payload.trial_remaining_usage_seconds,
+                interactive_content_allowed: payload.interactive_content_allowed,
+                gate_blocking: payload.gate_blocking,
+            },
+        }
+    }
 }
 
 impl AnalyticsIngestRequest {
@@ -1999,42 +1655,22 @@ impl AnalyticsIngestRequest {
         &self,
         error: &AnalyticsValidationError,
     ) -> AnalyticsValidationDiagnostic {
-        let event_diagnostic = error
+        let failed_event = error
             .is_event_scoped()
-            .then(|| {
-                self.events.iter().find_map(|event| {
-                    let payload_version = event.payload_version.unwrap_or(1);
-                    event
-                        .clone()
-                        .into_validated()
-                        .err()
-                        .map(|event_error| (event, payload_version, event_error))
-                })
-            })
+            .then(|| self.events.iter().find(|event| event.record().is_err()))
             .flatten();
-
-        if let Some((event, payload_version, event_error)) = event_diagnostic {
-            AnalyticsValidationDiagnostic {
-                failed_event_id: Some(event.event_id.as_str().to_owned()),
-                failed_event_type: Some(event.event_type.as_str().to_owned()),
-                validation_field: event_error.field().map(str::to_owned),
-                validation_rule: event_error.rule().map(str::to_owned),
-                payload_version: Some(i64::from(payload_version)),
-                redacted_payload_shape_json: event.redacted_payload_shape_json(payload_version),
-            }
-        } else {
-            AnalyticsValidationDiagnostic {
-                failed_event_id: None,
-                failed_event_type: None,
-                validation_field: error.field().map(str::to_owned),
-                validation_rule: error.rule().map(str::to_owned),
-                payload_version: None,
-                redacted_payload_shape_json: None,
-            }
+        AnalyticsValidationDiagnostic {
+            failed_event_id: failed_event.map(|event| event.event_id.as_str().to_owned()),
+            failed_event_type: failed_event.map(|event| event.event_type.as_str()),
+            validation_field: error.field(),
+            validation_rule: error.rule(),
+            payload_version: failed_event.map(|event| i64::from(event.payload_version())),
+            redacted_payload_shape_json: failed_event
+                .and_then(AnalyticsEventRequest::redacted_payload_shape_json),
         }
     }
 
-    pub fn validate(self) -> Result<ValidatedAnalyticsIngestRequest, AnalyticsValidationError> {
+    pub fn event_records(&self) -> Result<Vec<AnalyticsEventRecord>, AnalyticsValidationError> {
         if self.events.is_empty() {
             return Err(AnalyticsValidationError::EmptyEventBatch);
         }
@@ -2044,25 +1680,10 @@ impl AnalyticsIngestRequest {
         if self.bundle_id.as_str() != MAIN_BUNDLE_ID {
             return Err(AnalyticsValidationError::UnsupportedBundle);
         }
-        let events = self
-            .events
-            .into_iter()
-            .map(AnalyticsEventRequest::into_validated)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(ValidatedAnalyticsIngestRequest {
-            device_id: self.device_id,
-            device_secret: self.device_secret,
-            app_transaction_id: self.app_transaction_id,
-            original_purchase_date_epoch_seconds: self.original_purchase_date_epoch_seconds,
-            bundle_id: self.bundle_id,
-            app_transaction_environment: self.app_transaction_environment,
-            app_version: self.app_version,
-            build_number: self.build_number,
-            flavor: self.flavor,
-            platform: self.platform,
-            device_context: self.device_context,
-            events,
-        })
+        self.events
+            .iter()
+            .map(AnalyticsEventRequest::record)
+            .collect()
     }
 }
 
@@ -2939,18 +2560,30 @@ mod tests {
         assert_eq!(candidates[2].rank, 3);
     }
 
+    fn event_error(event_type: &str, payload: Value) -> Option<AnalyticsValidationError> {
+        serde_json::from_value::<AnalyticsEventRequest>(serde_json::json!({
+            "event_id": "event", "event_type": event_type,
+            "occurred_at_epoch_seconds": 1, "payload": payload
+        }))
+        .unwrap()
+        .record()
+        .err()
+    }
+
     #[test]
     fn analytics_host_setup_payload_rejects_nonpositive_probe_attempt_count() {
-        let payload: AnalyticsHostSetupFlowPayload = serde_json::from_value(serde_json::json!({
-            "method": "automatic", "stage": "failed", "is_edit": false,
-            "uses_tailscale_address": false, "error_category": "reachability",
-            "probe_attempt_count": 0, "reachability_failure_subtype": "dns"
-        }))
-        .unwrap();
+        let error = event_error(
+            "host_setup_flow_event",
+            serde_json::json!({
+                "method": "automatic", "stage": "failed", "is_edit": false,
+                "uses_tailscale_address": false, "error_category": "reachability",
+                "probe_attempt_count": 0, "reachability_failure_subtype": "dns"
+            }),
+        );
 
         assert!(matches!(
-            payload.validate(),
-            Err(AnalyticsValidationError::InvalidHostSetupPayload {
+            error,
+            Some(AnalyticsValidationError::InvalidHostSetupPayload {
                 field: "reachability.attempt_count",
                 rule: "positive"
             })
@@ -2959,16 +2592,18 @@ mod tests {
 
     #[test]
     fn analytics_host_setup_payload_rejects_inconsistent_candidate_counts() {
-        let payload: AnalyticsHostSetupFlowPayload = serde_json::from_value(serde_json::json!({
-            "method": "automatic", "stage": "review_presented", "is_edit": false,
-            "uses_tailscale_address": false, "candidate_values": ["host.local"],
-            "candidate_count": 2, "high_confidence_candidate_count": 1
-        }))
-        .unwrap();
+        let error = event_error(
+            "host_setup_flow_event",
+            serde_json::json!({
+                "method": "automatic", "stage": "review_presented", "is_edit": false,
+                "uses_tailscale_address": false, "candidate_values": ["host.local"],
+                "candidate_count": 2, "high_confidence_candidate_count": 1
+            }),
+        );
 
         assert!(matches!(
-            payload.validate(),
-            Err(AnalyticsValidationError::InvalidHostSetupPayload {
+            error,
+            Some(AnalyticsValidationError::InvalidHostSetupPayload {
                 field: "candidates.count",
                 rule: "matches_all_values_count"
             })
@@ -2976,83 +2611,46 @@ mod tests {
     }
 
     #[test]
-    fn analytics_host_setup_payload_requires_structured_verification_fields_on_verification_failure()
-     {
-        let valid_payload: AnalyticsHostSetupFlowPayload =
-            serde_json::from_value(serde_json::json!({
-                "method": "automatic", "stage": "verification_failed", "is_edit": false,
-                "uses_tailscale_address": false, "error_category": "connection_verification",
+    fn analytics_host_setup_payload_requires_structured_verification_failure_fields() {
+        for (stage, missing_field) in [
+            ("verification_failed", "verification_disconnect_category"),
+            ("save_succeeded_unverified", "verification_failure_stage"),
+        ] {
+            let mut payload = serde_json::json!({
+                "method": "automatic", "stage": stage, "is_edit": false,
+                "uses_tailscale_address": false,
                 "verification_attempt_count": 2, "verification_failure_stage": "ssh_auth",
                 "verification_disconnect_category": "auth_failed"
-            }))
-            .unwrap();
-        assert!(valid_payload.validate().is_ok());
+            });
+            assert!(event_error("host_setup_flow_event", payload.clone()).is_none());
 
-        let invalid_payload = AnalyticsHostSetupFlowPayload {
-            verification_disconnect_category: None,
-            ..valid_payload
-        };
-        assert!(matches!(
-            invalid_payload.validate(),
-            Err(AnalyticsValidationError::InvalidHostSetupPayload {
-                field: "verification",
-                rule: "failure_requires_stage_and_disconnect_category"
-            })
-        ));
-    }
-
-    #[test]
-    fn analytics_host_setup_payload_requires_structured_verification_fields_on_unverified_save() {
-        let valid_payload: AnalyticsHostSetupFlowPayload =
-            serde_json::from_value(serde_json::json!({
-                "method": "manual", "stage": "save_succeeded_unverified", "is_edit": false,
-                "uses_tailscale_address": false, "saved_host_count": 1,
-                "verification_attempt_count": 1, "verification_failure_stage": "ssh_auth",
-                "verification_disconnect_category": "auth_failed"
-            }))
-            .unwrap();
-        assert!(valid_payload.validate().is_ok());
-
-        let invalid_payload = AnalyticsHostSetupFlowPayload {
-            verification_failure_stage: None,
-            ..valid_payload
-        };
-        assert!(matches!(
-            invalid_payload.validate(),
-            Err(AnalyticsValidationError::InvalidHostSetupPayload {
-                field: "verification",
-                rule: "failure_requires_stage_and_disconnect_category"
-            })
-        ));
+            payload.as_object_mut().unwrap().remove(missing_field);
+            assert!(matches!(
+                event_error("host_setup_flow_event", payload),
+                Some(AnalyticsValidationError::InvalidHostSetupPayload {
+                    field: "verification",
+                    rule: "failure_requires_stage_and_disconnect_category"
+                })
+            ));
+        }
     }
 
     #[test]
     fn analytics_key_material_payload_requires_failure_reason_only_for_failed_stage() {
-        let failed_without_reason = AnalyticsKeyMaterialPayload {
-            app_session_id: None,
-            operation: AnalyticsKeyMaterialOperation::Import,
-            stage: AnalyticsKeyMaterialStage::Failed,
-            key_type: None,
-            failure_reason: None,
-            failure_detail: Some(NonEmptyString::new("boom".to_owned()).unwrap()),
-        };
-        assert!(matches!(
-            failed_without_reason.validate(),
-            Err(AnalyticsValidationError::InvalidKeyMaterialPayload)
-        ));
-
-        let succeeded_with_reason = AnalyticsKeyMaterialPayload {
-            app_session_id: None,
-            operation: AnalyticsKeyMaterialOperation::Generate,
-            stage: AnalyticsKeyMaterialStage::Succeeded,
-            key_type: Some(NonEmptyString::new("ed25519".to_owned()).unwrap()),
-            failure_reason: Some(AnalyticsKeyMaterialFailureReason::InternalError),
-            failure_detail: None,
-        };
-        assert!(matches!(
-            succeeded_with_reason.validate(),
-            Err(AnalyticsValidationError::InvalidKeyMaterialPayload)
-        ));
+        for payload in [
+            serde_json::json!({
+                "operation": "import", "stage": "failed", "failure_detail": "boom"
+            }),
+            serde_json::json!({
+                "operation": "generate", "stage": "succeeded", "key_type": "ed25519",
+                "failure_reason": "internal_error"
+            }),
+        ] {
+            assert!(matches!(
+                event_error("key_material_event", payload),
+                Some(AnalyticsValidationError::InvalidKeyMaterialPayload)
+            ));
+        }
     }
 }
 
