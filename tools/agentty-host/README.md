@@ -10,12 +10,16 @@ npx -y @agentty-app/pair --recommended
 npx -y @agentty-app/pair --direct-only
 ```
 
-Current commands:
+The only command, `pair`, also runs by default. It:
 
-- `pair` - create a pairing session, render a QR + short code, optionally offer the host's Tailscale MagicDNS hostname when Tailscale is installed, wait for AgenTTY to claim it, choose Full AgenTTY Setup or Direct Connection Only before changing the host, authorize the claimed SSH public key for the current user, collect the host SSH public keys from local `sshd`, provision the persistent AgenTTY relay connector only for Full AgenTTY Setup, then finalize the session with host metadata
-- `doctor` - placeholder diagnostics entrypoint
-- `repair` - placeholder repair entrypoint
-- `unpair` - placeholder unpair entrypoint
+1. creates a pairing session and shows a QR code and short code, offering the
+   host's Tailscale MagicDNS name when Tailscale is installed;
+2. waits for AgenTTY to claim the session, then asks for Full AgenTTY Setup or
+   Direct Connection Only before changing the host;
+3. authorizes the claimed SSH public key for the current user and collects the
+   host's public keys from the local `sshd`;
+4. installs the persistent relay connector, only for Full AgenTTY Setup, and
+   finalizes the session with the host's metadata.
 
 Pairing options:
 

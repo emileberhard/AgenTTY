@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isCodeError } from "./error-utils.js";
 import { backendErrorDetail } from "./pairing-api.js";
 import { BUILD_GIT_TAG, type CommandIO, type FetchLike, type PairingMetadata } from "./types.js";
 
@@ -77,8 +78,10 @@ export async function provisionRelayConnector(
       existingConnector = config;
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw new Error("Unable to read the existing relay connector configuration.");
+    if (!isCodeError(error, "ENOENT")) {
+      throw new Error("Unable to read the existing relay connector configuration.", {
+        cause: error,
+      });
     }
   }
   const connectorBinary = await downloadConnectorBinary({
@@ -105,8 +108,7 @@ export async function provisionRelayConnector(
   await fs.mkdir(path.join(homeDirectory, ".agentty", "state"), { recursive: true });
   await fs.mkdir(logDirectory, { recursive: true });
 
-  await fs.writeFile(connectorBinaryPath, connectorBinary);
-  await fs.chmod(connectorBinaryPath, 0o700);
+  await replaceFile(connectorBinaryPath, connectorBinary, 0o700);
 
   const connectorConfig = {
     connector_id: connectorRegistration.connector_id,
@@ -115,12 +117,11 @@ export async function provisionRelayConnector(
     relay_host_id: connectorRegistration.relay_host_id,
     ssh_port: request.metadata.port,
   };
-  await fs.writeFile(
+  await replaceFile(
     connectorConfigPath,
     JSON.stringify(connectorConfig, null, 2) + "\n",
-    { mode: 0o600 }
+    0o600
   );
-  await fs.chmod(connectorConfigPath, 0o600);
 
   await installPersistentService({
     connectorBinaryPath,
@@ -159,13 +160,31 @@ async function loadOrCreateRelayMachineID(homeDirectory: string): Promise<string
     if (existing) {
       return existing;
     }
-  } catch {}
+  } catch (error) {
+    if (!isCodeError(error, "ENOENT")) {
+      throw new Error("Unable to read the relay machine ID.", { cause: error });
+    }
+  }
 
   await fs.mkdir(path.dirname(machineIDPath), { recursive: true });
   const created = randomUUID().toLowerCase();
-  await fs.writeFile(machineIDPath, created + "\n", { mode: 0o600 });
-  await fs.chmod(machineIDPath, 0o600);
+  await replaceFile(machineIDPath, created + "\n", 0o600);
   return created;
+}
+
+export async function replaceFile(
+  filePath: string,
+  contents: string | Buffer,
+  mode: number
+): Promise<void> {
+  const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temporaryPath, contents, { flag: "wx", mode });
+    await fs.chmod(temporaryPath, mode);
+    await fs.rename(temporaryPath, filePath);
+  } finally {
+    await fs.rm(temporaryPath, { force: true });
+  }
 }
 
 export async function registerConnector(
@@ -477,12 +496,8 @@ WantedBy=multi-user.target
       servicePath,
     ]);
     await runInteractiveCommand("sudo", ["systemctl", "daemon-reload"]);
-    await runInteractiveCommand("sudo", [
-      "systemctl",
-      "enable",
-      "--now",
-      serviceName,
-    ]);
+    await runInteractiveCommand("sudo", ["systemctl", "enable", serviceName]);
+    await runInteractiveCommand("sudo", ["systemctl", "restart", serviceName]);
   } finally {
     await fs.rm(tempDirectory, { recursive: true, force: true });
   }
