@@ -45,9 +45,29 @@ enum AgenTTYDictationAlert: Equatable {
 @MainActor
 @Observable
 final class TerminalInputRouter {
-    private(set) var isDictationRecording = false
-    private(set) var isDictationProcessing = false
-    private(set) var isDictationArming = false
+    private enum DictationPause {
+        case interruption
+        case routeLoss
+    }
+
+    private struct DictationSession {
+        let audioCapture: any DictationAudioCapture
+        let dictation: RealtimeDictation?
+        let writer: DictationRecordingWriter<String>
+        let store: DictationRecordingStore<String>
+        let capture: AgenTTYDictationLibrary.Capture
+        let destination: TerminalBridge.DictationDestination?
+        let accountMonitor: Task<Void, Never>?
+    }
+
+    private enum DictationPhase {
+        case idle
+        case arming(stopRequested: Bool)
+        case recording(DictationSession, pause: DictationPause?)
+        case processing(Task<Void, Never>)
+    }
+
+    private var dictationPhase = DictationPhase.idle
     var dictationAlert: AgenTTYDictationAlert?
     var lifetimeAccessController: AgenTTYLifetimeAccessController?
     var keyboardEncodingMode: KeyboardEncodingMode = .defaultShortcuts
@@ -56,8 +76,19 @@ final class TerminalInputRouter {
     private(set) var connectionRecoveryRequest: AgenTTYConnectionRecoveryRequest?
     var notificationIssue: AgenTTYNotificationIssue?
 
+    var isDictationRecording: Bool {
+        if case .recording = dictationPhase { true } else { false }
+    }
+
+    var isDictationProcessing: Bool {
+        if case .processing = dictationPhase { true } else { false }
+    }
+
     var isDictationCaptureActive: Bool {
-        isDictationArming || isDictationRecording
+        switch dictationPhase {
+        case .arming, .recording: true
+        case .idle, .processing: false
+        }
     }
 
     var isDictationButtonActive: Bool {
@@ -67,31 +98,11 @@ final class TerminalInputRouter {
     @ObservationIgnored
     private weak var sink: (any TerminalInputSink)?
     @ObservationIgnored
-    private var realtimeAudioCapture: (any DictationAudioCapture)?
-    @ObservationIgnored
-    private var realtimeDictation: RealtimeDictation?
-    @ObservationIgnored
-    private var realtimeRecordingWriter: DictationRecordingWriter<String>?
-    @ObservationIgnored
     private var realtimeRecordingStore: DictationRecordingStore<String>?
-    @ObservationIgnored
-    private var activeDictationCapture: (
-        capture: AgenTTYDictationLibrary.Capture, destination: TerminalBridge.DictationDestination?
-    )?
-    @ObservationIgnored
-    private var libraryAccountMonitor: Task<Void, Never>?
-    @ObservationIgnored
-    private var dictationProcessingTask: Task<Void, Never>?
-    @ObservationIgnored
-    private var dictationGeneration = UUID()
     @ObservationIgnored
     private var dictationInterruptionObserver: NSObjectProtocol?
     @ObservationIgnored
     private var dictationRouteChangeObserver: NSObjectProtocol?
-    @ObservationIgnored
-    private var shouldMaintainDictationRecording = false
-    @ObservationIgnored
-    private var pausedForDictationRouteLoss = false
     @ObservationIgnored
     private let audioSessionBoundary: any DictationAudioSessionBoundary
     @ObservationIgnored
@@ -148,7 +159,7 @@ final class TerminalInputRouter {
             keyboardState.toggleSymbols()
         case .dictation:
             keyboardState.consumeShift()
-            handleDictationTap()
+            toggleDictation()
             return
         case .directionPad:
             // Directional pad emits concrete arrow actions and should not route directly.
@@ -192,7 +203,7 @@ final class TerminalInputRouter {
         case .dictation:
             // Caps Lock on iPad Magic Keyboard is bound to dictation toggle —
             // routes through the same record/transcribe path as the on-screen key.
-            handleDictationTap()
+            toggleDictation()
 
         case .shift, .ctrl, .alt, .symbolLayer, .directionPad:
             // Modifier-only and virtual-keyboard-only actions never originate
@@ -268,7 +279,16 @@ final class TerminalInputRouter {
         return char.caseInsensitiveCompare("v") == .orderedSame
     }
 
-    private func handleDictationTap() {
+    private func toggleDictation() {
+        if isDictationCaptureActive {
+            stopDictation()
+        } else {
+            startDictation()
+        }
+    }
+
+    func startDictation() {
+        guard case .idle = dictationPhase else { return }
         guard Self.isDictationAIEnabled else {
             let message = Self.dictationDisabledMessage
             EsmaLog.terminal.notice("dictation blocked: \(message, privacy: .public)")
@@ -276,66 +296,52 @@ final class TerminalInputRouter {
             return
         }
 
-        if isDictationProcessing || isDictationArming {
-            return
-        }
-
-        if isDictationRecording {
-            beginStoppingDictation(.completed)
-        } else {
-            beginArmingDictation()
+        dictationPhase = .arming(stopRequested: false)
+        let destination = sink?.dictationDestination
+        Task(priority: .userInitiated) { @MainActor [weak self] in
+            await self?.armDictation(destination: destination)
         }
     }
 
-    private func beginArmingDictation() {
-        isDictationArming = true
-        let destination = sink?.dictationDestination
-        Task(priority: .userInitiated) { @MainActor [weak self] in
-            await self?.startDictation(destination: destination)
+    func stopDictation() {
+        switch dictationPhase {
+        case .arming:
+            dictationPhase = .arming(stopRequested: true)
+        case .recording:
+            finishDictation(.completed)
+        case .idle, .processing:
+            break
         }
     }
 
     private enum DictationCaptureEnd {
         case completed
-        case failed(any Error)
+        case accountChanged
     }
 
-    private func beginStoppingDictation(_ ending: DictationCaptureEnd) {
-        guard let audioCapture = realtimeAudioCapture,
-              let writer = realtimeRecordingWriter,
-              let (capture, destination) = activeDictationCapture,
-              let store = realtimeRecordingStore else { return }
-        let dictation = realtimeDictation
-        let generation = dictationGeneration
-        shouldMaintainDictationRecording = false
-        pausedForDictationRouteLoss = false
-        isDictationArming = false
-        isDictationRecording = false
-        isDictationProcessing = true
-        realtimeAudioCapture = nil
-        realtimeDictation = nil
-        realtimeRecordingWriter = nil
-        activeDictationCapture = nil
-        audioCapture.stop()
+    private func finishDictation(_ ending: DictationCaptureEnd) {
+        guard case .recording(let session, _) = dictationPhase else { return }
+        let capture = session.capture
+        let dictation = session.dictation
+        let destination = session.destination
+        session.audioCapture.stop()
         deactivateAudioSession()
 
-        dictationProcessingTask = Task(priority: .userInitiated) { @MainActor [self] in
+        dictationPhase = .processing(Task(priority: .userInitiated) { @MainActor [self] in
             async let originalSealed: Void = dictationLibrary.finishOriginal(capture)
             var recording: DictationRecording<String>?
             var messages: [String] = []
             defer {
-                isDictationProcessing = false
-                dictationProcessingTask = nil
-                libraryAccountMonitor?.cancel()
-                libraryAccountMonitor = nil
+                dictationPhase = .idle
+                session.accountMonitor?.cancel()
             }
             do {
-                do { recording = try await writer.finish() }
+                do { recording = try await session.writer.finish() }
                 catch {
                     if let incomplete = error as? IncompleteDictationRecording<String> { recording = incomplete.recording }
                     else if dictation == nil { throw error }
                 }
-                if case .failed(let error) = ending { throw error }
+                if ending == .accountChanged { throw DictationLibraryError.accountChanged }
                 try Task.checkCancellation()
                 let output: AgenTTYDictationOutput
                 if let dictation {
@@ -365,9 +371,9 @@ final class TerminalInputRouter {
                     capture, text: output.text, kind: output.kind, model: output.model,
                     contextWasUsed: output.contextWasUsed
                 )
-                guard generation == dictationGeneration else { throw DictationLibraryError.accountChanged }
+                guard !Task.isCancelled else { throw DictationLibraryError.accountChanged }
                 let text = output.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty, await destination?.insert(text) != true, generation == dictationGeneration {
+                if !text.isEmpty, await destination?.insert(text) != true, !Task.isCancelled {
                     dictationAlert = .manualPaste(text)
                 }
             } catch {
@@ -389,15 +395,23 @@ final class TerminalInputRouter {
             }
             await originalSealed
             if !messages.isEmpty { dictationAlert = .failed(messages.joined(separator: "\n\n")) }
-            if let recording { try? await store.discard(recording) }
-        }
+            if let recording { try? await session.store.discard(recording) }
+        })
     }
 
-    private func startDictation(destination: TerminalBridge.DictationDestination?) async {
+    private var isDictationStopRequested: Bool {
+        if case .arming(stopRequested: true) = dictationPhase { true } else { false }
+    }
+
+    private func armDictation(destination: TerminalBridge.DictationDestination?) async {
         let permissionWasDenied = audioSessionBoundary.recordPermission == .denied
         guard await ensureMicrophonePermission() else {
-            isDictationArming = false
+            dictationPhase = .idle
             if permissionWasDenied { dictationAlert = .microphoneAccessOff }
+            return
+        }
+        guard !isDictationStopRequested else {
+            dictationPhase = .idle
             return
         }
         var capture: AgenTTYDictationLibrary.Capture?
@@ -433,46 +447,60 @@ final class TerminalInputRouter {
             let audioCapture = makeAudioCapture(dictation?.sampleRate ?? 16_000)
             let providerSession = dictation
             let originalWriter = preparedCapture.writer
+            guard !isDictationStopRequested else { throw CancellationError() }
             try originalWriter?.configure(format: audioCapture.inputFormat)
             try audioCapture.start(originalAudioInput: { buffer in originalWriter?.append(buffer) }) { data in
                 providerWriter.append(data)
                 providerSession?.append(data)
             }
-            realtimeAudioCapture = audioCapture
-            realtimeDictation = dictation
-            realtimeRecordingWriter = providerWriter
-            activeDictationCapture = (preparedCapture, destination)
+            var accountMonitor: Task<Void, Never>?
             if let accountEvents, let accountFence = preparedCapture.accountFence {
-                libraryAccountMonitor = Task { @MainActor [weak self] in
+                accountMonitor = Task { @MainActor [weak self] in
                     var fence = accountFence
                     for await session in accountEvents {
                         guard !Task.isCancelled else { break }
                         if !fence.admits(session) {
-                            guard let self else { break }
-                            dictationGeneration = UUID()
-                            if isDictationProcessing { dictationProcessingTask?.cancel() }
-                            else { beginStoppingDictation(.failed(DictationLibraryError.accountChanged)) }
+                            self?.endDictationForAccountChange()
                             break
                         }
                     }
                 }
             }
-            shouldMaintainDictationRecording = true
-            pausedForDictationRouteLoss = false
-            isDictationRecording = true
+            dictationPhase = .recording(
+                DictationSession(
+                    audioCapture: audioCapture,
+                    dictation: dictation,
+                    writer: providerWriter,
+                    store: store,
+                    capture: preparedCapture,
+                    destination: destination,
+                    accountMonitor: accountMonitor
+                ),
+                pause: nil
+            )
         } catch {
             await dictation?.cancel()
             if let capture {
                 await dictationLibrary.finishOriginal(capture)
-                await dictationLibrary.record(capture, text: String(reflecting: type(of: error)), kind: .failure, model: capture.backend.libraryIdentifier, contextWasUsed: false)
+                await dictationLibrary.record(capture, text: error is CancellationError ? "cancelled" : String(reflecting: type(of: error)), kind: .failure, model: capture.backend.libraryIdentifier, contextWasUsed: false)
             }
             if let writer { try? await writer.discard() }
-            dictationAlert = .failed(AgenTTYDictationErrorPresentation.message(
-                for: error, hasLifetimeAccess: lifetimeAccessController?.hasLifetimeAccess == true, now: Date()
-            ))
+            if !(error is CancellationError) {
+                dictationAlert = .failed(AgenTTYDictationErrorPresentation.message(
+                    for: error, hasLifetimeAccess: lifetimeAccessController?.hasLifetimeAccess == true, now: Date()
+                ))
+            }
             deactivateAudioSession()
+            dictationPhase = .idle
         }
-        isDictationArming = false
+    }
+
+    private func endDictationForAccountChange() {
+        if case .processing(let task) = dictationPhase {
+            task.cancel()
+        } else {
+            finishDictation(.accountChanged)
+        }
     }
 
     private func ensureMicrophonePermission() async -> Bool {
@@ -535,24 +563,21 @@ final class TerminalInputRouter {
 
         switch payload.type {
         case .began:
-            guard shouldMaintainDictationRecording else { return }
-            pauseDictationRecordingIfNeeded(context: "audio-session interruption")
+            pauseDictation(for: .interruption)
         case .ended:
-            guard shouldMaintainDictationRecording else { return }
             guard payload.options.contains(.shouldResume) else {
                 EsmaLog.terminal.notice("dictation interruption ended without shouldResume; transcribing what was recorded")
-                beginStoppingDictation(.completed)
+                finishDictation(.completed)
                 return
             }
 
-            resumeDictationRecordingIfNeeded(context: "interruption")
+            resumeDictation()
         @unknown default:
             break
         }
     }
 
     private func handleDictationAudioRouteChange(_ payload: DictationRouteChangePayload?) {
-        guard shouldMaintainDictationRecording else { return }
         guard let payload else {
             EsmaLog.terminal.error("dictation route-change payload missing required fields")
             return
@@ -560,70 +585,33 @@ final class TerminalInputRouter {
 
         switch payload.reason {
         case .oldDeviceUnavailable, .noSuitableRouteForCategory:
-            if pauseDictationRecordingIfNeeded(context: "route change") {
-                pausedForDictationRouteLoss = true
-                EsmaLog.terminal.notice(
-                    "dictation route became unavailable: \(payload.reason.rawValue, privacy: .public)"
-                )
-            }
+            pauseDictation(for: .routeLoss)
         default:
             break
         }
 
-        if pausedForDictationRouteLoss, audioSessionBoundary.isInputAvailable {
-            resumeDictationRecordingIfNeeded(context: "route change")
+        if case .recording(_, pause: .some(.routeLoss)) = dictationPhase, audioSessionBoundary.isInputAvailable {
+            resumeDictation()
         }
     }
 
-    @discardableResult
-    private func pauseDictationRecordingIfNeeded(context: String) -> Bool {
-        if let realtimeAudioCapture, realtimeAudioCapture.isRecording {
-            realtimeAudioCapture.pause()
-            EsmaLog.terminal.notice("dictation paused due to \(context, privacy: .public)")
-            return true
-        }
-        return false
+    private func pauseDictation(for cause: DictationPause) {
+        guard case .recording(let session, pause: .none) = dictationPhase else { return }
+        session.audioCapture.pause()
+        dictationPhase = .recording(session, pause: cause)
+        EsmaLog.terminal.notice("dictation paused cause=\(String(describing: cause), privacy: .public)")
     }
 
-    private func resumeDictationRecordingIfNeeded(context: String) {
-        guard shouldMaintainDictationRecording else { return }
-        if realtimeAudioCapture?.isRecording == true {
-            pausedForDictationRouteLoss = false
-            return
-        }
-
+    private func resumeDictation() {
+        guard case .recording(let session, pause: .some(let cause)) = dictationPhase else { return }
         do {
             try audioSessionBoundary.activateForResume()
-            if let realtimeAudioCapture {
-                try realtimeAudioCapture.resume()
-            } else {
-                return
-            }
-
-            guard realtimeAudioCapture?.isRecording == true else {
-                throw DictationRecordingError.failedToResume
-            }
-
-            pausedForDictationRouteLoss = false
-            isDictationRecording = true
-            EsmaLog.terminal.notice("dictation resumed after \(context, privacy: .public)")
+            try session.audioCapture.resume()
+            dictationPhase = .recording(session, pause: nil)
+            EsmaLog.terminal.notice("dictation resumed cause=\(String(describing: cause), privacy: .public)")
         } catch {
-            shouldMaintainDictationRecording = false
-            pausedForDictationRouteLoss = false
-            isDictationRecording = false
-            EsmaLog.terminal.error("dictation resume failed after \(context, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            beginStoppingDictation(.failed(error))
-        }
-    }
-
-    private enum DictationRecordingError: LocalizedError {
-        case failedToResume
-
-        var errorDescription: String? {
-            switch self {
-            case .failedToResume:
-                "failed to resume dictation recorder"
-            }
+            EsmaLog.terminal.error("dictation resume failed; transcribing what was recorded: \(error.localizedDescription, privacy: .public)")
+            finishDictation(.completed)
         }
     }
 }

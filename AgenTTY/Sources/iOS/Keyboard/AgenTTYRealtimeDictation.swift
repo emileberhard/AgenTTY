@@ -139,7 +139,6 @@ nonisolated enum AgenTTYRealtimeDictation {
 
 @MainActor
 protocol DictationAudioCapture: AnyObject {
-    var isRecording: Bool { get }
     var inputFormat: AVAudioFormat { get }
     func start(
         originalAudioInput: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
