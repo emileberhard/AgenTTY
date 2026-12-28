@@ -253,6 +253,8 @@ All shared sheet components live in `SheetPresentationComponents.swift`. **Alway
 | `SheetDetailMode<T>` | `.add` / `.edit(T)` enum with `isAdd` and `existing` helpers. |
 | `SheetPresentation` | `@Observable` app-level booleans: `showSettings`, `showTips`, `showHosts`, `showSSHKeys`, `showThemes`. |
 | `esmaTermSheetBackground()` | Dimmed terminal background for `.presentationBackground`. Use on every sheet. |
+| `SheetIconTile` | Coloured leading icon of a sheet list row, one size everywhere. |
+| `SheetDisclosureChevron` | Trailing chevron of a row that opens a detail screen. |
 | `SheetFormFieldRow<Field>` | Standard labeled text-field row for `List` forms. |
 | `SheetPickerRow<SelectionValue>` | Standard labeled picker row for `List` forms. |
 | `SheetDestructiveActionButton` | Red glass delete button. Use in detail views at `.large` detent. |

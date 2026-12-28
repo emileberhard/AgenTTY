@@ -145,11 +145,7 @@ private struct TerminalTipRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
-            Image(systemName: tip.icon)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(AppTheme.darkModePrimaryText)
-                .frame(width: 28, height: 28)
-                .background(tip.iconTint.gradient, in: .rect(cornerRadius: 8))
+            SheetIconTile(systemName: tip.icon, tint: tip.iconTint)
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {

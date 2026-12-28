@@ -144,11 +144,7 @@ private struct SSHKeyCardRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: "key.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(AppTheme.darkModePrimaryText)
-                .frame(width: 32, height: 32)
-                .background((hasMaterial ? Color.orange : Color.gray).gradient, in: .rect(cornerRadius: 8))
+            SheetIconTile(systemName: "key.fill", tint: hasMaterial ? .orange : .gray)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(sshKey.name)

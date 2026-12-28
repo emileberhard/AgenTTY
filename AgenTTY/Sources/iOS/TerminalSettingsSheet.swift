@@ -460,11 +460,7 @@ struct TerminalSettingsRow<TrailingContent: View>: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(AppTheme.darkModePrimaryText)
-                .frame(width: 26, height: 26)
-                .background(iconTint.gradient, in: .rect(cornerRadius: 6))
+            SheetIconTile(systemName: icon, tint: iconTint)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)

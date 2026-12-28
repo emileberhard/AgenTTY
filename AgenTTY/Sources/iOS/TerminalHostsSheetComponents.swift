@@ -171,21 +171,13 @@ struct HostCardRow: View {
         }
     }
 
-    private var hostAccentColor: Color {
-        isActive ? .green : .teal
-    }
-
     private var endpointSummary: String {
         "\(host.username)@\(host.address):\(host.port)"
     }
 
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: "server.rack")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(AppTheme.darkModePrimaryText)
-                .frame(width: 32, height: 32)
-                .background(hostAccentColor.gradient, in: .rect(cornerRadius: 8))
+            SheetIconTile(systemName: "server.rack", tint: isActive ? .green : .teal)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .center, spacing: 6) {
@@ -217,9 +209,7 @@ struct HostCardRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Image(systemName: "chevron.right")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(AppTheme.secondaryText.opacity(0.8))
+            SheetDisclosureChevron()
         }
         .padding(.vertical, 4)
         .contentShape(.rect)
@@ -235,11 +225,7 @@ struct NotificationIssueRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: "bell.slash")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(AppTheme.darkModePrimaryText)
-                .frame(width: 32, height: 32)
-                .background(Color.orange.gradient, in: .rect(cornerRadius: 8))
+            SheetIconTile(systemName: "bell.slash", tint: .orange)
 
             Text(title)
                 .font(.subheadline.weight(.semibold))

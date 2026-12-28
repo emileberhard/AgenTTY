@@ -96,6 +96,32 @@ private struct SheetDestructiveAlertModifier: ViewModifier {
     }
 }
 
+// MARK: - Shared sheet row ornaments
+
+@safe
+struct SheetIconTile: View {
+    let systemName: String
+    let tint: Color
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(AppTheme.darkModePrimaryText)
+            .frame(width: 30, height: 30)
+            .background(tint.gradient, in: .rect(cornerRadius: 8))
+            .accessibilityHidden(true)
+    }
+}
+
+struct SheetDisclosureChevron: View {
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(AppTheme.secondaryText)
+            .accessibilityHidden(true)
+    }
+}
+
 // MARK: - Shared sheet form field row
 
 @safe
