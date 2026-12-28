@@ -11,7 +11,7 @@ use reqwest::{Body, Client, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::config::{DictationLimits, Settings};
+use crate::config::{AdmissionPolicy, Settings};
 use crate::storage::current_epoch_seconds;
 
 pub const AZURE_SPEECH_API_VERSION: &str = "2025-10-15";
@@ -289,7 +289,7 @@ impl DictationTier {
         }
     }
 
-    pub fn monthly_seconds(self, limits: &DictationLimits) -> i64 {
+    pub fn monthly_seconds(self, limits: &AdmissionPolicy) -> i64 {
         match self {
             Self::Free => limits.free_monthly_seconds,
             Self::Lifetime => limits.lifetime_monthly_seconds,

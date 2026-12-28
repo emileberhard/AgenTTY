@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use agentty_backend::apns::{ApnsPushRequest, PushSendSuccess, PushSender};
-use agentty_backend::config::DictationLimits;
+use agentty_backend::config::AdmissionPolicy;
 use agentty_backend::create_test_app;
 use agentty_backend::dictation::{
     DictationTier, SpeechResponse, SpeechUpload, SpeechUpstream, SpeechUpstreamUnavailable,
@@ -73,7 +73,7 @@ async fn open_database() -> Database {
     Database::open(":memory:".into()).await.unwrap()
 }
 
-fn app(database: Database, limits: DictationLimits) -> Router {
+fn app(database: Database, limits: AdmissionPolicy) -> Router {
     create_test_app(
         database,
         Arc::new(NoPush),
@@ -104,7 +104,7 @@ async fn post(app: &Router, path: &str, body: &Value) -> (StatusCode, Value) {
 #[tokio::test]
 async fn pairing_and_relay_routes_honor_client_fixtures() {
     let database = open_database().await;
-    let app = app(database.clone(), DictationLimits::default());
+    let app = app(database.clone(), AdmissionPolicy::default());
 
     let (status, _) = post(
         &app,
@@ -243,7 +243,7 @@ async fn pairing_and_relay_routes_honor_client_fixtures() {
 
     let strict = self::app(
         database,
-        DictationLimits {
+        AdmissionPolicy {
             require_verified_devices: true,
             ..Default::default()
         },

@@ -6,11 +6,10 @@ use std::{fs, io};
 
 use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension, params};
-use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 use tokio_rusqlite::Connection;
 
-use crate::config::DictationLimits;
+use crate::config::AdmissionPolicy;
+use crate::credentials::{hash_text, secrets_match};
 use crate::dictation::{
     DictationGrant, DictationQuotaExceeded, DictationSubject, DictationTier, DictationWindows,
 };
@@ -364,7 +363,7 @@ impl Database {
     pub async fn relay_bandwidth_available(
         &self,
         device_id: String,
-        limits: DictationLimits,
+        limits: AdmissionPolicy,
     ) -> Result<bool> {
         self.connection
             .call(move |connection| {
@@ -378,7 +377,7 @@ impl Database {
         &self,
         session: String,
         bytes: usize,
-        limits: DictationLimits,
+        limits: AdmissionPolicy,
     ) -> Result<bool> {
         self.connection
             .call(move |connection| {
@@ -421,12 +420,7 @@ impl Database {
                     .optional()?;
 
                 if let Some(stored_hash) = stored_hash {
-                    if stored_hash
-                        .as_bytes()
-                        .ct_eq(device_secret_hash.as_bytes())
-                        .unwrap_u8()
-                        != 1
-                    {
+                    if !secrets_match(&stored_hash, &device_secret_hash) {
                         return Ok(false);
                     }
 
@@ -499,11 +493,7 @@ impl Database {
                     .optional()?;
 
                 if let Some(stored_hash) = stored_hash {
-                    if stored_hash
-                        .as_bytes()
-                        .ct_eq(device_secret_hash.as_bytes())
-                        .unwrap_u8()
-                        != 1
+                    if !secrets_match(&stored_hash, &device_secret_hash)
                     {
                         return Ok(false);
                     }
@@ -610,12 +600,7 @@ impl Database {
                         return Ok(None);
                     };
 
-                    if stored_hash
-                        .as_bytes()
-                        .ct_eq(device_secret_hash.as_bytes())
-                        .unwrap_u8()
-                        != 1
-                    {
+                    if !secrets_match(&stored_hash, &device_secret_hash) {
                         return Ok(None);
                     }
 
@@ -940,12 +925,7 @@ impl Database {
                         return Ok(HostPairingSessionLookupResult::NotFound);
                     };
 
-                    if stored_host_token_hash
-                        .as_bytes()
-                        .ct_eq(host_token_hash.as_bytes())
-                        .unwrap_u8()
-                        != 1
-                    {
+                    if !secrets_match(&stored_host_token_hash, &host_token_hash) {
                         return Ok(HostPairingSessionLookupResult::InvalidHostToken);
                     }
 
@@ -1018,12 +998,7 @@ impl Database {
                         return Ok(CompletePairingSessionResult::NotFound);
                     };
 
-                    if stored_host_token_hash
-                        .as_bytes()
-                        .ct_eq(host_token_hash.as_bytes())
-                        .unwrap_u8()
-                        != 1
-                    {
+                    if !secrets_match(&stored_host_token_hash, &host_token_hash) {
                         return Ok(CompletePairingSessionResult::InvalidHostToken);
                     }
 
@@ -1119,12 +1094,7 @@ impl Database {
                         return Ok(None);
                     };
 
-                    if stored_host_token_hash
-                        .as_bytes()
-                        .ct_eq(host_token_hash.as_bytes())
-                        .unwrap_u8()
-                        != 1
-                    {
+                    if !secrets_match(&stored_host_token_hash, &host_token_hash) {
                         return Ok(None);
                     }
                     if status != PairingSessionStatus::Claimed {
@@ -1248,7 +1218,7 @@ impl Database {
                             _ => None,
                         };
                         let proven = match (proof_hash, &existing_connector_secret) {
-                            (Some(expected), Some(secret)) => expected.as_bytes().ct_eq(hash_text(secret).as_bytes()).unwrap_u8() == 1,
+                            (Some(expected), Some(secret)) => secrets_match(&expected, &hash_text(secret)),
                             _ => false,
                         };
                         if require_existing_host_proof && !existing_grant && !proven { return Ok(None); }
@@ -1375,12 +1345,7 @@ impl Database {
                     let Some((relay_host_id, stored_secret_hash)) = row else {
                         return Ok(None);
                     };
-                    if stored_secret_hash
-                        .as_bytes()
-                        .ct_eq(connector_secret_hash.as_bytes())
-                        .unwrap_u8()
-                        != 1
-                    {
+                    if !secrets_match(&stored_secret_hash, &connector_secret_hash) {
                         return Ok(None);
                     }
 
@@ -1456,10 +1421,10 @@ impl Database {
 
     pub async fn consume_relay_attach_token(
         &self,
-        token: String,
+        token: &str,
         kind: RelayTokenKind,
     ) -> Result<Option<RelayAttachTokenRecord>> {
-        let token_hash = hash_text(&token);
+        let token_hash = hash_text(token);
         let kind_name = kind.as_str().to_owned();
         let now = current_epoch_seconds();
 
@@ -1671,9 +1636,9 @@ impl Database {
 
     pub async fn dictation_authorization(
         &self,
-        token: String,
+        token: &str,
     ) -> Result<Option<(DeviceRecord, Option<(String, DictationTier)>)>> {
-        let token_hash = hash_text(&token);
+        let token_hash = hash_text(token);
         let now = current_epoch_seconds();
         self.connection.call(move |connection| {
             connection.query_row("SELECT d.device_id, d.apns_token, d.bundle_id, d.push_environment, s.dictation_identity, s.dictation_tier FROM relay_sessions s JOIN devices d ON d.device_id = s.device_id WHERE s.relay_token_hash = ? AND s.expires_at_epoch_seconds > ? AND s.scope IN ('legacy', 'dictation')", params![token_hash, now], |row| {
@@ -1879,7 +1844,7 @@ impl Database {
     pub async fn reserve_dictation(
         &self,
         subject: DictationSubject,
-        limits: DictationLimits,
+        limits: AdmissionPolicy,
         windows: DictationWindows,
         minimum_seconds: i64,
         preferred_seconds: i64,
@@ -2361,11 +2326,7 @@ fn authenticate_device(
         return Ok(false);
     };
 
-    Ok(stored_hash
-        .as_bytes()
-        .ct_eq(device_secret_hash.as_bytes())
-        .unwrap_u8()
-        == 1)
+    Ok(secrets_match(&stored_hash, &device_secret_hash))
 }
 
 fn delete_expired_relay_sessions(
@@ -2383,7 +2344,7 @@ fn charge_relay_device_bandwidth(
     connection: &mut rusqlite::Connection,
     device_id: &str,
     bytes: usize,
-    limits: &DictationLimits,
+    limits: &AdmissionPolicy,
 ) -> rusqlite::Result<bool> {
     let day = current_epoch_seconds() / 86400;
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -2391,9 +2352,7 @@ fn charge_relay_device_bandwidth(
     let Some((identity, secret_hash)) = admitted else {
         return Ok(false);
     };
-    let trusted = limits.trusted_devices.iter().any(|(id, hash)| {
-        id == device_id && hash.as_bytes().ct_eq(secret_hash.as_bytes()).unwrap_u8() == 1
-    });
+    let trusted = limits.trusts_device(device_id, &secret_hash);
     let subject = identity.as_deref().unwrap_or(device_id);
     let mut subjects = vec![
         ("operator".to_owned(), limits.relay_daily_bytes),
@@ -2645,12 +2604,6 @@ pub(crate) fn current_epoch_seconds() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or_default()
-}
-
-pub(crate) fn hash_text(value: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(value.as_bytes());
-    hex::encode(hasher.finalize())
 }
 
 fn is_unique_constraint(error: &rusqlite::Error) -> bool {

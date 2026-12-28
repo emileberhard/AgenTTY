@@ -12,7 +12,7 @@ use tower::ServiceExt;
 use agentty_backend::AppState;
 use agentty_backend::api::build_router;
 use agentty_backend::apns::{ApnsPushRequest, PushSendSuccess, PushSender};
-use agentty_backend::config::DictationLimits;
+use agentty_backend::config::AdmissionPolicy;
 use agentty_backend::config::{AnalyticsAlertSettings, InternalCaller, InternalClientSettings};
 use agentty_backend::create_test_app;
 use agentty_backend::dictation::{
@@ -3351,7 +3351,7 @@ async fn make_app(internal_clients: Vec<InternalClientSettings>) -> (axum::Route
 
 async fn make_app_with_speech(
     speech: FakeSpeechUpstream,
-    limits: DictationLimits,
+    limits: AdmissionPolicy,
 ) -> (axum::Router, Database, TempPath) {
     let database_path = temporary_database_path();
     let database = Database::open(database_path.to_path_buf()).await.unwrap();
@@ -3694,7 +3694,7 @@ async fn ledger_and_operator_budgets_survive_new_devices_and_restarts() {
         );
     }
     let windows = DictationWindows::at(1_790_000_000);
-    let limits = DictationLimits {
+    let limits = AdmissionPolicy {
         weekly_seconds: 2000,
         legacy_weekly_seconds: 50,
         ..Default::default()
@@ -3898,7 +3898,7 @@ async fn host_identity_alone_cannot_replace_a_connector_but_host_possession_can(
         .await
         .unwrap()
         .unwrap();
-    let limits = DictationLimits {
+    let limits = AdmissionPolicy {
         relay_daily_bytes: 100,
         relay_device_daily_bytes: 10,
         relay_legacy_daily_bytes: 5,
@@ -3943,8 +3943,8 @@ async fn pairing_session_creation_is_limited_after_sixty_requests() {
     assert_eq!(response_json(response).await["code"], "relay_request_limit");
 }
 
-fn test_limits() -> DictationLimits {
-    DictationLimits {
+fn test_limits() -> AdmissionPolicy {
+    AdmissionPolicy {
         trusted_devices: [
             ("device-1", "secret-1"),
             ("device-2", "secret-2"),
@@ -3985,7 +3985,7 @@ async fn legacy_onboarding_remains_available_until_operator_enables_verified_adm
         Arc::new(FakePushSender::default()),
         Arc::new(FakeSpeechUpstream::default()),
         vec![],
-        DictationLimits {
+        AdmissionPolicy {
             require_verified_devices: true,
             ..Default::default()
         },
@@ -4024,7 +4024,7 @@ async fn concurrent_connections_cannot_double_spend_a_dictation_allowance() {
 async fn daily_operator_spend_is_shared_and_not_refunded_with_the_personal_quota() {
     let path = temporary_database_path();
     let first = Database::open(path.to_path_buf()).await.unwrap();
-    let limits = DictationLimits {
+    let limits = AdmissionPolicy {
         daily_seconds: 100,
         ..Default::default()
     };
@@ -4079,7 +4079,7 @@ async fn strict_admission_allows_an_existing_legacy_device_to_present_its_store_
         Arc::new(FakePushSender::default()),
         Arc::new(FakeSpeechUpstream::default()),
         vec![],
-        DictationLimits {
+        AdmissionPolicy {
             require_verified_devices: true,
             app_apple_id: 42,
             ..Default::default()
@@ -4102,7 +4102,7 @@ async fn a_trusted_device_id_without_the_matching_credential_stays_in_the_legacy
         Arc::new(FakePushSender::default()),
         Arc::new(speech.clone()),
         vec![],
-        DictationLimits {
+        AdmissionPolicy {
             legacy_weekly_seconds: 0,
             trusted_devices: vec![("device-1".to_owned(), "0".repeat(64))],
             ..Default::default()
@@ -4332,7 +4332,7 @@ async fn progressive_relay_charges_only_audio_reserved_before_rejection() {
 #[tokio::test]
 async fn progressive_relay_stops_at_the_monthly_allowance_of_each_tier() {
     let speech = FakeSpeechUpstream::default();
-    let limits = DictationLimits {
+    let limits = AdmissionPolicy {
         free_monthly_seconds: 40,
         lifetime_monthly_seconds: 100,
         ..test_limits()

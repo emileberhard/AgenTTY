@@ -10,14 +10,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
-use subtle::ConstantTimeEq;
 use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval};
 
 use crate::AppState;
 use crate::apns::{ApnsPushRequest, PushSendSuccess, PushSender};
 use crate::build_info;
-use crate::config::InternalClientSettings;
+use crate::config::InternalCaller;
+use crate::credentials::{bearer_token, hash_text, internal_client, secrets_match};
 use crate::dictation::{
     AudioStream, Definition, DictationSubject, DictationTier, DictationWindows,
     STREAM_BYTES_PER_SECOND, SpeechResponse, SpeechUpload, SpeechUpstreamUnavailable,
@@ -44,7 +44,7 @@ use crate::relay_tokens::RelayTokenKind;
 use crate::storage::{
     AnalyticsDeviceContextRecord, AnalyticsEventRecord, AnalyticsIngestFailureRecord,
     AnalyticsIssueCandidate, CompletePairingSessionResult, HostPairingSessionLookupResult,
-    current_epoch_seconds, hash_text,
+    current_epoch_seconds,
 };
 
 // The relay receives dictation audio as base64-encoded JSON, so the request
@@ -282,7 +282,7 @@ async fn issue_dictation_session(
         request.device_secret.as_str(),
     )
     .await?;
-    let limits = &state.admission.dictation_limits;
+    let limits = &state.admission.policy;
     let app_id = limits.app_apple_id;
     if app_id == 0 {
         return Err(ApiError::forbidden(
@@ -819,7 +819,7 @@ async fn register_connector(
             request
                 .existing_connector_secret
                 .map(|value| value.into_inner()),
-            state.admission.dictation_limits.require_host_adoption_proof,
+            state.admission.policy.require_host_adoption_proof,
         )
         .await?
     else {
@@ -917,7 +917,7 @@ async fn create_ssh_relay_session(
         .database
         .relay_bandwidth_available(
             request.device_id.as_str().to_owned(),
-            state.admission.dictation_limits.clone(),
+            state.admission.policy.clone(),
         )
         .await?
     {
@@ -1041,7 +1041,10 @@ async fn connector_control_websocket(
         .unwrap_or(false);
     let Some(token) = state
         .database
-        .consume_relay_attach_token(bearer_token(&headers)?, RelayTokenKind::ConnectorControl)
+        .consume_relay_attach_token(
+            required_bearer_token(&headers)?,
+            RelayTokenKind::ConnectorControl,
+        )
         .await?
     else {
         return Err(ApiError::unauthorized("Invalid relay websocket token."));
@@ -1110,7 +1113,7 @@ async fn relay_session_websocket(
     let ws = ws.max_message_size(64 * 1024).max_frame_size(64 * 1024);
     let token = state
         .database
-        .consume_relay_attach_token(bearer_token(&headers)?, token_kind)
+        .consume_relay_attach_token(required_bearer_token(&headers)?, token_kind)
         .await?;
     if token.and_then(|token| token.relay_session_id).as_ref() != Some(&relay_session_id) {
         return Err(ApiError::unauthorized("Invalid relay websocket token."));
@@ -1161,8 +1164,8 @@ async fn notify(
     headers: HeaderMap,
     Json(request): Json<NotifyRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let relay_token = bearer_token(&headers)?;
-    let device = authenticate_relay_token(&state, &relay_token).await?;
+    let relay_token = required_bearer_token(&headers)?;
+    let device = authenticate_relay_token(&state, relay_token).await?;
 
     if device.apns_token.is_empty() {
         tracing::warn!(
@@ -1184,7 +1187,7 @@ async fn notify(
         log_value(request.source.as_str()),
         request.body.as_str().chars().count(),
         option_display(request.tmux_window_id),
-        token_tail(&relay_token),
+        token_tail(relay_token),
     );
 
     let send_request = ApnsPushRequest::agentty_notification(device, request);
@@ -1198,10 +1201,10 @@ async fn dictation_transcription(
     headers: HeaderMap,
     Json(request): Json<DictationTranscriptionRequest>,
 ) -> Result<Json<DictationTranscriptionResponse>, ApiError> {
-    let relay_token = bearer_token(&headers)?;
+    let relay_token = required_bearer_token(&headers)?;
     let (device, dictation) = state
         .database
-        .dictation_authorization(relay_token.clone())
+        .dictation_authorization(relay_token)
         .await?
         .ok_or_else(|| ApiError::unauthorized("Invalid dictation token."))?;
     if device.bundle_id != MAIN_BUNDLE_ID {
@@ -1225,7 +1228,7 @@ async fn dictation_transcription(
         ));
     }
     authorize_device(&state, &device.device_id).await?;
-    let limits = &state.admission.dictation_limits;
+    let limits = &state.admission.policy;
     let subject = match dictation {
         Some((hash, tier)) => DictationSubject::Ledger {
             hash,
@@ -1311,7 +1314,7 @@ async fn dictation_transcription(
         log_value(&device.device_id),
         seconds,
         grant.remaining_seconds,
-        token_tail(&relay_token),
+        token_tail(relay_token),
     );
     Ok(Json(DictationTranscriptionResponse {
         text,
@@ -1406,7 +1409,7 @@ fn stream_audio(receiver: mpsc::Receiver<StreamChunk>) -> AudioStream {
 
 struct StreamMeter {
     database: crate::storage::Database,
-    limits: crate::config::DictationLimits,
+    limits: crate::config::AdmissionPolicy,
     subject: DictationSubject,
     windows: DictationWindows,
     reserved_seconds: i64,
@@ -1509,7 +1512,7 @@ async fn relay_dictation_stream(
     request: Request,
 ) -> Result<Response, StreamRejection> {
     let deadline = tokio::time::Instant::now() + DICTATION_STREAM_DEADLINE;
-    let token = bearer_token(&headers).map_err(|_| StreamRejection::Unauthorized)?;
+    let token = bearer_token(&headers).ok_or(StreamRejection::Unauthorized)?;
     let (device, dictation) = state
         .database
         .dictation_authorization(token)
@@ -1525,7 +1528,7 @@ async fn relay_dictation_stream(
             ApiError::ResourceLimit { .. } => StreamRejection::Busy,
             _ => StreamRejection::VerificationRequired,
         })?;
-    let limits = state.admission.dictation_limits.clone();
+    let limits = state.admission.policy.clone();
     let (hash, tier) = match dictation {
         Some(dictation) => dictation,
         None => (
@@ -1773,18 +1776,9 @@ async fn trusted_dictation_identity(
     };
     let trusted = state
         .admission
-        .dictation_limits
-        .trusted_devices
-        .iter()
-        .any(|(id, expected)| {
-            id == device_id
-                && expected
-                    .as_bytes()
-                    .ct_eq(secret_hash.as_bytes())
-                    .unwrap_u8()
-                    == 1
-        });
-    Ok(trusted.then(|| crate::storage::hash_text(&format!("trusted:{device_id}"))))
+        .policy
+        .trusts_device(device_id, &secret_hash);
+    Ok(trusted.then(|| hash_text(&format!("trusted:{device_id}"))))
 }
 
 async fn internal_alert(
@@ -1793,22 +1787,12 @@ async fn internal_alert(
     Json(request): Json<InternalAlertRequest>,
 ) -> Result<Json<BrokerSendResponse>, ApiError> {
     request.validate()?;
-    let caller = authenticate_internal_caller(&state, &headers, PushType::Alert)?;
-
-    if !caller.caller.allows_topic(request.topic.as_str()) {
-        tracing::warn!(
-            "agentty_backend internal_alert_rejected caller={} topic={} reason=disallowed_topic",
-            caller.caller.as_str(),
-            log_value(request.topic.as_str()),
-        );
-        return Err(ApiError::forbidden(
-            "Caller not allowed to send to this topic.",
-        ));
-    }
+    let caller =
+        authorize_internal_push(&state, &headers, PushType::Alert, request.topic.as_str())?;
 
     tracing::info!(
         "agentty_backend internal_alert_received caller={} topic={} env={} body_len={} mutable_content={} collapse_id={} device_token_tail={}",
-        caller.caller.as_str(),
+        caller.as_str(),
         log_value(request.topic.as_str()),
         request.push_environment.as_str(),
         request.body.as_str().chars().count(),
@@ -1823,7 +1807,7 @@ async fn internal_alert(
 
     let result = send_and_wrap_response(
         &state.push_sender,
-        ApnsPushRequest::internal_alert(caller.caller, request),
+        ApnsPushRequest::internal_alert(caller, request),
     )
     .await?;
 
@@ -1836,23 +1820,17 @@ async fn internal_live_activity(
     Json(request): Json<InternalLiveActivityRequest>,
 ) -> Result<Json<BrokerSendResponse>, ApiError> {
     request.validate()?;
-    let caller = authenticate_internal_caller(&state, &headers, PushType::LiveActivity)?;
-
-    if !caller.caller.allows_topic(request.bundle_id.as_str()) {
-        tracing::warn!(
-            "agentty_backend internal_live_activity_rejected caller={} bundle_id={} reason=disallowed_topic",
-            caller.caller.as_str(),
-            log_value(request.bundle_id.as_str()),
-        );
-        return Err(ApiError::forbidden(
-            "Caller not allowed to send to this topic.",
-        ));
-    }
+    let caller = authorize_internal_push(
+        &state,
+        &headers,
+        PushType::LiveActivity,
+        request.bundle_id.as_str(),
+    )?;
 
     let topic = request.live_activity_topic();
     tracing::info!(
         "agentty_backend internal_live_activity_received caller={} topic={} env={} event={} device_token_tail={}",
-        caller.caller.as_str(),
+        caller.as_str(),
         log_value(&topic),
         request.push_environment.as_str(),
         request.event.as_str(),
@@ -1861,7 +1839,7 @@ async fn internal_live_activity(
 
     let result = send_and_wrap_response(
         &state.push_sender,
-        ApnsPushRequest::internal_live_activity(caller.caller, request),
+        ApnsPushRequest::internal_live_activity(caller, request),
     )
     .await?;
 
@@ -1874,23 +1852,17 @@ async fn internal_location(
     Json(request): Json<InternalLocationRequest>,
 ) -> Result<Json<BrokerSendResponse>, ApiError> {
     request.validate()?;
-    let caller = authenticate_internal_caller(&state, &headers, PushType::Location)?;
-
-    if !caller.caller.allows_topic(request.bundle_id.as_str()) {
-        tracing::warn!(
-            "agentty_backend internal_location_rejected caller={} bundle_id={} reason=disallowed_topic",
-            caller.caller.as_str(),
-            log_value(request.bundle_id.as_str()),
-        );
-        return Err(ApiError::forbidden(
-            "Caller not allowed to send to this topic.",
-        ));
-    }
+    let caller = authorize_internal_push(
+        &state,
+        &headers,
+        PushType::Location,
+        request.bundle_id.as_str(),
+    )?;
 
     let topic = request.topic();
     tracing::info!(
         "agentty_backend internal_location_received caller={} topic={} env={} expiration={} device_token_tail={}",
-        caller.caller.as_str(),
+        caller.as_str(),
         log_value(&topic),
         request.push_environment.as_str(),
         request.expiration,
@@ -1899,7 +1871,7 @@ async fn internal_location(
 
     let result = send_and_wrap_response(
         &state.push_sender,
-        ApnsPushRequest::internal_location(caller.caller, request),
+        ApnsPushRequest::internal_location(caller, request),
     )
     .await?;
 
@@ -1912,22 +1884,14 @@ async fn internal_voip(
     Json(request): Json<InternalVoipRequest>,
 ) -> Result<Json<BrokerSendResponse>, ApiError> {
     request.validate()?;
-    let caller = authenticate_internal_caller(&state, &headers, PushType::Voip)?;
-    if !caller.caller.allows_topic(request.bundle_id.as_str()) {
-        tracing::warn!(
-            caller = caller.caller.as_str(),
-            "internal_voip rejected: disallowed topic"
-        );
-        return Err(ApiError::forbidden(
-            "Caller not allowed to send to this topic.",
-        ));
-    }
-    tracing::info!(caller = caller.caller.as_str(), call_id = %request.call_id,
+    let caller =
+        authorize_internal_push(&state, &headers, PushType::Voip, request.bundle_id.as_str())?;
+    tracing::info!(caller = caller.as_str(), call_id = %request.call_id,
         host_id = %request.host_id, environment = request.push_environment.as_str(),
         "internal_voip received");
     let result = send_and_wrap_response(
         &state.push_sender,
-        ApnsPushRequest::internal_voip(caller.caller, request),
+        ApnsPushRequest::internal_voip(caller, request),
     )
     .await?;
     Ok(Json(result))
@@ -1951,16 +1915,13 @@ async fn send_and_wrap_response(
     })
 }
 
-fn authenticate_internal_caller<'a>(
-    state: &'a AppState,
+fn authorize_internal_push(
+    state: &AppState,
     headers: &HeaderMap,
     push_type: PushType,
-) -> Result<&'a InternalClientSettings, ApiError> {
-    let token = bearer_token(headers)?;
-    let Some(client) = state
-        .internal_clients
-        .iter()
-        .find(|client| client.token.as_bytes().ct_eq(token.as_bytes()).unwrap_u8() == 1)
+    topic: &str,
+) -> Result<InternalCaller, ApiError> {
+    let Some(client) = internal_client(&state.internal_clients, required_bearer_token(headers)?)
     else {
         tracing::warn!(
             "agentty_backend internal_auth_rejected push_type={}",
@@ -1968,34 +1929,35 @@ fn authenticate_internal_caller<'a>(
         );
         return Err(ApiError::unauthorized("Invalid internal broker token."));
     };
+    let caller = client.caller;
 
-    if !client.caller.allows_push_type(push_type) {
+    if !caller.allows_push_type(push_type) {
         tracing::warn!(
             "agentty_backend internal_auth_rejected caller={} push_type={} reason=disallowed_push_type",
-            client.caller.as_str(),
+            caller.as_str(),
             push_type.as_str(),
         );
         return Err(ApiError::forbidden(
             "Caller not allowed to send this push type.",
         ));
     }
+    if !caller.allows_topic(topic) {
+        tracing::warn!(
+            "agentty_backend internal_auth_rejected caller={} push_type={} topic={} reason=disallowed_topic",
+            caller.as_str(),
+            push_type.as_str(),
+            log_value(topic),
+        );
+        return Err(ApiError::forbidden(
+            "Caller not allowed to send to this topic.",
+        ));
+    }
 
-    Ok(client)
+    Ok(caller)
 }
 
-fn bearer_token(headers: &HeaderMap) -> Result<String, ApiError> {
-    let authorization = headers
-        .get("authorization")
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| value.starts_with("Bearer "))
-        .ok_or_else(|| ApiError::unauthorized("Missing bearer token."))?;
-
-    authorization
-        .strip_prefix("Bearer ")
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| ApiError::unauthorized("Missing bearer token."))
+fn required_bearer_token(headers: &HeaderMap) -> Result<&str, ApiError> {
+    bearer_token(headers).ok_or_else(|| ApiError::unauthorized("Missing bearer token."))
 }
 
 async fn registration_admission(
@@ -2009,17 +1971,12 @@ async fn registration_admission(
         .device_admission(device_id.to_owned())
         .await?
     {
-        if stored_hash
-            .as_bytes()
-            .ct_eq(hash_text(secret).as_bytes())
-            .unwrap_u8()
-            != 1
-        {
+        if !secrets_match(&stored_hash, &hash_text(secret)) {
             return Err(ApiError::unauthorized("Invalid device credentials."));
         }
     }
     if let Some(signed) = signed {
-        let app_id = state.admission.dictation_limits.app_apple_id;
+        let app_id = state.admission.policy.app_apple_id;
         if app_id == 0 {
             return Err(ApiError::forbidden(
                 "App Store admission is not configured.",
@@ -2035,17 +1992,8 @@ async fn registration_admission(
     }
     let trusted = state
         .admission
-        .dictation_limits
-        .trusted_devices
-        .iter()
-        .any(|(id, hash)| {
-            id == &device_id.to_ascii_lowercase()
-                && hash
-                    .as_bytes()
-                    .ct_eq(hash_text(secret).as_bytes())
-                    .unwrap_u8()
-                    == 1
-        });
+        .policy
+        .trusts_device(device_id, &hash_text(secret));
     if trusted {
         if !state.admission.admit_device(device_id) {
             return Err(ApiError::ResourceLimit {
@@ -2055,7 +2003,7 @@ async fn registration_admission(
         }
         return Ok(None);
     }
-    if !state.admission.dictation_limits.require_verified_devices {
+    if !state.admission.policy.require_verified_devices {
         return Ok(None);
     }
     authorize_device(state, device_id).await?;
@@ -2075,14 +2023,9 @@ async fn authorize_device(state: &AppState, device_id: &str) -> Result<(), ApiEr
     };
     let trusted = state
         .admission
-        .dictation_limits
-        .trusted_devices
-        .iter()
-        .any(|(id, hash)| {
-            id == &device_id.to_ascii_lowercase()
-                && hash.as_bytes().ct_eq(secret_hash.as_bytes()).unwrap_u8() == 1
-        });
-    if !trusted && identity.is_none() && state.admission.dictation_limits.require_verified_devices {
+        .policy
+        .trusts_device(device_id, &secret_hash);
+    if !trusted && identity.is_none() && state.admission.policy.require_verified_devices {
         return Err(ApiError::CodedForbidden {
             code: "verification_required",
             detail: "This relay requires a verified App Store installation or an operator-authorized device. Please update AgenTTY.",
@@ -2387,7 +2330,7 @@ async fn handle_relay_session_socket(
                     .charge_relay_bandwidth(
                         relay_session_id.clone(),
                         data.len().max(256),
-                        state.admission.dictation_limits.clone(),
+                        state.admission.policy.clone(),
                     )
                     .await
                 {

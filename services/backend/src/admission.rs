@@ -1,7 +1,11 @@
-use crate::{AppState, config::DictationLimits};
+use crate::{
+    AppState,
+    config::AdmissionPolicy,
+    credentials::{bearer_token, internal_client},
+    error::ApiError,
+};
 use axum::{
     extract::{Request, State},
-    http::StatusCode,
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -10,11 +14,10 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 
 pub struct Admission {
-    pub dictation_limits: DictationLimits,
+    pub policy: AdmissionPolicy,
     requests: Semaphore,
     dictation: Semaphore,
     windows: Mutex<[(Instant, u32); 2]>,
@@ -40,28 +43,27 @@ impl Drop for DictationStreamPermit {
 }
 
 impl Admission {
-    pub fn new(limits: DictationLimits) -> Self {
+    pub fn new(policy: AdmissionPolicy) -> Self {
         Self {
             requests: Semaphore::new(32),
             sockets: Arc::new(Semaphore::new(128)),
             dictation_streams: Arc::new(Semaphore::new(32)),
             active_dictation_subjects: Arc::new(Mutex::new(HashSet::new())),
-            dictation: Semaphore::new(limits.concurrency),
-            dictation_limits: limits,
+            dictation: Semaphore::new(policy.dictation_concurrency),
+            policy,
             devices: Mutex::new(HashMap::new()),
             windows: Mutex::new([(Instant::now(), 0); 2]),
         }
     }
 
-    pub fn socket_permit(
-        &self,
-    ) -> Result<tokio::sync::OwnedSemaphorePermit, crate::error::ApiError> {
-        self.sockets.clone().try_acquire_owned().map_err(|_| {
-            crate::error::ApiError::ResourceLimit {
+    pub fn socket_permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+        self.sockets
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ApiError::ResourceLimit {
                 code: "relay_socket_capacity",
                 detail: "Relay socket capacity reached. Please try again shortly.",
-            }
-        })
+            })
     }
 
     pub fn begin_dictation_stream(&self, subject: &str) -> Option<DictationStreamPermit> {
@@ -120,17 +122,8 @@ pub async fn limit(State(state): State<AppState>, request: Request, next: Next) 
     let admission = &state.admission;
     let path = request.uri().path();
     let trusted_internal = path.starts_with("/v1/internal/")
-        && request
-            .headers()
-            .get("authorization")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .is_some_and(|token| {
-                state
-                    .internal_clients
-                    .iter()
-                    .any(|client| client.token.as_bytes().ct_eq(token.as_bytes()).unwrap_u8() == 1)
-            });
+        && bearer_token(request.headers())
+            .is_some_and(|token| internal_client(&state.internal_clients, token).is_some());
     if path == "/healthz" || trusted_internal {
         return next.run(request).await;
     }
@@ -147,32 +140,28 @@ pub async fn limit(State(state): State<AppState>, request: Request, next: Next) 
         if path == crate::api::DICTATION_STREAM_PATH {
             return crate::api::StreamRejection::Busy.into_response();
         }
-        return (StatusCode::TOO_MANY_REQUESTS, axum::Json(serde_json::json!({"code":"relay_request_limit","detail":"Relay request limit reached. Please try again shortly."}))).into_response();
+        return ApiError::ResourceLimit {
+            code: "relay_request_limit",
+            detail: "Relay request limit reached. Please try again shortly.",
+        }
+        .into_response();
     }
     if path == crate::api::DICTATION_STREAM_PATH {
         return next.run(request).await;
     }
     let Ok(_request_permit) = admission.requests.try_acquire() else {
-        return busy();
+        return ApiError::Busy.into_response();
     };
     let _dictation_permit = if path == "/v1/dictation/transcriptions" {
         match admission.dictation.try_acquire() {
             Ok(permit) => Some(permit),
-            Err(_) => return busy(),
+            Err(_) => return ApiError::Busy.into_response(),
         }
     } else {
         None
     };
     match tokio::time::timeout(Duration::from_secs(150), next.run(request)).await {
         Ok(response) => response,
-        Err(_) => (
-            StatusCode::GATEWAY_TIMEOUT,
-            axum::Json(serde_json::json!({"detail":"Relay request timed out."})),
-        )
-            .into_response(),
+        Err(_) => ApiError::TimedOut.into_response(),
     }
-}
-
-fn busy() -> Response {
-    (StatusCode::SERVICE_UNAVAILABLE, axum::Json(serde_json::json!({"code":"relay_busy","detail":"Dictation or relay capacity is busy. Please try again shortly."}))).into_response()
 }

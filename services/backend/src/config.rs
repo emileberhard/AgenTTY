@@ -1,9 +1,13 @@
 use std::env;
+use std::fmt::Display;
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
+use std::str::FromStr;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
-use crate::models::PushType;
+use crate::credentials::secrets_match;
+use crate::models::{PushType, normalize_device_id};
 
 // Remove these legacy aliases after the renamed backend deployment and iOS build are broadly
 // distributed; they only exist to keep the live App Store rollout on the existing backend state.
@@ -23,11 +27,11 @@ pub struct Settings {
     pub public_base_url: String,
     pub internal_clients: Vec<InternalClientSettings>,
     pub analytics_alerts: AnalyticsAlertSettings,
-    pub dictation_limits: DictationLimits,
+    pub admission_policy: AdmissionPolicy,
 }
 
 #[derive(Debug, Clone)]
-pub struct DictationLimits {
+pub struct AdmissionPolicy {
     pub app_apple_id: u64,
     pub weekly_seconds: i64,
     pub daily_seconds: i64,
@@ -35,7 +39,7 @@ pub struct DictationLimits {
     pub require_verified_devices: bool,
     pub require_host_adoption_proof: bool,
     pub relay_legacy_daily_bytes: i64,
-    pub concurrency: usize,
+    pub dictation_concurrency: usize,
     pub trusted_devices: Vec<(String, String)>,
     pub relay_daily_bytes: i64,
     pub relay_device_daily_bytes: i64,
@@ -44,7 +48,7 @@ pub struct DictationLimits {
     pub lifetime_product_id: Option<String>,
 }
 
-impl Default for DictationLimits {
+impl Default for AdmissionPolicy {
     fn default() -> Self {
         Self {
             app_apple_id: 0,
@@ -54,7 +58,7 @@ impl Default for DictationLimits {
             require_verified_devices: false,
             require_host_adoption_proof: false,
             relay_legacy_daily_bytes: 128 * 1024 * 1024,
-            concurrency: 2,
+            dictation_concurrency: 2,
             trusted_devices: Vec::new(),
             relay_daily_bytes: 1024 * 1024 * 1024,
             relay_device_daily_bytes: 128 * 1024 * 1024,
@@ -62,6 +66,79 @@ impl Default for DictationLimits {
             lifetime_monthly_seconds: 7_200,
             lifetime_product_id: None,
         }
+    }
+}
+
+impl AdmissionPolicy {
+    fn from_env() -> Result<Self> {
+        let defaults = Self::default();
+        let trusted_devices = trusted_devices("AGENTTY_BACKEND_TRUSTED_DEVICE_CREDENTIALS")?;
+        let free_monthly_seconds = env_in_range(
+            "AGENTTY_BACKEND_DICTATION_FREE_MONTHLY_SECONDS",
+            defaults.free_monthly_seconds,
+            0..=i64::MAX,
+        )?;
+        Ok(Self {
+            app_apple_id: env_or("AGENTTY_BACKEND_APP_APPLE_ID", defaults.app_apple_id)?,
+            weekly_seconds: env_in_range(
+                "AGENTTY_BACKEND_DICTATION_WEEKLY_SECONDS",
+                defaults.weekly_seconds,
+                1..=i64::MAX,
+            )?,
+            daily_seconds: env_in_range(
+                "AGENTTY_BACKEND_DICTATION_DAILY_SECONDS",
+                defaults.daily_seconds,
+                1..=i64::MAX,
+            )?,
+            legacy_weekly_seconds: env_in_range(
+                "AGENTTY_BACKEND_DICTATION_LEGACY_WEEKLY_SECONDS",
+                defaults.legacy_weekly_seconds,
+                0..=i64::MAX,
+            )?,
+            require_verified_devices: env_or(
+                "AGENTTY_BACKEND_REQUIRE_VERIFIED_DEVICES",
+                defaults.require_verified_devices,
+            )?,
+            require_host_adoption_proof: env_or(
+                "AGENTTY_BACKEND_REQUIRE_HOST_ADOPTION_PROOF",
+                defaults.require_host_adoption_proof,
+            )?,
+            relay_legacy_daily_bytes: env_in_range(
+                "AGENTTY_BACKEND_RELAY_LEGACY_DAILY_BYTES",
+                defaults.relay_legacy_daily_bytes,
+                1..=i64::MAX,
+            )?,
+            dictation_concurrency: env_in_range(
+                "AGENTTY_BACKEND_DICTATION_CONCURRENCY",
+                defaults.dictation_concurrency,
+                1..=8,
+            )?,
+            trusted_devices,
+            relay_daily_bytes: env_in_range(
+                "AGENTTY_BACKEND_RELAY_DAILY_BYTES",
+                defaults.relay_daily_bytes,
+                1..=i64::MAX,
+            )?,
+            relay_device_daily_bytes: env_in_range(
+                "AGENTTY_BACKEND_RELAY_DEVICE_DAILY_BYTES",
+                defaults.relay_device_daily_bytes,
+                1..=i64::MAX,
+            )?,
+            free_monthly_seconds,
+            lifetime_monthly_seconds: env_in_range(
+                "AGENTTY_BACKEND_DICTATION_LIFETIME_MONTHLY_SECONDS",
+                defaults.lifetime_monthly_seconds,
+                free_monthly_seconds..=i64::MAX,
+            )?,
+            lifetime_product_id: optional_env_string("AGENTTY_BACKEND_LIFETIME_PRODUCT_ID"),
+        })
+    }
+
+    pub(crate) fn trusts_device(&self, device_id: &str, secret_hash: &str) -> bool {
+        let device_id = normalize_device_id(device_id);
+        self.trusted_devices
+            .iter()
+            .any(|(id, expected)| *id == device_id && secrets_match(expected, secret_hash))
     }
 }
 
@@ -174,11 +251,14 @@ impl Settings {
             &required_env_string_aliases(&["AGENTTY_BACKEND_LLM_ROUTER_URL"])?,
         )?;
         let llm_router_key = required_env_string_aliases(&["AGENTTY_BACKEND_LLM_ROUTER_KEY"])?;
-        let public_base_url = optional_env_string_aliases(&[
+        let public_base_url = normalize_http_base_url(
             "AGENTTY_BACKEND_PUBLIC_BASE_URL",
-            "AGENTTY_NOTIFY_RELAY_PUBLIC_BASE_URL",
-        ])
-        .unwrap_or_else(|| "https://agentty.esmadil.se".to_owned());
+            &optional_env_string_aliases(&[
+                "AGENTTY_BACKEND_PUBLIC_BASE_URL",
+                "AGENTTY_NOTIFY_RELAY_PUBLIC_BASE_URL",
+            ])
+            .unwrap_or_else(|| "https://agentty.esmadil.se".to_owned()),
+        )?;
         let internal_clients: Vec<InternalClientSettings> = InternalCaller::all()
             .into_iter()
             .filter_map(|caller| {
@@ -198,8 +278,8 @@ impl Settings {
                     < 8
             {
                 bail!(
-                    "{} internal bearer token must be at least 32 characters",
-                    client.caller.as_str()
+                    "{} must have at least 32 characters and 8 different ones",
+                    client.caller.spec().env_key
                 );
             }
         }
@@ -209,13 +289,14 @@ impl Settings {
                 "AGENTTY_NOTIFY_RELAY_ANALYTICS_ALERT_DEVICE_ID",
             ])
             .map(|value| value.to_ascii_lowercase()),
-            cooldown_seconds: optional_env_string_aliases(&[
-                "AGENTTY_BACKEND_ANALYTICS_ALERT_COOLDOWN_SECONDS",
-                "AGENTTY_NOTIFY_RELAY_ANALYTICS_ALERT_COOLDOWN_SECONDS",
-            ])
-            .and_then(|value| value.parse::<i64>().ok())
-            .filter(|value| *value > 0)
-            .unwrap_or(6 * 60 * 60),
+            cooldown_seconds: aliased_env_in_range(
+                &[
+                    "AGENTTY_BACKEND_ANALYTICS_ALERT_COOLDOWN_SECONDS",
+                    "AGENTTY_NOTIFY_RELAY_ANALYTICS_ALERT_COOLDOWN_SECONDS",
+                ],
+                6 * 60 * 60,
+                1..=i64::MAX,
+            )?,
             internal_device_ids: optional_csv_aliases(&[
                 "AGENTTY_BACKEND_INTERNAL_ANALYTICS_DEVICE_IDS",
                 "AGENTTY_NOTIFY_RELAY_INTERNAL_ANALYTICS_DEVICE_IDS",
@@ -229,86 +310,9 @@ impl Settings {
             ]),
         };
 
-        let defaults = DictationLimits::default();
-        let trusted_devices = optional_csv_aliases(&["AGENTTY_BACKEND_TRUSTED_DEVICE_CREDENTIALS"])
-            .into_iter()
-            .map(|entry| {
-                let (id, hash) = entry.split_once(':').ok_or_else(|| {
-                    anyhow::anyhow!("trusted devices require device_id:sha256(device_secret)")
-                })?;
-                if id.is_empty()
-                    || hash.len() != 64
-                    || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                {
-                    bail!("invalid trusted device credential entry");
-                }
-                Ok((id.to_ascii_lowercase(), hash.to_ascii_lowercase()))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let dictation_limits = DictationLimits {
-            require_host_adoption_proof: env_number(
-                "AGENTTY_BACKEND_REQUIRE_HOST_ADOPTION_PROOF",
-                false,
-            )?,
-            trusted_devices,
-            relay_daily_bytes: env_number(
-                "AGENTTY_BACKEND_RELAY_DAILY_BYTES",
-                defaults.relay_daily_bytes,
-            )?,
-            relay_device_daily_bytes: env_number(
-                "AGENTTY_BACKEND_RELAY_DEVICE_DAILY_BYTES",
-                defaults.relay_device_daily_bytes,
-            )?,
-            app_apple_id: env_number("AGENTTY_BACKEND_APP_APPLE_ID", defaults.app_apple_id)?,
-            daily_seconds: env_number(
-                "AGENTTY_BACKEND_DICTATION_DAILY_SECONDS",
-                defaults.daily_seconds,
-            )?,
-            weekly_seconds: env_number(
-                "AGENTTY_BACKEND_DICTATION_WEEKLY_SECONDS",
-                defaults.weekly_seconds,
-            )?,
-            legacy_weekly_seconds: env_number(
-                "AGENTTY_BACKEND_DICTATION_LEGACY_WEEKLY_SECONDS",
-                defaults.legacy_weekly_seconds,
-            )?,
-            require_verified_devices: env_number(
-                "AGENTTY_BACKEND_REQUIRE_VERIFIED_DEVICES",
-                false,
-            )?,
-            relay_legacy_daily_bytes: env_number(
-                "AGENTTY_BACKEND_RELAY_LEGACY_DAILY_BYTES",
-                defaults.relay_legacy_daily_bytes,
-            )?,
-            concurrency: env_number(
-                "AGENTTY_BACKEND_DICTATION_CONCURRENCY",
-                defaults.concurrency,
-            )?,
-            free_monthly_seconds: env_number(
-                "AGENTTY_BACKEND_DICTATION_FREE_MONTHLY_SECONDS",
-                defaults.free_monthly_seconds,
-            )?,
-            lifetime_monthly_seconds: env_number(
-                "AGENTTY_BACKEND_DICTATION_LIFETIME_MONTHLY_SECONDS",
-                defaults.lifetime_monthly_seconds,
-            )?,
-            lifetime_product_id: optional_env_string("AGENTTY_BACKEND_LIFETIME_PRODUCT_ID"),
-        };
-        if dictation_limits.daily_seconds <= 0
-            || dictation_limits.weekly_seconds <= 0
-            || dictation_limits.legacy_weekly_seconds < 0
-            || !(1..=8).contains(&dictation_limits.concurrency)
-            || dictation_limits.relay_legacy_daily_bytes <= 0
-            || dictation_limits.relay_daily_bytes <= 0
-            || dictation_limits.relay_device_daily_bytes <= 0
-            || dictation_limits.trusted_devices.len() > 128
-            || dictation_limits.free_monthly_seconds < 0
-            || dictation_limits.lifetime_monthly_seconds < dictation_limits.free_monthly_seconds
-        {
-            bail!("invalid dictation limits");
-        }
+        let admission_policy = AdmissionPolicy::from_env()?;
         Ok(Self {
-            dictation_limits,
+            admission_policy,
             database_path,
             bind_address,
             control_socket_path,
@@ -399,11 +403,61 @@ impl ExpandHome for PathBuf {
     }
 }
 
-fn env_number<T: std::str::FromStr>(key: &str, default: T) -> Result<T> {
-    match optional_env_string(key) {
+fn trusted_devices(key: &str) -> Result<Vec<(String, String)>> {
+    let entries = optional_csv_aliases(&[key]);
+    ensure!(entries.len() <= 128, "{key} supports at most 128 devices");
+    entries
+        .into_iter()
+        .map(|entry| {
+            let (id, hash) = entry
+                .split_once(':')
+                .filter(|(id, hash)| {
+                    !id.is_empty()
+                        && hash.len() == 64
+                        && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+                .with_context(|| {
+                    format!("{key} entries must be device_id:sha256(device_secret)")
+                })?;
+            Ok((normalize_device_id(id), hash.to_ascii_lowercase()))
+        })
+        .collect()
+}
+
+fn env_or<T: FromStr>(key: &str, default: T) -> Result<T> {
+    parse_env(&[key], default)
+}
+
+fn env_in_range<T: FromStr + PartialOrd + Display>(
+    key: &str,
+    default: T,
+    range: RangeInclusive<T>,
+) -> Result<T> {
+    aliased_env_in_range(&[key], default, range)
+}
+
+fn aliased_env_in_range<T: FromStr + PartialOrd + Display>(
+    keys: &[&str],
+    default: T,
+    range: RangeInclusive<T>,
+) -> Result<T> {
+    let value = parse_env(keys, default)?;
+    ensure!(
+        range.contains(&value),
+        "{} must be between {} and {}",
+        keys[0],
+        range.start(),
+        range.end()
+    );
+    Ok(value)
+}
+
+fn parse_env<T: FromStr>(keys: &[&str], default: T) -> Result<T> {
+    match optional_env_string_aliases(keys) {
         Some(value) => value
-            .parse()
-            .map_err(|_| anyhow::anyhow!("{key} must be a valid number")),
+            .parse::<T>()
+            .ok()
+            .with_context(|| format!("{} must be a valid {}", keys[0], std::any::type_name::<T>())),
         None => Ok(default),
     }
 }

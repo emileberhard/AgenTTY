@@ -15,7 +15,7 @@ use openssl::{
 use serde::{Deserialize, de::DeserializeOwned};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
-use crate::{models::MAIN_BUNDLE_ID, storage::hash_text};
+use crate::{credentials::hash_text, models::MAIN_BUNDLE_ID};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

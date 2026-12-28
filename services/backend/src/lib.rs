@@ -6,6 +6,7 @@ pub mod apns;
 mod app_transaction;
 pub mod build_info;
 pub mod config;
+mod credentials;
 pub mod dictation;
 pub mod error;
 pub mod logging;
@@ -46,7 +47,7 @@ pub async fn create_app(settings: Settings, relay_broker: RelayBroker) -> Result
     let relay_tokens = Arc::new(RelayTokenManager::new(&settings.public_base_url)?);
 
     Ok(build_router(AppState {
-        admission: Arc::new(admission::Admission::new(settings.dictation_limits)),
+        admission: Arc::new(admission::Admission::new(settings.admission_policy)),
         database,
         push_sender,
         speech,
@@ -62,7 +63,7 @@ pub fn create_test_app(
     push_sender: Arc<dyn apns::PushSender>,
     speech: Arc<dyn SpeechUpstream>,
     internal_clients: Vec<InternalClientSettings>,
-    limits: config::DictationLimits,
+    limits: config::AdmissionPolicy,
 ) -> Router {
     build_router(AppState {
         admission: Arc::new(admission::Admission::new(limits)),

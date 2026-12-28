@@ -35,14 +35,19 @@ pub enum ApiError {
         detail: &'static str,
     },
     #[error("{detail}")]
-    Http {
-        status: StatusCode,
+    Http { status: StatusCode, detail: String },
+    #[error("{detail}")]
+    AnalyticsRejected {
         detail: String,
         event_id: Option<String>,
         event_type: Option<String>,
         field: Option<String>,
         rule: Option<String>,
     },
+    #[error("relay capacity is busy")]
+    Busy,
+    #[error("relay request timed out")]
+    TimedOut,
     #[error("{detail}")]
     DictationQuotaExceeded {
         detail: &'static str,
@@ -60,7 +65,7 @@ pub enum ApiError {
     Internal(#[from] AnyhowError),
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 struct ErrorBody {
     detail: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -88,10 +93,6 @@ impl ApiError {
         Self::Http {
             status: StatusCode::BAD_REQUEST,
             detail: detail.into(),
-            event_id: None,
-            event_type: None,
-            field: None,
-            rule: None,
         }
     }
 
@@ -99,10 +100,6 @@ impl ApiError {
         Self::Http {
             status: StatusCode::UNAUTHORIZED,
             detail: detail.into(),
-            event_id: None,
-            event_type: None,
-            field: None,
-            rule: None,
         }
     }
 
@@ -110,10 +107,6 @@ impl ApiError {
         Self::Http {
             status: StatusCode::FORBIDDEN,
             detail: detail.into(),
-            event_id: None,
-            event_type: None,
-            field: None,
-            rule: None,
         }
     }
 
@@ -132,10 +125,6 @@ impl ApiError {
         Self::Http {
             status: StatusCode::NOT_FOUND,
             detail: detail.into(),
-            event_id: None,
-            event_type: None,
-            field: None,
-            rule: None,
         }
     }
 
@@ -146,8 +135,7 @@ impl ApiError {
         field: Option<String>,
         rule: Option<String>,
     ) -> Self {
-        Self::Http {
-            status: StatusCode::BAD_REQUEST,
+        Self::AnalyticsRejected {
             detail: detail.into(),
             event_id,
             event_type,
@@ -195,26 +183,42 @@ impl IntoResponse for ApiError {
             Self::ResourceLimit { code, detail } => {
                 coded(StatusCode::TOO_MANY_REQUESTS, code, detail)
             }
-            Self::Http {
+            Self::Http { status, detail } => (
                 status,
+                Json(ErrorBody {
+                    detail,
+                    ..Default::default()
+                }),
+            )
+                .into_response(),
+            Self::Busy => coded(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "relay_busy",
+                "Dictation or relay capacity is busy. Please try again shortly.",
+            ),
+            Self::TimedOut => (
+                StatusCode::GATEWAY_TIMEOUT,
+                Json(ErrorBody {
+                    detail: "Relay request timed out.".to_owned(),
+                    ..Default::default()
+                }),
+            )
+                .into_response(),
+            Self::AnalyticsRejected {
                 detail,
                 event_id,
                 event_type,
                 field,
                 rule,
             } => (
-                status,
+                StatusCode::BAD_REQUEST,
                 Json(ErrorBody {
                     detail,
-                    remaining_seconds_this_week: None,
-                    quota_resets_at_epoch_seconds: None,
-                    apns_status: None,
-                    apns_reason: None,
-                    apns_id: None,
                     event_id,
                     event_type,
                     field,
                     rule,
+                    ..Default::default()
                 }),
             )
                 .into_response(),
@@ -228,13 +232,7 @@ impl IntoResponse for ApiError {
                     detail: detail.to_owned(),
                     remaining_seconds_this_week: Some(remaining_seconds_this_week),
                     quota_resets_at_epoch_seconds: Some(quota_resets_at_epoch_seconds),
-                    apns_status: None,
-                    apns_reason: None,
-                    apns_id: None,
-                    event_id: None,
-                    event_type: None,
-                    field: None,
-                    rule: None,
+                    ..Default::default()
                 }),
             )
                 .into_response(),
@@ -247,15 +245,10 @@ impl IntoResponse for ApiError {
                 status,
                 Json(ErrorBody {
                     detail,
-                    remaining_seconds_this_week: None,
-                    quota_resets_at_epoch_seconds: None,
                     apns_status: Some(status.as_u16()),
                     apns_reason,
                     apns_id,
-                    event_id: None,
-                    event_type: None,
-                    field: None,
-                    rule: None,
+                    ..Default::default()
                 }),
             )
                 .into_response(),
@@ -279,15 +272,7 @@ impl IntoResponse for ApiError {
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(ErrorBody {
                         detail: "Internal server error.".to_owned(),
-                        remaining_seconds_this_week: None,
-                        quota_resets_at_epoch_seconds: None,
-                        apns_status: None,
-                        apns_reason: None,
-                        apns_id: None,
-                        event_id: None,
-                        event_type: None,
-                        field: None,
-                        rule: None,
+                        ..Default::default()
                     }),
                 )
                     .into_response()
