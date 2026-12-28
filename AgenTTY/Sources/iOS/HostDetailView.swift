@@ -64,6 +64,7 @@ struct HostDetailView: View {
     @State private var draft: HostFormDraft
     @FocusState private var focusedField: FormField?
     @State private var showDeleteConfirmation = false
+    @State private var showTrustResetConfirmation = false
     @State private var showSSHKeyCreation = false
     @State private var trustedFingerprint: String?
     @State private var errorMessage: String?
@@ -166,14 +167,6 @@ struct HostDetailView: View {
         return false
     }
 
-    private var trustedFingerprintText: String {
-        trustedFingerprint ?? "not trusted yet"
-    }
-
-    private var trustedFingerprintStyle: Color {
-        trustedFingerprint == nil ? AppTheme.secondaryText : .green
-    }
-
     private var errorAlertIsPresented: Binding<Bool> {
         Binding(
             get: { errorMessage != nil },
@@ -224,24 +217,12 @@ struct HostDetailView: View {
         return reachabilityMonitor.trackersByHostID[host.id]
     }
 
-    private var reachabilityIndicatorState: HostReachabilityIndicatorState {
-        liveConnectionMethod == nil ? HostReachabilityIndicatorState(tracker: reachabilityTracker) : .reachable
+    private var directReachability: HostReachabilityState {
+        reachabilityTracker?.indicatorState ?? .checking
     }
 
     private var tailscaleReachabilityReminder: String {
-        "If you chose Tailscale for this host, make sure Tailscale is installed and connected on this iPhone before saving."
-    }
-
-    private var hostAddressNormalizationNote: String? {
-        guard !draft.address.isEmpty else { return nil }
-        let normalizedAddress = draft.normalizedAddress
-        guard !normalizedAddress.isEmpty, normalizedAddress != draft.address else { return nil }
-        return "AgenTTY will save and verify this host as \(normalizedAddress)."
-    }
-
-    private var deleteHostConfirmationTitle: String {
-        guard case .edit(let host) = mode else { return "Delete" }
-        return "Delete \"\(host.label)\""
+        "Tailscale must be connected on this device."
     }
 
     var body: some View {
@@ -262,23 +243,13 @@ struct HostDetailView: View {
             case .manual, .automaticReview:
                 hostDetailsSection(includePasswordField: false)
                 manualKeySection
-
-                if let selectedAuthorizedKeyLine {
-                    Section {
-                        SSHPublicKeyExportView(publicKey: selectedAuthorizedKeyLine)
-                    } header: {
-                        Text("Public Key")
-                    } footer: {
-                        Text("Copy or share this public key and add it to ~/.ssh/authorized_keys on the host before saving.")
-                    }
-                }
             case .oneTimePassword:
                 hostDetailsSection(includePasswordField: true)
                 oneTimePasswordKeySection
             }
 
-            if case .edit(let host) = mode {
-                trustedHostKeySection(for: host)
+            if case .edit = mode {
+                trustedHostKeySection
                 deleteHostSection
             }
         }
@@ -337,18 +308,25 @@ struct HostDetailView: View {
             presenting: duplicateHost
         ) { duplicate in
             duplicateHostDialogActions(hostDraft: duplicate.hostDraft, existingHost: duplicate.existingHost)
-        } message: { _ in
-            Text("AgenTTY found an existing host that looks like the same machine. Replace it or keep both entries.")
+        } message: { duplicate in
+            Text("This looks like the same machine as “\(duplicate.existingHost.label)”.")
         }
         .sheetDestructiveAlert(
-            title: "Delete Host",
-            confirmTitle: deleteHostConfirmationTitle,
-            message: "This host will be removed. This cannot be undone.",
+            title: "Delete “\(mode.existing?.label ?? "")”?",
+            confirmTitle: "Delete Host",
+            message: "This can’t be undone.",
             isPresented: $showDeleteConfirmation,
             onConfirm: confirmDeleteHost
         )
+        .sheetDestructiveAlert(
+            title: "Reset Trusted Host Key?",
+            confirmTitle: "Reset",
+            message: "The next connection trusts whichever key the host presents. Reset only if you changed the host yourself.",
+            isPresented: $showTrustResetConfirmation,
+            onConfirm: resetTrustedHostKey
+        )
         .alert(
-            "Host Setup Error",
+            "Couldn’t Save Host",
             isPresented: errorAlertIsPresented
         ) {
             Button("OK") { errorMessage = nil }
@@ -364,7 +342,7 @@ struct HostDetailView: View {
             Button("Troubleshoot") {
                 showReachabilityTroubleshooting = true
             }
-            Button("Save Anyway", role: .destructive) {
+            Button("Save Anyway") {
                 record(setupEvent(.saveAnywayTapped))
                 finishSave(with: validation.pendingSave, overriding: validation.failure)
             }
@@ -386,8 +364,7 @@ struct HostDetailView: View {
         }
     }
 
-    @ViewBuilder
-    private func trustedHostKeySection(for host: AgenTTYHost) -> some View {
+    private var trustedHostKeySection: some View {
         Section {
             HStack(spacing: 12) {
                 Image(systemName: "key.2.on.ring")
@@ -400,19 +377,25 @@ struct HostDetailView: View {
 
                 Spacer(minLength: 4)
 
-                Text(trustedFingerprintText)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(trustedFingerprintStyle)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                Group {
+                    if let trustedFingerprint {
+                        Text(trustedFingerprint)
+                            .font(.caption.monospaced())
+                    } else {
+                        Text("Saved on first connection")
+                            .font(.caption)
+                    }
+                }
+                .foregroundStyle(AppTheme.secondaryText)
+                .lineLimit(1)
+                .truncationMode(.middle)
             }
             .padding(.vertical, 4)
             .listRowBackground(AppTheme.sheetListRowBackground)
 
             if trustedFingerprint != nil {
                 Button("Reset Trusted Host Key", role: .destructive) {
-                    trustedHostKeyStore.resetTrustedHostKey(hostID: host.id)
-                    refreshTrustedFingerprint()
+                    showTrustResetConfirmation = true
                 }
                 .listRowBackground(AppTheme.sheetListRowBackground)
             }
@@ -442,6 +425,12 @@ struct HostDetailView: View {
         Button("Cancel", role: .cancel) {}
     }
 
+    private func resetTrustedHostKey() {
+        guard let host = mode.existing else { return }
+        trustedHostKeyStore.resetTrustedHostKey(hostID: host.id)
+        refreshTrustedFingerprint()
+    }
+
     private func confirmDeleteHost() {
         guard case .edit(let host) = mode else { return }
         if let credentialID = host.authentication.credentialID {
@@ -451,53 +440,42 @@ struct HostDetailView: View {
         onFinished()
     }
 
-    @ViewBuilder
     private var reachabilityStatusSection: some View {
         Section {
-            reachabilityStatusRow
             if let liveConnectionMethod {
-                connectionMethodStatusRow(method: liveConnectionMethod)
-            }
+                statusRow(icon: liveConnectionMethod.symbolName, label: "Connected") {
+                    Text(liveConnectionMethod.title)
+                        .foregroundStyle(AppTheme.secondaryText)
+                }
+            } else {
+                statusRow(icon: directReachability.symbolName, label: "Direct SSH") {
+                    HostReachabilityLabel(state: directReachability)
+                }
 
-            if reachabilityIndicatorState == .unreachable {
-                reachabilityActionsRow
+                if directReachability == .unreachable {
+                    reachabilityActionsRow
+                }
             }
-        } header: {
-            Text("Status")
         }
     }
 
-    private var reachabilityStatusRow: some View {
+    private func statusRow(
+        icon: String,
+        label: String,
+        @ViewBuilder value: () -> some View
+    ) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: reachabilityIndicatorState.symbolName)
-                .font(.system(size: 15, weight: .semibold))
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(AppTheme.secondaryText)
                 .frame(width: 18)
 
-            Text(liveConnectionMethod == nil ? "Direct SSH" : "Reachability")
+            Text(label)
                 .foregroundStyle(AppTheme.primaryText)
 
             Spacer(minLength: 4)
 
-            DetailReachabilityStatusPill(state: reachabilityIndicatorState)
-        }
-        .padding(.vertical, 4)
-        .listRowBackground(AppTheme.sheetListRowBackground)
-    }
-
-    private func connectionMethodStatusRow(method: AgenTTYHostConnectionMethod) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: method.symbolName)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(AppTheme.secondaryText)
-                .frame(width: 18)
-
-            Text("Current Path")
-                .foregroundStyle(AppTheme.primaryText)
-
-            Spacer(minLength: 4)
-
-            DetailConnectionMethodPill(method: method)
+            value()
         }
         .padding(.vertical, 4)
         .listRowBackground(AppTheme.sheetListRowBackground)
@@ -546,22 +524,18 @@ struct HostDetailView: View {
         .listRowBackground(AppTheme.sheetListRowBackground)
     }
 
-    @ViewBuilder
     private var tailscaleSetupSection: some View {
         Section {
-            infoRow(
+            HostInfoRow(
                 icon: "point.3.connected.trianglepath.dotted",
-                title: "Tailscale Selected",
-                subtitle: "This pairing is using the host's Tailscale hostname. \(tailscaleReachabilityReminder)"
+                title: "Tailscale Address",
+                subtitle: tailscaleReachabilityReminder
             )
-        } footer: {
-            Text("AgenTTY will run a reachability check before saving so you can fix the address first if this iPhone cannot currently reach the host.")
         }
     }
 
-    @ViewBuilder
     private var automaticReviewWarningsSection: some View {
-        Section {
+        Section("Check Before Saving") {
             ForEach(automaticReviewWarnings, id: \.title) { warning in
                 HostInfoRow(
                     icon: warning.icon,
@@ -569,30 +543,27 @@ struct HostDetailView: View {
                     subtitle: warning.subtitle
                 )
             }
-        } header: {
-            Text("Review Warnings")
-        } footer: {
-            Text("AgenTTY detected one or more details that may need manual confirmation before this host is saved.")
         }
     }
 
-    @ViewBuilder
     private var manualKeySection: some View {
         Section {
             keyPickerContent
-        } header: {
-            Text("Private Key")
+            if let selectedAuthorizedKeyLine {
+                SSHPublicKeyExportView(publicKey: selectedAuthorizedKeyLine)
+            }
+        } footer: {
+            if mode.isAdd, draft.setupMethod == .manual, selectedAuthorizedKeyLine != nil {
+                Text("Add this public key to ~/.ssh/authorized_keys on the host before saving.")
+            }
         }
     }
 
-    @ViewBuilder
     private var oneTimePasswordKeySection: some View {
         Section {
             keyPickerContent
-        } header: {
-            Text("Private Key")
         } footer: {
-            Text("AgenTTY will install this key during the first login, then delete the stored password and keep the host on key auth.")
+            Text("Your password is used once to install this key, then deleted.")
         }
     }
 
@@ -604,7 +575,6 @@ struct HostDetailView: View {
                 placeholder: "Host label",
                 text: $draft.label,
                 field: .label,
-                isValid: draft.isLabelValid,
                 autocapitalization: .words,
                 submitLabel: .next
             ) { focusedField = .address }
@@ -615,17 +585,12 @@ struct HostDetailView: View {
                 placeholder: "IP or hostname",
                 text: $draft.address,
                 field: .address,
-                isValid: draft.isAddressValid,
                 keyboardType: .URL,
                 submitLabel: .next
             ) { focusedField = .port }
 
-            if let hostAddressNormalizationNote {
-                infoRow(
-                    icon: "textformat",
-                    title: "Host Normalized",
-                    subtitle: hostAddressNormalizationNote
-                )
+            if let normalizedAddress = draft.addressChangedBySaving {
+                HostInfoRow(icon: "textformat", title: "Saved As", subtitle: normalizedAddress)
             }
 
             fieldRow(
@@ -634,7 +599,6 @@ struct HostDetailView: View {
                 placeholder: "22",
                 text: $draft.portText,
                 field: .port,
-                isValid: draft.isPortValid,
                 keyboardType: .numberPad,
                 submitLabel: .next
             ) { focusedField = .username }
@@ -645,7 +609,6 @@ struct HostDetailView: View {
                 placeholder: "SSH username",
                 text: $draft.username,
                 field: .username,
-                isValid: draft.isUsernameValid,
                 submitLabel: includePasswordField ? .next : .done
             ) {
                 if includePasswordField {
@@ -659,15 +622,17 @@ struct HostDetailView: View {
                 secureFieldRow(
                     icon: "lock",
                     label: "Password",
-                    placeholder: storedPasswordAvailable ? "Stored password available" : "SSH password",
+                    placeholder: storedPasswordAvailable ? "Saved" : "SSH password",
                     text: $draft.password,
                     field: .password,
-                    isValid: !draft.normalizedPassword.isEmpty || storedPasswordAvailable,
                     onSubmit: commitSave
                 )
             }
-        } header: {
-            Text("Connection Details")
+        } footer: {
+            if let portProblem = draft.portProblem {
+                Text(portProblem)
+                    .foregroundStyle(.red)
+            }
         }
     }
 
@@ -683,33 +648,24 @@ struct HostDetailView: View {
                         .foregroundStyle(.orange)
                         .frame(width: 18)
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("No usable SSH keys available.")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(AppTheme.primaryText)
-
-                        Text("Tap to create one.")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
+                    Text("Create SSH Key")
+                        .foregroundStyle(AppTheme.primaryText)
 
                     Spacer(minLength: 4)
 
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(AppTheme.secondaryText)
+                    SheetDisclosureChevron()
                 }
                 .padding(.vertical, 4)
                 .contentShape(.rect)
             }
             .listRowBackground(AppTheme.sheetListRowBackground)
         } else {
-            SheetPickerRow(icon: "key", label: "Key", selection: selectedKeyPickerSelection) {
+            SheetPickerRow(icon: "key", label: "SSH Key", selection: selectedKeyPickerSelection) {
                 ForEach(availableKeys) { key in
                     Text(key.name).tag(HostKeyPickerSelection.existing(key.id))
                 }
 
-                Label("Add New Key...", systemImage: "plus")
+                Label("Add New Key…", systemImage: "plus")
                     .tag(HostKeyPickerSelection.addNew)
             }
         }
@@ -736,17 +692,12 @@ struct HostDetailView: View {
         storedPasswordAvailable = passwordStore.hasPassword(for: credentialID)
     }
 
-    private func infoRow(icon: String, title: String, subtitle: String) -> some View {
-        HostInfoRow(icon: icon, title: title, subtitle: subtitle)
-    }
-
     private func fieldRow(
         icon: String,
         label: String,
         placeholder: String,
         text: Binding<String>,
         field: FormField,
-        isValid: Bool,
         keyboardType: UIKeyboardType = .default,
         autocapitalization: TextInputAutocapitalization = .never,
         submitLabel: SubmitLabel = .next,
@@ -759,7 +710,6 @@ struct HostDetailView: View {
             text: text,
             field: field,
             focusedField: $focusedField,
-            isValid: isValid,
             keyboardType: keyboardType,
             autocapitalization: autocapitalization,
             submitLabel: submitLabel,
@@ -773,7 +723,6 @@ struct HostDetailView: View {
         placeholder: String,
         text: Binding<String>,
         field: FormField,
-        isValid: Bool,
         onSubmit: @escaping () -> Void
     ) -> some View {
         HStack(spacing: 12) {
@@ -795,14 +744,6 @@ struct HostDetailView: View {
                 .focused($focusedField, equals: field)
                 .submitLabel(.done)
                 .onSubmit(onSubmit)
-
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 14))
-                .foregroundStyle(.green.opacity(0.7))
-                .opacity(isValid ? 1 : 0)
-                .scaleEffect(isValid ? 1 : 0.5)
-                .frame(width: 16)
-                .animation(.spring(duration: 0.3, bounce: 0.3), value: isValid)
         }
         .padding(.vertical, 4)
         .listRowBackground(AppTheme.sheetListRowBackground)
@@ -955,21 +896,10 @@ struct HostDetailView: View {
     }
 
     private func warningMessage(for failure: HostValidationFailure) -> String {
-        let guidance = failure.guidance
-        switch failure {
-        case .unreachable(let error):
-            var lines = [guidance.message]
-            if error.failureSubtype == .dns {
-                lines.append(guidance.suggestions.map { "\($0.title): \($0.subtitle)" }.joined(separator: "\n"))
-            }
-            if draft.isUsingSuggestedTailscaleAddress {
-                lines.append(tailscaleReachabilityReminder)
-            }
-            lines.append("You can go back and edit the host, or save it anyway.")
-            return lines.joined(separator: "\n\n")
-        case .unverified:
-            return "\(guidance.message)\n\nYou can keep editing this host, troubleshoot it, or save it anyway."
+        guard case .unreachable = failure, draft.isUsingSuggestedTailscaleAddress else {
+            return failure.guidance.message
         }
+        return "\(failure.guidance.message)\n\n\(tailscaleReachabilityReminder)"
     }
 
     private func retryReachability() {
@@ -981,34 +911,28 @@ struct HostDetailView: View {
         guard draft.setupMethod == .automaticReview else { return [] }
 
         var warnings: [(icon: String, title: String, subtitle: String)] = []
-        if draft.detectedUsernameSuspicious == true {
+        if draft.detectedUsernameSuspicious == true || draft.detectedUsernameSource == .envUser {
             warnings.append((
-                icon: "exclamationmark.triangle",
-                title: "Username Looks Unreliable",
-                subtitle: "AgenTTY had to fall back while resolving the host username. Double-check it before saving."
-            ))
-        } else if draft.detectedUsernameSource == .envUser {
-            warnings.append((
-                icon: "exclamationmark.triangle",
-                title: "Username Needs Review",
-                subtitle: "The host username came from the shell environment instead of the authoritative id command."
+                icon: "person",
+                title: "Is the user right?",
+                subtitle: "The host couldn’t report its username reliably."
             ))
         }
 
         if let candidate = draft.selectedPairingCandidate,
            AgenTTYPairingHostCandidateRanking.isLowConfidence(kind: candidate.kind) {
             warnings.append((
-                icon: "exclamationmark.triangle",
-                title: "Host Address May Be Local-Only",
-                subtitle: "This host suggestion may not resolve reliably from the iPhone unless both devices share the same local network."
+                icon: "network",
+                title: "This address may be local only",
+                subtitle: "It may not work when this device is on another network."
             ))
         }
 
         if draft.continuedWithoutVerifiedConnection {
             warnings.append((
                 icon: "antenna.radiowaves.left.and.right.slash",
-                title: "Connection Was Not Fully Verified",
-                subtitle: "AgenTTY completed key setup, but it could not verify a usable terminal session before this review step."
+                title: "The connection isn’t verified",
+                subtitle: "The key is installed, but no test connection has succeeded."
             ))
         }
 
@@ -1145,78 +1069,5 @@ struct HostDetailView: View {
         }
 
         return preservedLabelDraft
-    }
-}
-
-@safe
-private struct DetailReachabilityStatusPill: View {
-    let state: HostReachabilityIndicatorState
-
-    var body: some View {
-        HStack(spacing: 4) {
-            if state == .checking {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(state.tint)
-            } else {
-                Image(systemName: state.symbolName)
-                    .font(.system(size: 12, weight: .semibold))
-            }
-
-            Text(state.statusText)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.9)
-        }
-        .foregroundStyle(state.tint)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(state.tint.opacity(0.14), in: Capsule())
-        .overlay(
-            Capsule()
-                .stroke(state.tint.opacity(0.3), lineWidth: 1)
-        )
-        .fixedSize()
-        .accessibilityElement(children: .combine)
-    }
-}
-
-@safe
-private struct DetailConnectionMethodPill: View {
-    let method: AgenTTYHostConnectionMethod
-
-    private var tint: Color {
-        switch method {
-        case .localNetwork:
-            .blue
-        case .publicInternet:
-            .teal
-        case .tailscale:
-            .cyan
-        case .relay:
-            .orange
-        }
-    }
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: method.symbolName)
-                .font(.system(size: 12, weight: .semibold))
-
-            Text(method.title)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.9)
-        }
-        .foregroundStyle(tint)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(tint.opacity(0.14), in: Capsule())
-        .overlay(
-            Capsule()
-                .stroke(tint.opacity(0.3), lineWidth: 1)
-        )
-        .fixedSize()
-        .accessibilityElement(children: .combine)
     }
 }

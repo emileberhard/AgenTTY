@@ -132,12 +132,10 @@ struct SheetFormFieldRow<Field: Hashable>: View {
     @Binding var text: String
     let field: Field
     var focusedField: FocusState<Field?>.Binding
-    let isValid: Bool
     var keyboardType: UIKeyboardType = .default
     var autocapitalization: TextInputAutocapitalization = .never
     var submitLabel: SubmitLabel = .next
     var onSubmit: () -> Void = {}
-    var showsValidationIndicator = true
     var trailingAccessory: AnyView? = nil
 
     var body: some View {
@@ -166,14 +164,6 @@ struct SheetFormFieldRow<Field: Hashable>: View {
 
             if let trailingAccessory {
                 trailingAccessory
-            } else if showsValidationIndicator {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 14))
-                    .foregroundStyle(.green.opacity(0.7))
-                    .opacity(isValid ? 1 : 0)
-                    .scaleEffect(isValid ? 1 : 0.5)
-                    .frame(width: 16)
-                    .animation(.spring(duration: 0.3, bounce: 0.3), value: isValid)
             }
         }
         .padding(.vertical, 4)

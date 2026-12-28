@@ -7,36 +7,20 @@ struct HostSetupMethodPickerView: View {
 
     var body: some View {
         List {
-            Section {
-                setupMethodButton(for: .manual, route: .addManual)
-                setupMethodButton(for: .pairWithCommand, route: .addAutomatic)
-                setupMethodButton(for: .oneTimePassword, route: .addOneTimePassword)
-            } header: {
-                Text("Setup Method")
-            } footer: {
-                Text("Choose how you want to add this host. Automatic Setup is the fastest path for a new machine. Password Setup signs in with your SSH password once and switches to key auth.")
+            ForEach(HostSetupMethod.allCases, id: \.self) { method in
+                Button {
+                    onSelectRoute(method.route)
+                } label: {
+                    HostSetupMethodRow(method: method)
+                }
+                .listRowBackground(AppTheme.sheetListRowBackground)
             }
         }
-        .listSectionSpacing(24)
         .scrollContentBackground(.hidden)
+        .contentMargins(.top, 4, for: .scrollContent)
         .containerBackground(.clear, for: .navigation)
         .navigationTitle("New Host")
         .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func setupMethodButton(
-        for method: HostSetupMethod,
-        route: HostsRoute
-    ) -> some View {
-        Button {
-            onSelectRoute(route)
-        } label: {
-            HostSetupMethodCard(method: method)
-        }
-        .buttonStyle(.plain)
-        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
     }
 }
 
@@ -158,21 +142,17 @@ struct HostCommandRow: View {
 @safe
 struct HostCardRow: View {
     let host: AgenTTYHost
-    let keyName: String?
     let isActive: Bool
-    let reachabilityState: HostListReachabilityIndicatorState
-
-    private var authSummary: String? {
-        switch host.authentication {
-        case .key:
-            return keyName
-        case .passwordBootstrap:
-            return "one-time password setup pending"
-        }
-    }
+    let reachabilityState: HostReachabilityState
 
     private var endpointSummary: String {
-        "\(host.username)@\(host.address):\(host.port)"
+        let endpoint = "\(host.username)@\(host.address)"
+        return host.port == AgenTTYConnection.defaultPort ? endpoint : "\(endpoint):\(host.port)"
+    }
+
+    private var awaitsPasswordSignIn: Bool {
+        if case .passwordBootstrap = host.authentication { return true }
+        return false
     }
 
     var body: some View {
@@ -180,19 +160,18 @@ struct HostCardRow: View {
             SheetIconTile(systemName: "server.rack", tint: isActive ? .green : .teal)
 
             VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .center, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(host.label)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(AppTheme.primaryText)
                         .lineLimit(1)
 
-                    HostReachabilityPill(state: reachabilityState)
-                        .fixedSize()
-                        .padding(.leading, 1)
+                    Spacer(minLength: 0)
 
-                    Spacer(minLength: 8)
+                    HostReachabilityLabel(state: reachabilityState)
+                        .font(.caption)
+                        .fixedSize()
                 }
-                .padding(.bottom, 2)
 
                 Text(endpointSummary)
                     .font(.caption)
@@ -200,10 +179,10 @@ struct HostCardRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
 
-                if let authSummary {
-                    Text(authSummary)
-                        .font(.caption2)
-                        .foregroundStyle(AppTheme.secondaryText.opacity(0.8))
+                if awaitsPasswordSignIn {
+                    Text("First sign-in pending")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondaryText)
                         .lineLimit(1)
                 }
             }
@@ -213,6 +192,8 @@ struct HostCardRow: View {
         }
         .padding(.vertical, 4)
         .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 }
 
@@ -259,55 +240,32 @@ struct NotificationIssueRow: View {
 }
 
 @safe
-private struct HostReachabilityPill: View {
-    let state: HostListReachabilityIndicatorState
+struct HostReachabilityLabel: View {
+    let state: HostReachabilityState
 
     var body: some View {
-        HStack(spacing: 2) {
-            Image(systemName: state.symbolName)
-                .font(.system(size: 8.5, weight: .semibold))
+        HStack(spacing: 5) {
+            Circle()
+                .fill(state.tint)
+                .frame(width: 7, height: 7)
 
-            Text(state.displayText)
-                .font(.system(size: 8.5, weight: .semibold, design: .default))
+            Text(state.title)
+                .foregroundStyle(AppTheme.secondaryText)
                 .lineLimit(1)
-                .minimumScaleFactor(0.9)
         }
-        .foregroundStyle(state.tint)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(backgroundFill, in: Capsule())
-        .overlay(
-            Capsule()
-                .stroke(borderColor, lineWidth: 1)
-        )
         .accessibilityElement(children: .combine)
-    }
-
-    private var backgroundFill: Color {
-        state.tint.opacity(0.14)
-    }
-
-    private var borderColor: Color {
-        state.tint.opacity(0.3)
     }
 }
 
 @safe
-private struct HostSetupMethodCard: View {
+private struct HostSetupMethodRow: View {
     let method: HostSetupMethod
 
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: method.iconName)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(method.accentColor)
-                .frame(width: 38, height: 38)
-                .background(
-                    method.accentColor.opacity(0.14),
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                )
+            SheetIconTile(systemName: method.iconName, tint: .teal)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(method.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(AppTheme.primaryText)
@@ -317,27 +275,11 @@ private struct HostSetupMethodCard: View {
                     .foregroundStyle(AppTheme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            Spacer(minLength: 12)
-
-            Image(systemName: "chevron.right")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(AppTheme.secondaryText.opacity(0.8))
+            SheetDisclosureChevron()
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBackground)
-        .overlay(cardBorder)
+        .padding(.vertical, 4)
         .contentShape(.rect)
-    }
-
-    private var cardBackground: some View {
-        RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .fill(AppTheme.sheetListRowBackground)
-    }
-
-    private var cardBorder: some View {
-        RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .stroke(AppTheme.surfaceOrnamentStroke, lineWidth: 1)
     }
 }
