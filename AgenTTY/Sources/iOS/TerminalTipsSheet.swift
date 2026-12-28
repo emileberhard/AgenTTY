@@ -2,24 +2,13 @@ import SwiftUI
 
 @safe
 struct TerminalTipsSheet: View {
-    private let sections = TerminalTipsSection.all
-
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    Text("Shortcuts, gestures, and hidden conveniences that make AgenTTY feel much faster once you know them.")
-                        .font(.subheadline)
-                        .foregroundStyle(AppTheme.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.vertical, 4)
-                }
-                .listRowBackground(AppTheme.sheetListRowBackground)
-
-                ForEach(sections) { section in
+                ForEach(TerminalTipsSection.all) { section in
                     Section(section.title) {
                         ForEach(section.tips) { tip in
-                            TerminalTipRow(tip: tip)
+                            TerminalTipRow(tip: tip, tint: section.tint)
                         }
                         .listRowBackground(AppTheme.sheetListRowBackground)
                     }
@@ -36,6 +25,7 @@ struct TerminalTipsSheet: View {
 
 private struct TerminalTipsSection: Identifiable {
     let title: String
+    let tint: Color
     let tips: [TerminalTip]
 
     var id: String { title }
@@ -43,86 +33,64 @@ private struct TerminalTipsSection: Identifiable {
     static let all: [TerminalTipsSection] = [
         TerminalTipsSection(
             title: "Move Around",
+            tint: .indigo,
             tips: [
                 TerminalTip(
-                    icon: "arrow.left.arrow.right.circle.fill",
-                    iconTint: .indigo,
+                    icon: "arrow.left.arrow.right",
                     title: "Swipe the terminal to switch shells",
-                    detail: "Swipe left or right directly on the terminal surface to move between shells. Swiping forward from the last shell creates a new one.",
-                    badge: "Swipe"
+                    detail: "Swiping past the last shell opens a new one."
                 ),
                 TerminalTip(
                     icon: "space",
-                    iconTint: .blue,
-                    title: "Hold the spacebar for the quick switcher",
-                    detail: "Long-press the spacebar to open shell cards, then slide and release to jump. Release on the trailing plus card to create a new shell immediately.",
-                    badge: "Hold"
+                    title: "Hold the space bar to see all shells",
+                    detail: "Slide to one and release. Release on + for a new shell."
                 ),
                 TerminalTip(
                     icon: "server.rack",
-                    iconTint: .mint,
-                    title: "Swipe the host capsule to switch hosts",
-                    detail: "Swipe left or right on the host control in the top status bar to jump between saved hosts without opening the Hosts sheet.",
-                    badge: "Swipe"
-                ),
-                TerminalTip(
-                    icon: "capsule.lefthalf.filled",
-                    iconTint: .teal,
-                    title: "Read the bottom shell strip",
-                    detail: "The left chip shows the active folder and the right chip shows the current Git branch, so you can tell where the shell is before you type.",
-                    badge: "UI"
+                    title: "Swipe the host name to switch hosts",
+                    detail: "Tap it instead to pick from a list."
                 ),
             ]
         ),
         TerminalTipsSection(
-            title: "Keyboard Tricks",
+            title: "Keyboard",
+            tint: .purple,
             tips: [
                 TerminalTip(
-                    icon: "document.on.clipboard.fill",
-                    iconTint: .purple,
+                    icon: "document.on.clipboard",
                     title: "Paste with Ctrl+V",
-                    detail: "In Default (Shortcuts) keyboard mode, Ctrl+V pastes clipboard text into tools like Claude and Codex. If the clipboard holds copied images or files, AgenTTY uploads them first and pastes their remote paths.",
-                    badge: "Ctrl+V"
+                    detail: "Copied images and files are uploaded to the host, and their paths are pasted. Needs Mac Shortcuts under Key Handling in Settings."
                 ),
                 TerminalTip(
-                    icon: "command.circle",
-                    iconTint: .pink,
-                    title: "Lock modifiers and send chords quickly",
-                    detail: "Hold Shift, Ctrl, or Alt and slide up to lock it. While holding a modifier, drag onto another key and release to send the chord in one motion.",
-                    badge: "Drag"
+                    icon: "command",
+                    title: "Slide from a modifier to another key",
+                    detail: "Release to send both. Slide Shift, Ctrl or Alt up to lock it."
                 ),
                 TerminalTip(
-                    icon: "xmark.circle.fill",
-                    iconTint: .red,
-                    title: "Close the current shell with Ctrl+D",
-                    detail: "Ctrl+D sends EOF to the active program or shell. When the current shell exits, tmux closes that shell window for you.",
-                    badge: "Ctrl+D"
+                    icon: "xmark",
+                    title: "Close a shell with Ctrl+D",
+                    detail: "In a running program it ends the input instead."
                 ),
             ]
         ),
         TerminalTipsSection(
-            title: "Touch & Text",
+            title: "Touch",
+            tint: .orange,
             tips: [
                 TerminalTip(
-                    icon: "arrow.up.and.down.and.arrow.left.and.right",
-                    iconTint: .orange,
-                    title: "Drag vertically to scroll",
-                    detail: "Use a one-finger vertical drag directly on the terminal to scroll output. Horizontal swipes are reserved for shell switching.",
-                    badge: "Scroll"
+                    icon: "arrow.up.and.down",
+                    title: "Drag up or down to scroll",
+                    detail: nil
                 ),
                 TerminalTip(
                     icon: "text.cursor",
-                    iconTint: .green,
-                    title: "Long-press for text actions",
-                    detail: "Long-press in the terminal to open the edit menu. If text is selected you can copy it, and when the clipboard has content you can paste directly from the same menu.",
-                    badge: "Paste"
+                    title: "Long-press to copy or paste",
+                    detail: nil
                 ),
                 TerminalTip(
                     icon: "link",
-                    iconTint: .yellow,
-                    title: "Tap links directly",
-                    detail: "A single tap opens links. AgenTTY also adapts its click behavior for full-screen terminal apps that use mouse capture.",
-                    badge: "Tap"
+                    title: "Tap a link to open it",
+                    detail: nil
                 ),
             ]
         ),
@@ -131,10 +99,8 @@ private struct TerminalTipsSection: Identifiable {
 
 private struct TerminalTip: Identifiable {
     let icon: String
-    let iconTint: Color
     let title: String
-    let detail: String
-    let badge: String
+    let detail: String?
 
     var id: String { title }
 }
@@ -142,38 +108,26 @@ private struct TerminalTip: Identifiable {
 @safe
 private struct TerminalTipRow: View {
     let tip: TerminalTip
+    let tint: Color
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            SheetIconTile(systemName: tip.icon, tint: tip.iconTint)
+        HStack(spacing: 14) {
+            SheetIconTile(systemName: tip.icon, tint: tint)
 
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(tip.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.primaryText)
-                        .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(tip.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.primaryText)
 
-                    Spacer(minLength: 0)
-
-                    Text(tip.badge)
-                        .font(.caption2.weight(.bold))
+                if let detail = tip.detail {
+                    Text(detail)
+                        .font(.footnote)
                         .foregroundStyle(AppTheme.secondaryText)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(AppTheme.surfaceOrnamentFill, in: Capsule())
-                        .overlay(
-                            Capsule()
-                                .stroke(AppTheme.surfaceOrnamentStroke, lineWidth: 1)
-                        )
                 }
-
-                Text(tip.detail)
-                    .font(.footnote)
-                    .foregroundStyle(AppTheme.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
     }
 }
