@@ -3,6 +3,7 @@
 #[path = "../../host_log.rs"]
 mod host_log;
 
+use std::convert::Infallible;
 use std::env;
 use std::fs;
 use std::os::fd::AsFd;
@@ -20,16 +21,20 @@ use tokio::net::TcpStream;
 use tokio::signal;
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::tungstenite::http::{HeaderValue, Request};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
 const CONNECTOR_CONTROL_PROBE_HEADER: &str = "x-agentty-probe";
 const CONNECTOR_CONTROL_PROBE_VALUE: &str = "connector-control";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const CONTROL_WEBSOCKET_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+const CONTROL_WEBSOCKET_SILENCE_LIMIT: Duration = Duration::from_secs(90);
 const STABLE_CONTROL_CONNECTION_DURATION: Duration = Duration::from_secs(60);
+
+type RelayWebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 #[derive(Debug, Clone, Deserialize)]
 struct ConnectorConfig {
@@ -76,11 +81,6 @@ struct ParsedArgs {
     mode: CommandMode,
 }
 
-struct ControlConnectionAttempt {
-    result: Result<()>,
-    connected_duration: Option<Duration>,
-}
-
 impl ParsedArgs {
     fn managed_log(&self) -> Option<PathBuf> {
         if let Some(path) = env::var_os("AGENTTY_CONNECTOR_LOG") {
@@ -122,6 +122,7 @@ async fn run(parsed_args: ParsedArgs) -> Result<()> {
     let config = load_config(&parsed_args.config_path)?;
     let http_client = Client::builder()
         .user_agent("agentty-host-connector")
+        .timeout(CONNECT_TIMEOUT)
         .build()
         .context("failed to build HTTP client")?;
 
@@ -133,36 +134,12 @@ async fn run(parsed_args: ParsedArgs) -> Result<()> {
                 "agentty host connector starting"
             );
 
-            let mut reconnect_delay_seconds = 1_u64;
-            loop {
-                tokio::select! {
-                    _ = shutdown_signal() => {
-                        info!("agentty host connector shutting down");
-                        return Ok(());
-                    }
-                    attempt = run_control_connection(&http_client, &config) => {
-                        match attempt.result {
-                            Ok(()) => {
-                                reconnect_delay_seconds = 1;
-                            }
-                            Err(error) => {
-                                let retry_delay_seconds = reconnect_delay_after_failure(
-                                    reconnect_delay_seconds,
-                                    attempt.connected_duration,
-                                );
-                                error!(
-                                    error = %error,
-                                    connected_for_ms = attempt.connected_duration.map_or(0, |duration| duration.as_millis()),
-                                    retry_in_seconds = retry_delay_seconds,
-                                    "connector control connection failed"
-                                );
-                                sleep(Duration::from_secs(retry_delay_seconds)).await;
-                                reconnect_delay_seconds =
-                                    (retry_delay_seconds.saturating_mul(2)).min(30);
-                            }
-                        }
-                    }
+            tokio::select! {
+                () = shutdown_signal() => {
+                    info!("agentty host connector shutting down");
+                    Ok(())
                 }
+                never = maintain_control_connection(&http_client, &config) => match never {},
             }
         }
         CommandMode::ProbeControl => {
@@ -252,62 +229,61 @@ fn load_config(path: &std::path::Path) -> Result<ConnectorConfig> {
     Ok(config)
 }
 
-async fn run_control_connection(
+async fn maintain_control_connection(client: &Client, config: &ConnectorConfig) -> Infallible {
+    let mut reconnect_delay_seconds = 1_u64;
+    loop {
+        let (error, connected_duration) = match open_control_websocket(client, config, false).await
+        {
+            Err(error) => (error, None),
+            Ok(mut websocket) => {
+                let connected_at = Instant::now();
+                let Err(error) = run_control_websocket_with_keepalive(
+                    &mut websocket,
+                    config.ssh_port,
+                    CONTROL_WEBSOCKET_KEEPALIVE_INTERVAL,
+                )
+                .await;
+                (error, Some(connected_at.elapsed()))
+            }
+        };
+        let retry_delay_seconds =
+            reconnect_delay_after_failure(reconnect_delay_seconds, connected_duration);
+        error!(
+            error = %error,
+            connected_for_ms = connected_duration.map_or(0, |duration| duration.as_millis()),
+            retry_in_seconds = retry_delay_seconds,
+            "connector control connection failed"
+        );
+        sleep(Duration::from_secs(retry_delay_seconds)).await;
+        reconnect_delay_seconds = retry_delay_seconds.saturating_mul(2).min(30);
+    }
+}
+
+async fn open_control_websocket(
     client: &Client,
     config: &ConnectorConfig,
-) -> ControlConnectionAttempt {
-    let token_response = match issue_control_session_token(client, config).await {
-        Ok(response) => response,
-        Err(error) => {
-            return ControlConnectionAttempt {
-                result: Err(error),
-                connected_duration: None,
-            };
-        }
-    };
+    is_probe: bool,
+) -> Result<RelayWebSocket> {
+    let token = issue_control_session_token(client, config).await?;
     info!(
         relay_host_id = %config.relay_host_id,
-        expires_at = token_response.expires_at_epoch_seconds,
+        expires_at = token.expires_at_epoch_seconds,
         "connector control session token issued"
     );
+    connect_websocket(websocket_request(
+        &token.websocket_url,
+        &token.authorization_token,
+        is_probe,
+    )?)
+    .await
+    .context("failed to connect connector control websocket")
+}
 
-    let request = match websocket_request(
-        &token_response.websocket_url,
-        &token_response.authorization_token,
-        false,
-    ) {
-        Ok(request) => request,
-        Err(error) => {
-            return ControlConnectionAttempt {
-                result: Err(error),
-                connected_duration: None,
-            };
-        }
-    };
-    let (mut websocket, _) = match connect_async(request)
+async fn connect_websocket(request: Request<()>) -> Result<RelayWebSocket> {
+    let (websocket, _) = timeout(CONNECT_TIMEOUT, connect_async(request))
         .await
-        .context("failed to connect connector control websocket")
-    {
-        Ok(connection) => connection,
-        Err(error) => {
-            return ControlConnectionAttempt {
-                result: Err(error),
-                connected_duration: None,
-            };
-        }
-    };
-
-    let connected_at = Instant::now();
-    let result = run_control_websocket_with_keepalive(
-        &mut websocket,
-        config.ssh_port,
-        CONTROL_WEBSOCKET_KEEPALIVE_INTERVAL,
-    )
-    .await;
-    ControlConnectionAttempt {
-        result,
-        connected_duration: Some(connected_at.elapsed()),
-    }
+        .context("timed out")??;
+    Ok(websocket)
 }
 
 fn reconnect_delay_after_failure(
@@ -325,23 +301,28 @@ async fn run_control_websocket_with_keepalive<S>(
     websocket: &mut tokio_tungstenite::WebSocketStream<S>,
     ssh_port: u16,
     keepalive_interval: Duration,
-) -> Result<()>
+) -> Result<Infallible>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let mut keepalive = interval(keepalive_interval);
     keepalive.set_missed_tick_behavior(MissedTickBehavior::Delay);
     keepalive.tick().await;
+    let mut last_received = Instant::now();
 
     loop {
         tokio::select! {
             _ = keepalive.tick() => {
+                if last_received.elapsed() >= CONTROL_WEBSOCKET_SILENCE_LIMIT {
+                    bail!("connector control websocket went silent");
+                }
                 websocket
                     .send(Message::Ping(Vec::new().into()))
                     .await
                     .context("failed to send connector control keepalive ping")?;
             }
             next_message = websocket.next() => {
+                last_received = Instant::now();
                 match next_message {
                     Some(message) => match message.context("connector control websocket failed")? {
                         Message::Text(text) => {
@@ -397,27 +378,7 @@ where
 }
 
 async fn probe_control_connection(client: &Client, config: &ConnectorConfig) -> Result<()> {
-    let token_response = issue_control_session_token(client, config).await?;
-    info!(
-        relay_host_id = %config.relay_host_id,
-        expires_at = token_response.expires_at_epoch_seconds,
-        "connector control probe token issued"
-    );
-
-    let (mut websocket, response) = connect_async(websocket_request(
-        &token_response.websocket_url,
-        &token_response.authorization_token,
-        true,
-    )?)
-    .await
-    .context("failed to connect connector control websocket")?;
-
-    if response.status().as_u16() != 101 {
-        bail!(
-            "connector control websocket returned unexpected status {}",
-            response.status()
-        );
-    }
+    let mut websocket = open_control_websocket(client, config, true).await?;
 
     match timeout(Duration::from_secs(2), websocket.next()).await {
         Ok(Some(Ok(Message::Close(_)))) | Ok(None) => {
@@ -467,7 +428,7 @@ async fn run_ssh_relay_session(
     let local_stream = TcpStream::connect(("127.0.0.1", ssh_port))
         .await
         .with_context(|| format!("failed to connect to local sshd on 127.0.0.1:{ssh_port}"))?;
-    let (websocket, _) = connect_async(websocket_request(
+    let websocket = connect_websocket(websocket_request(
         websocket_url,
         authorization_token,
         false,
@@ -523,7 +484,7 @@ fn websocket_request(
     websocket_url: &str,
     authorization_token: &str,
     is_probe: bool,
-) -> Result<tokio_tungstenite::tungstenite::http::Request<()>> {
+) -> Result<Request<()>> {
     let mut request = websocket_url
         .into_client_request()
         .context("failed to build websocket request")?;
