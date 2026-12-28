@@ -99,10 +99,6 @@ struct SSHLivenessCheck: Equatable {
     }
 }
 
-/// Proves that a direct connection was abandoned by the network: the host's
-/// kernel acknowledges nothing, although it accepts a new connection and at
-/// least one retransmission was sent after it did. A host that is merely busy
-/// still acknowledges, so it never counts as dead.
 enum SSHDeadPathCheck {
     nonisolated struct Sample: Sendable {
         let unacknowledgedBytes: UInt32
