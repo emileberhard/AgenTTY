@@ -146,23 +146,11 @@ and every uploaded App Store/TestFlight version, is the version everywhere:
 app, TestFlight, App Store metadata, GitHub release, host runtime, npm pairing
 package, Rust build identity and Sentry release. Manifest versions of 0.0.0 are
 inert development placeholders, never manually bumped. `release.yml` runs on
-every pushed tag and `admit` rejects anything but that tag. The builds then
-start at once. `numbers` picks the build number before `runtime` and `archive`,
-while `npm-candidate` builds independently. Neither `runtime` nor `npm-candidate`
-receives release credentials. `archive` builds unsigned and ad-hoc
-signs embedded frameworks deepest first, then app bundles. `ci` waits for
-`main`'s green CI on the same commit before `backend` deploys. After deployment
-and all three builds succeed, `github-release` publishes the runtime assets
-with the tag message verbatim. Only then does `testflight` export once through
-Xcode cloud signing, check entitlements and framework signatures, wait until
-the backend's `/healthz` reports the tag or newer and upload exactly that
-export with `altool` behind a step-history fence. `screenshots` captures each
-display's slides without credentials alongside `archive`. `testflight-notes` sets What to
-Test, `app-store` applies `AppStore/` and those slides to the prepared version
-and submits it for App Review, and `npm` publishes the pairing package with
-OIDC and provenance. App Store release stays manual. Rerun failed
-jobs from the tag's own run while it is still the newest version; a fix ships
-as the next patch. See the [CI guide](docs/agent-guides/ci-pipeline.md).
+every pushed tag and rejects any other tag. No client ships before `main`'s CI
+is green on that commit and the backend is deployed. Build jobs never receive
+release credentials. App Store release stays manual. Rerun failed jobs from the
+tag's own run while it is still the newest version; a fix ships as the next
+patch. The [CI guide](docs/agent-guides/ci-pipeline.md) owns the job sequence.
 
 Work in a locked worktree and preserve other agents' work. The task brief sets
 integration authority; do not merge, deploy or publish when assigned a
