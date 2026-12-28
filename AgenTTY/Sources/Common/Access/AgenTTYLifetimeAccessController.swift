@@ -355,10 +355,6 @@ final class AgenTTYLifetimeAccessController {
         return "Unlock Lifetime Access"
     }
 
-    var productPriceLabel: String? {
-        lifetimeProduct?.displayPrice ?? previewDisplayPrice
-    }
-
     var analyticsAccessState: AgenTTYAnalyticsAccessState {
         AgenTTYAnalyticsAccessState(
             hasFinishedInitialAccessLoad: hasFinishedInitialAccessLoad,

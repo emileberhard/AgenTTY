@@ -68,12 +68,12 @@ struct AutomaticHostSetupTroubleshootingView: View {
         case failed(AgenTTYSSHRecoveryDescription)
         case succeeded
 
-        static func failed(outcome: AgenTTYSSHTerminationOutcome?) -> Self {
-            guard let outcome else { return .failed(message: "The test connection didn’t reach a terminal.") }
+        static func failure(outcome: AgenTTYSSHTerminationOutcome?) -> Self {
+            guard let outcome else { return .failure(message: "The test connection didn’t reach a terminal.") }
             return .failed(AgenTTYSSHRecoveryGuidance.guidance(for: outcome))
         }
 
-        static func failed(message: String) -> Self {
+        static func failure(message: String) -> Self {
             .failed(AgenTTYSSHRecoveryDescription(title: "Connection Failed", message: message, suggestions: []))
         }
     }
@@ -86,7 +86,7 @@ struct AutomaticHostSetupTroubleshootingView: View {
         self.trustedHostKeyStore = trustedHostKeyStore
         self.onContinueToReview = onContinueToReview
         _draft = State(initialValue: draft)
-        _status = State(initialValue: .failed(outcome: draft.automaticVerificationFailureOutcome))
+        _status = State(initialValue: .failure(outcome: draft.automaticVerificationFailureOutcome))
     }
 
     private var canRetry: Bool {
@@ -272,7 +272,7 @@ struct AutomaticHostSetupTroubleshootingView: View {
     private func retryCurrentValues() {
         guard canRetry else { return }
         guard let selectedKeyID = draft.selectedKeyID else {
-            status = .failed(message: "The SSH key isn’t available on this device.")
+            status = .failure(message: "The SSH key isn’t available on this device.")
             return
         }
         guard let hostDraft = draft.makeHostDraft(authentication: .key(selectedKeyID)) else {
@@ -296,11 +296,11 @@ struct AutomaticHostSetupTroubleshootingView: View {
                     status = .succeeded
                     draft.automaticVerificationFailureOutcome = nil
                 case .failed(let outcome):
-                    status = .failed(outcome: outcome)
+                    status = .failure(outcome: outcome)
                     draft.automaticVerificationFailureOutcome = outcome
                 }
             } catch {
-                status = .failed(message: error.localizedDescription)
+                status = .failure(message: error.localizedDescription)
                 draft.automaticVerificationFailureOutcome = nil
             }
         }
