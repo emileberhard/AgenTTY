@@ -51,7 +51,7 @@ protocol TerminalClipboardPasteboard {
     var hasFiles: Bool { get }
     var itemProviders: [any TerminalClipboardItemProvider] { get }
     var hasStrings: Bool { get }
-    var string: String? { get }
+    func loadString() async -> String?
 }
 
 protocol TerminalClipboardItemProvider: Sendable {
@@ -147,7 +147,7 @@ enum TerminalClipboard {
             }
         }
 
-        guard pasteboard.hasStrings, let text = pasteboard.string, !text.isEmpty else {
+        guard pasteboard.hasStrings, let text = await pasteboard.loadString(), !text.isEmpty else {
             return nil
         }
         return .text(text)
@@ -481,7 +481,12 @@ private struct SystemTerminalClipboardPasteboard: TerminalClipboardPasteboard {
         pasteboard.hasStrings
     }
 
-    var string: String? {
+    func loadString() async -> String? {
+        await Self.string(on: pasteboard)
+    }
+
+    @concurrent
+    nonisolated private static func string(on pasteboard: UIPasteboard) async -> String? {
         pasteboard.string
     }
 }

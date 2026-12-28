@@ -10,31 +10,14 @@ import UIKit
 protocol TerminalInputSink: AnyObject {
     func sendTerminalBytes(_ bytes: [UInt8])
     var dictationDestination: TerminalBridge.DictationDestination? { get }
-    func insertClipboardText(_ text: String, fallbackBytes: [UInt8])
-    func insertClipboardImages(_ imagePayloads: [TerminalClipboardImagePayload], fallbackBytes: [UInt8])
-    func insertClipboardFiles(_ fileProviders: [any TerminalClipboardItemProvider], fallbackBytes: [UInt8])
+    func pasteClipboard(
+        fallbackBytes: [UInt8],
+        payload: @escaping @MainActor () async -> TerminalClipboardPastePayload?
+    )
     func setDirectionalPadCursorStyle(active: Bool)
     func dismissConnectionRecovery()
     func retryActiveConnection()
     func retryNotificationSetup()
-}
-
-extension TerminalInputSink {
-    func applyClipboardPastePayload(_ payload: TerminalClipboardPastePayload?, fallbackBytes: [UInt8]) {
-        switch payload {
-        case .images(let imagePayloads) where !imagePayloads.isEmpty:
-            insertClipboardImages(imagePayloads, fallbackBytes: fallbackBytes)
-
-        case .files(let fileProviders) where !fileProviders.isEmpty:
-            insertClipboardFiles(fileProviders, fallbackBytes: fallbackBytes)
-
-        case .text(let text) where !text.isEmpty:
-            insertClipboardText(text, fallbackBytes: fallbackBytes)
-
-        default:
-            sendTerminalBytes(fallbackBytes)
-        }
-    }
 }
 
 enum AgenTTYDictationAlert: Equatable {
@@ -119,21 +102,17 @@ final class TerminalInputRouter {
     private let makeAudioCapture: @MainActor (_ sampleRate: Int) -> any DictationAudioCapture
     @ObservationIgnored
     private var isDirectionalPadCursorStyleActive = false
-    @ObservationIgnored
-    private let clipboardPayloadProvider: @MainActor () async -> TerminalClipboardPastePayload?
 
     init(
         audioSessionBoundary: any DictationAudioSessionBoundary = SystemDictationAudioSessionBoundary(),
         dictationLibrary: AgenTTYDictationLibrary = .shared,
         dictationBackend: @escaping @MainActor () throws -> AgenTTYDictation.Backend = AgenTTYDictation.currentBackend,
-        makeAudioCapture: @escaping @MainActor (_ sampleRate: Int) -> any DictationAudioCapture = AgenTTYRealtimeAudioCapture.init(sampleRate:),
-        clipboardPayloadProvider: @escaping @MainActor () async -> TerminalClipboardPastePayload? = TerminalClipboard.generalPastePayload
+        makeAudioCapture: @escaping @MainActor (_ sampleRate: Int) -> any DictationAudioCapture = AgenTTYRealtimeAudioCapture.init(sampleRate:)
     ) {
         self.audioSessionBoundary = audioSessionBoundary
         self.dictationLibrary = dictationLibrary
         self.dictationBackend = dictationBackend
         self.makeAudioCapture = makeAudioCapture
-        self.clipboardPayloadProvider = clipboardPayloadProvider
     }
 
     func attach(sink: any TerminalInputSink) {
@@ -161,7 +140,7 @@ final class TerminalInputRouter {
                 char, isUppercase: keyboardState.isUppercase, modifiers: modifiers
             )
             if shouldHandleClipboardPaste(for: char, modifiers: modifiers) {
-                resolveAndHandleClipboardPaste(fallbackBytes: payload)
+                sink?.pasteClipboard(fallbackBytes: payload, payload: TerminalClipboard.generalPastePayload)
             } else {
                 sendBytes(payload)
             }
@@ -287,14 +266,6 @@ final class TerminalInputRouter {
         guard keyboardEncodingMode == .defaultShortcuts else { return false }
         guard modifiers.contains(.ctrl), !modifiers.contains(.alt) else { return false }
         return char.caseInsensitiveCompare("v") == .orderedSame
-    }
-
-    private func resolveAndHandleClipboardPaste(fallbackBytes: [UInt8]) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let payload = await clipboardPayloadProvider()
-            sink?.applyClipboardPastePayload(payload, fallbackBytes: fallbackBytes)
-        }
     }
 
     private func handleDictationTap() {

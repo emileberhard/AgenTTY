@@ -36,9 +36,7 @@ All keyboard input bypasses Ghostty's keyboard pipeline and goes directly to SSH
 Input routes implemented by `TerminalSurfaceViewIOS`:
 - `sendTerminalBytes(_ bytes:)` — direct bytes to SSH
 - `dictationDestination` — the current connection and active tmux pane for context and insertion
-- `insertClipboardText(_ text:, fallbackBytes:)` — clipboard text paste via tmux
-- `insertClipboardImages(_ imagePayloads:, fallbackBytes:)` — concurrent image uploads via SSH exec + one bracketed-paste event per successful remote path, emitted in clipboard order and paced by 500 ms between multi-image path events
-- `insertClipboardFiles(_ filePayloads:, fallbackBytes:)` — sequential streamed file uploads via SSH exec + one space-separated bracketed paste containing the successful remote paths
+- `pasteClipboard(fallbackBytes:payload:)` — the one clipboard paste. The bridge records the shell before the clipboard loads, because loading can wait for the paste prompt, another device or an upload. Text goes to the active shell and is discarded if the user has switched. Images upload concurrently and paste one path each, in clipboard order, 500 ms apart. Files upload in sequence and paste as one space-separated string. Attachment paths always go to the pane the paste started in, through `tmuxPasteCommand(for:target:)`
 
 ## Key Models (`KeyboardModels.swift`)
 
@@ -101,7 +99,7 @@ Default-only overrides:
 - `Alt+Left/Right` → `ESC b` / `ESC f` (word jump).
 - `Ctrl+Left/Right` → `^A` / `^E` (line start/end).
 - `Ctrl+Backspace` → `^U` (delete to start-of-line).
-- `Ctrl+V` uses async clipboard paste integration with precedence `images` → `files` → `text` → raw fallback. AgenTTY keeps provider `jpeg`/`png` image data as-is, normalizes unsupported image formats like `heic` to `jpeg`, resolves multiple image providers concurrently, uploads them concurrently, and emits successful image paths as separate bracketed paste events in clipboard order, pacing multi-image batches by 500 ms between path events so clients that collapse rapid successive pastes still treat each image separately. If no image payload resolves but copied file items are present, AgenTTY loads provider file representations, copies them into app-owned temp storage, uploads them sequentially with streamed SSH writes, and pastes the successful remote paths back as one space-separated bracketed paste string.
+- `Ctrl+V` uses async clipboard paste integration with precedence `images` → `files` → `text` → raw fallback. AgenTTY keeps provider `jpeg`/`png` image data as-is, normalizes unsupported image formats like `heic` to `jpeg`, resolves multiple image providers concurrently, uploads them concurrently, and pastes successful image paths separately in clipboard order, pacing multi-image batches by 500 ms between path events so clients that collapse rapid successive pastes still treat each image separately. If no image payload resolves but copied file items are present, AgenTTY loads provider file representations, copies them into app-owned temp storage, uploads them sequentially with streamed SSH writes, and pastes the successful remote paths back as one space-separated string. The clipboard is read off the main thread.
 
 Strict parity differences:
 - The override list above is disabled.
@@ -135,7 +133,7 @@ because it is already reflected in `key.characters`. Cmd-modified key events
 return `nil` from the mapper so they fall through to UIKit, which lets
 standard system Cmd-chords keep working. The two Cmd shortcuts the surface
 claims are Cmd+V via `keyCommands` bound to `#selector(paste(_:))`, which
-delegates to the same async `pasteClipboardContent()` path as touch-paste,
+calls the same `pasteClipboard(fallbackBytes:payload:)` as touch-paste,
 honoring the images → files → text precedence, and Cmd+Backspace, which the
 mapper normalizes to the same `.backspace` + `.ctrl` route as Ctrl+Backspace
 so it sends the existing line-delete payload.

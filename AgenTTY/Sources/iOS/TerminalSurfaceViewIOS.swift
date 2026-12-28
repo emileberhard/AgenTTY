@@ -557,19 +557,11 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
         bridge?.dictationDestination
     }
 
-    func insertClipboardText(_ text: String, fallbackBytes: [UInt8]) {
-        guard !text.isEmpty else { return }
-        bridge?.insertClipboardText(text, fallbackBytes: fallbackBytes)
-    }
-
-    func insertClipboardImages(_ imagePayloads: [TerminalClipboardImagePayload], fallbackBytes: [UInt8]) {
-        guard !imagePayloads.isEmpty else { return }
-        bridge?.insertClipboardImages(imagePayloads, fallbackBytes: fallbackBytes)
-    }
-
-    func insertClipboardFiles(_ fileProviders: [any TerminalClipboardItemProvider], fallbackBytes: [UInt8]) {
-        guard !fileProviders.isEmpty else { return }
-        bridge?.insertClipboardFiles(fileProviders, fallbackBytes: fallbackBytes)
+    func pasteClipboard(
+        fallbackBytes: [UInt8],
+        payload: @escaping @MainActor () async -> TerminalClipboardPastePayload?
+    ) {
+        bridge?.pasteClipboard(fallbackBytes: fallbackBytes, payload: payload)
     }
 
     func setDirectionalPadCursorStyle(active: Bool) {
@@ -598,7 +590,7 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
     }
 
     override func paste(_ sender: Any?) {
-        pasteClipboardContent()
+        pasteClipboard(fallbackBytes: [], payload: TerminalClipboard.generalPastePayload)
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -749,14 +741,6 @@ final class TerminalSurfaceViewIOS: UIView, GhosttySurfaceProvider, TerminalInpu
 
     private var hasPasteableClipboardContent: Bool {
         TerminalClipboard.hasPasteableGeneralContent()
-    }
-
-    private func pasteClipboardContent() {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let payload = await TerminalClipboard.generalPastePayload()
-            applyClipboardPastePayload(payload, fallbackBytes: [])
-        }
     }
 
     private var swipeSnapshotView: UIView?
