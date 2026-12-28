@@ -3,7 +3,9 @@
 ## Public checks
 
 `ci.yml` runs on pushes to `main` and on pull requests, on disposable hosted
-runners with no secrets or operator files. It executes the three Rust test
+runners with no secrets or operator files. `scripts/lint` checks Rust
+formatting, shell and Python scripts, and that the backend image builds with the
+Rust version in `rust-toolchain.toml`. CI also executes the three Rust test
 suites and the shell wrapper checks, builds the deployed backend image without
 pushing it, runs the pairing CLI type check, tests and bundle, the release
 tooling tests in `scripts/tests` and the iOS unit tests, compiles the live LLM

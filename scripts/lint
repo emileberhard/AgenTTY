@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+for manifest in services/backend tools/agentty-notify tools/agentty-host-connector; do
+  cargo fmt --check --manifest-path "$manifest/Cargo.toml"
+done
+
+rust_version="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+if ! grep -q "^FROM rust:$rust_version-" services/backend/deploy/Dockerfile; then
+  echo "The backend image must build with Rust $rust_version, as rust-toolchain.toml pins." >&2
+  exit 1
+fi
+
+shell_scripts=()
+python_scripts=()
+while IFS= read -r -d '' file; do
+  shebang=""
+  [[ -f "$file" && ! -L "$file" ]] && IFS= read -r shebang < <(head -c 80 "$file" | LC_ALL=C tr -d '\0') || true
+  case "$file:$shebang" in
+    *-config.sh:*) ;;
+    *:'#!'*bash*|*:'#!/bin/sh'*) shell_scripts+=("$file") ;;
+    *.py:*|*:'#!'*python3*) python_scripts+=("$file") ;;
+  esac
+done < <(git ls-files -z)
+shellcheck --severity=warning "${shell_scripts[@]}"
+ruff check --isolated --select E4,E7,E9,F,I "${python_scripts[@]}"

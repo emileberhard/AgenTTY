@@ -28,7 +28,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]] || git diff --name-only "$BASE" "$GITHUB_SHA" | grep -Eq '^(AppStore/|AgenTTY/Sources/iOS/Capture\.swift$|\.xcode-version$|\.github/workflows/ci\.yml$)'; then
+          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]] || ! git diff --quiet "$BASE" "$GITHUB_SHA" -- AppStore AgenTTY/Sources/iOS/Capture.swift .xcode-version .github/workflows/ci.yml; then
             echo 'capture=true' >> "$GITHUB_OUTPUT"
           fi
 
@@ -44,6 +44,15 @@ jobs:
       - run: cargo test --locked --manifest-path tools/agentty-notify/Cargo.toml
       - run: cargo test --locked --manifest-path tools/agentty-host-connector/Cargo.toml
       - run: ./scripts/test-host-shell-path
+
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pipx install ruff==0.17.8 && scripts/lint
 
   backend-image:
     runs-on: ubuntu-24.04
@@ -62,7 +71,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: npm install --global bun@1.4.3
+      - run: npm install --global "$(jq -r .packageManager tools/agentty-host/package.json)"
       - run: bun install --frozen-lockfile && bun run test && bun run build
         working-directory: tools/agentty-host
 
@@ -155,7 +164,7 @@ jobs:
       - name: Check that the release configuration never compiles the local unlock
         run: |
           settings=$(scripts/ios-public release-settings)
-          if grep -E '^ *(OTHER_SWIFT_FLAGS|SWIFT_ACTIVE_COMPILATION_CONDITIONS) = ' <<< "$settings" | grep -q AGENTTY_LOCAL_MAIN_UNLOCK; then
+          if grep -Eq '^ *(OTHER_SWIFT_FLAGS|SWIFT_ACTIVE_COMPILATION_CONDITIONS) = .*AGENTTY_LOCAL_MAIN_UNLOCK' <<< "$settings"; then
             echo "::error::The Release configuration compiles AGENTTY_LOCAL_MAIN_UNLOCK."; exit 1
           fi
       - name: Remove build output

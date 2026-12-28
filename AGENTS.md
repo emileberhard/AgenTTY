@@ -89,6 +89,7 @@ local `swift-development` skill if available before Swift/build/install work.
 | `just test-backend`, `just test-notify-helper`, `just test-host-connector`, `just test-host-shell` | Backend, host helper and shell wrapper checks |
 | `cd tools/agentty-host && bun install --frozen-lockfile && bun run test` | Pairing CLI checks |
 | `python3 -m unittest discover -s scripts/tests` | Release tooling checks |
+| `scripts/lint` | Formatting, shell and Python lint, and matching Rust pins; takes seconds |
 | `ARCHIVE_PATH=<new path> scripts/ios-public archive` | The unsigned Release archive that CI and the release build |
 | `just install-dev [UDID]`, `just build-dev` | Maintainers: the signed Dev app on the paired iPhone, or a retained checkpoint without a phone; `just delivery=mdm …` forces SimpleMDM |
 

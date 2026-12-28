@@ -2,7 +2,7 @@
 set -euo pipefail
 
 database_path="${1:-${AGENTTY_BACKEND_DATABASE_PATH:-$HOME/.agentty/backend.sqlite3}}"
-if [[ "$database_path" == "~/"* ]]; then
+if [[ "$database_path" == \~/* ]]; then
   database_path="$HOME/${database_path#~/}"
 fi
 

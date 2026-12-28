@@ -340,7 +340,7 @@ _ghostty-check-toolchain:
     xcode_build="$($xcodebuild_bin -version | awk '/Build version/ { print $3; exit }')"
     if [[ -z "${ZIG_GLOBAL_CACHE_DIR:-}" ]]; then
         cache_home="${XDG_CACHE_HOME:-$HOME/Library/Caches}"
-        export ZIG_GLOBAL_CACHE_DIR="$cache_home/AgenTTY/ghostty/zig-0.15.2-xcode-$xcode_build/global"
+        export ZIG_GLOBAL_CACHE_DIR="$cache_home/AgenTTY/ghostty/zig-$("$zig_bin" version)-xcode-$xcode_build/global"
     fi
     echo "▸ Probing Ghostty with $($xcodebuild_bin -version | tr '\n' ' ') and Zig $("$zig_bin" version)..."
     echo "▸ Shared Zig global cache: $ZIG_GLOBAL_CACHE_DIR"
@@ -372,7 +372,7 @@ _ghostty-build:
     # Share only the global cache across checkouts; Zig's local cache remains checkout-specific.
     if [[ -z "${ZIG_GLOBAL_CACHE_DIR:-}" ]]; then
         cache_home="${XDG_CACHE_HOME:-$HOME/Library/Caches}"
-        export ZIG_GLOBAL_CACHE_DIR="$cache_home/AgenTTY/ghostty/zig-0.15.2-xcode-$xcode_build/global"
+        export ZIG_GLOBAL_CACHE_DIR="$cache_home/AgenTTY/ghostty/zig-$("$zig_bin" version)-xcode-$xcode_build/global"
     fi
     echo "▸ Shared Zig global cache: $ZIG_GLOBAL_CACHE_DIR"
     if [[ -n "${ZIG_LOCAL_CACHE_DIR:-}" ]]; then

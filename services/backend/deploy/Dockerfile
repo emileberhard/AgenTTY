@@ -1,4 +1,4 @@
-FROM rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS build
+FROM rust:1.97.0-trixie@sha256:b92b8c8574f8f3b207fcb0912fb3e2de4041580b5934d90312d53938c9a038a9 AS build
 WORKDIR /src
 COPY . .
 RUN cargo build --manifest-path services/backend/Cargo.toml --release --locked

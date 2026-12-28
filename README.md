@@ -47,7 +47,7 @@ from App Store builds and from this repository.
 ## Development
 
 Use an Apple Silicon Mac with the Xcode that `.xcode-version` names and Just.
-Rust helpers use `rust-toolchain.toml`; the pairing CLI uses Bun 1.4.3. Dependencies are pinned in `AgenTTY.xcodeproj` and its
+Rust helpers use `rust-toolchain.toml`; the pairing CLI uses the Bun version in its `package.json`. Dependencies are pinned in `AgenTTY.xcodeproj` and its
 `Package.resolved`, and the package lockfiles.
 
 ```bash

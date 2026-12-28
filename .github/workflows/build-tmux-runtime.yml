@@ -166,7 +166,7 @@ jobs:
             test -f "$base/checksums.txt"
             test -f "$base/metadata.json"
             for entry in "${TMUX_RUNTIME_TERMINFO_ENTRIES[@]}"; do
-              find "$base/terminfo" -type f -name "$entry" | grep -q .
+              test -n "$(find "$base/terminfo" -type f -name "$entry")"
             done
           done
 

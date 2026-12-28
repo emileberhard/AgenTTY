@@ -114,7 +114,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: npm install --global bun@1.4.3
+      - run: npm install --global "$(jq -r .packageManager tools/agentty-host/package.json)"
       - name: Build the tagged pairing package
         working-directory: tools/agentty-host
         run: |

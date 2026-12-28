@@ -3,9 +3,9 @@ set -euo pipefail
 
 builder="${1:?Use build or zigbuild}"
 export PATH="$HOME/.cargo/bin:$PATH"
-expected_rust_version="${AGENTTY_RELEASE_RUST_VERSION:-1.97.0}"
-expected_zig_version="${AGENTTY_RELEASE_HOST_ZIG_VERSION:-0.17.0}"
-expected_cargo_zigbuild_version="${AGENTTY_RELEASE_CARGO_ZIGBUILD_VERSION:-0.22.1}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/host-helper-build-config.sh"
+rust_version="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$script_dir/../rust-toolchain.toml")"
 
 require_version() {
   if [[ "$3" != "$2" ]]; then
@@ -15,8 +15,8 @@ require_version() {
 }
 
 command -v rustup >/dev/null 2>&1 || { echo "FATAL: rustup is required." >&2; exit 1; }
-require_version rustc "$expected_rust_version" "$(rustc --version | awk '{print $2}')"
+require_version rustc "$rust_version" "$(rustc --version | awk '{print $2}')"
 if [[ "$builder" == zigbuild ]]; then
-  require_version Zig "$expected_zig_version" "$(zig version 2>/dev/null || true)"
-  require_version cargo-zigbuild "$expected_cargo_zigbuild_version" "$(cargo-zigbuild --version 2>/dev/null | awk '{print $2}' || true)"
+  require_version Zig "$HOST_HELPER_ZIG_VERSION" "$(zig version 2>/dev/null || true)"
+  require_version cargo-zigbuild "$HOST_HELPER_ZIGBUILD_VERSION" "$(cargo-zigbuild --version 2>/dev/null | awk '{print $2}' || true)"
 fi
