@@ -14,7 +14,7 @@ AgenTTY's own key grid is the default input surface, but it is no longer the onl
 
 Resolution order is deliberate: iPad landscape is `.hidden` unconditionally (the Magic Keyboard path, decided from scene shape because a full-screen iPad reports regular/regular in both orientations), an iPad sheet temporarily hides the custom grid, then a user-initiated hide wins, then the persisted `KeyboardInputMode` picks grid vs system keyboard.
 
-`KeyboardInputMode` (`Common/Config/KeyboardInputMode.swift`) is app-group-persisted under `keyboardInputMode`, defaults to `.custom`, and is exposed as the Settings row **Keyboard Style** with the two options *AgenTTY Keyboard* and *System Keyboard*.
+`KeyboardInputMode` (`Common/Config/KeyboardInputMode.swift`) is app-group-persisted under `keyboardInputMode`, defaults to `.custom`, and is exposed as the Settings row **Keyboard** with the two options *AgenTTY* and *System*.
 
 Hiding is transient, not persisted: `KeyboardState.isKeyboardHidden` is toggled by the floating glass chevron button the app shell keeps above the top-right of the keyboard/shelf (see `ios-surface-and-touch.md`) or by the top-left menu's `Show Keyboard`/`Hide Keyboard` item. There is no hide key inside the key grid. The grid animates in and out like the system keyboard — a bounce-free spring scoped to the inset content in `AgenTTYApp.swift` drives the grid's `.move` transition while the terminal snaps to final size in one resize rather than animating its layout per frame (see `ios-surface-and-touch.md`), applied immediately under Reduce Motion.
 
@@ -86,10 +86,10 @@ Centralized in `KeyboardState` (`@Observable`):
 
 ## Byte Encoding (`TerminalInputRouter`, `TerminalParityKeyEncoder`)
 
-Keyboard encoding has two persisted modes (`KeyboardEncodingMode`, app-group-backed in settings):
+Keyboard encoding has two persisted modes (`KeyboardEncodingMode`, app-group-backed, the Settings row **Key Handling**):
 
-- **Default (Shortcuts)**: parity baseline plus explicit navigation overrides.
-- **Strict Parity**: no overrides; all supported keys use parity sequences.
+- **Mac Shortcuts** (`defaultShortcuts`): parity baseline plus explicit navigation overrides.
+- **Raw** (`strictParity`): no overrides; all supported keys use parity sequences.
 
 Shared parity behavior (both modes):
 - Modified arrows use xterm/PC-style modifier CSI sequences (for example `Alt+Up` → `ESC[1;3A`), so modified arrows no longer emit double-escape payloads.
@@ -287,7 +287,7 @@ Unmounting `InAppKeyboardView` runs that same deactivation path, so any delibera
 | `DictationAudioSessionBoundary.swift` | Dictation audio-session boundary protocol + system AVAudioSession implementation |
 | `TerminalParityKeyEncoder.swift` | Parity-oriented key encoding for character and non-character actions |
 | `KeyboardEncodingMode.swift` | Persisted keyboard encoding mode (`default_shortcuts` vs `strict_parity`) |
-| `KeyboardInputMode.swift` | Persisted keyboard style (`custom` grid vs `system` keyboard) + Settings row copy |
+| `KeyboardInputMode.swift` | Persisted keyboard style (`custom` grid vs `system` keyboard) + Settings option names |
 | `KeyboardPresentationPolicy.swift` | Resolves `KeyboardSurfaceMode` from idiom, scene shape, input mode, sheet presentation and user-hidden state |
 | `KeyboardHiddenShelfView.swift` | Slim bottom shelf (shell dots + dir/branch chips) mounted for `.systemKeyboard` and `.hidden` |
 | `KeyboardModels.swift` | `KeyAction`, `KeyDefinition`, `ModifierKey` |

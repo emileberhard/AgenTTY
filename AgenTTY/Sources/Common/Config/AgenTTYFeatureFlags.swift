@@ -5,7 +5,6 @@ nonisolated enum AgenTTYFeatureFlags {
     static let shellTitleAIStorageKey = "shellTitleAIEnabled"
     static let dictationAIEnvironmentKey = "AGENTTY_ENABLE_DICTATION_AI"
     static let shellTitleAIEnvironmentKey = "AGENTTY_ENABLE_SHELL_TITLE_AI"
-    static let aiComingSoonLabel = "coming soon!"
 
     static var shellTitleAIAvailableInCurrentFlavor: Bool {
         AgenTTYBuildFlavor.current() != .main

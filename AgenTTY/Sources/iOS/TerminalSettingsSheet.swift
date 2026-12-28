@@ -23,10 +23,6 @@ struct TerminalSettingsSheet: View {
         case acknowledgements
     }
 
-    private var shellTitleAIUnavailableInCurrentFlavor: Bool {
-        !AgenTTYFeatureFlags.shellTitleAIAvailableInCurrentFlavor
-    }
-
     private var modelSelectionAvailableInCurrentFlavor: Bool {
         AgenTTYDictation.modelSelectionAvailableInCurrentFlavor
     }
@@ -49,7 +45,7 @@ struct TerminalSettingsSheet: View {
 
     private var dictationProviderSubtitle: String? {
         guard selectedDictationModel != nil else {
-            return "Select a provider"
+            return "Choose a provider"
         }
         return AgenTTYDictation.routerConfigured ? nil : "No llm-router key in this build"
     }
@@ -66,19 +62,20 @@ struct TerminalSettingsSheet: View {
         KeyboardEncodingMode(rawValue: keyboardEncodingModeRawValue) ?? .defaultValue
     }
 
-    private var selectedKeyboardInputMode: KeyboardInputMode {
-        KeyboardInputMode(rawValue: keyboardInputModeRawValue) ?? .defaultValue
-    }
-
-    private var enhancedDictationSubtitle: String {
-        AgenTTYDictation.enhancedDictationSubtitle(enabled: enhancedDictationEnabled)
+    private var selectedDictationProvider: Binding<AgenTTYDictation.Provider?> {
+        Binding(
+            get: { selectedDictationModel?.provider },
+            set: { provider in
+                if let model = provider?.models.first { selectDictationModel(model) }
+            }
+        )
     }
 
     private var newShellWorkingDirectorySubtitle: String {
         if reuseRightmostWorkingDirectoryForNewShells {
-            return "New shells start in the rightmost shell's folder."
+            return "New shells start in the last shell’s folder"
         }
-        return "New shells start in HOME."
+        return "New shells start in your home folder"
     }
 
     var body: some View {
@@ -94,6 +91,7 @@ struct TerminalSettingsSheet: View {
                         HStack(spacing: 12) {
                             FontSizeStepButton(
                                 systemName: "minus",
+                                label: "Decrease Font Size",
                                 enabled: TerminalFontSizeSetting.canDecrement(terminalFontSize)
                             ) {
                                 terminalFontSize = TerminalFontSizeSetting.decrement(terminalFontSize)
@@ -104,6 +102,7 @@ struct TerminalSettingsSheet: View {
 
                             FontSizeStepButton(
                                 systemName: "plus",
+                                label: "Increase Font Size",
                                 enabled: TerminalFontSizeSetting.canIncrement(terminalFontSize)
                             ) {
                                 terminalFontSize = TerminalFontSizeSetting.increment(terminalFontSize)
@@ -115,113 +114,72 @@ struct TerminalSettingsSheet: View {
                     TerminalSettingsRow(
                         icon: "keyboard",
                         iconTint: .teal,
-                        title: "Keyboard Mode",
+                        title: "Keyboard"
+                    ) {
+                        settingsPicker("Keyboard", selection: $keyboardInputModeRawValue) {
+                            ForEach(KeyboardInputMode.allCases, id: \.self) { mode in
+                                Text(mode.displayName).tag(mode.rawValue)
+                            }
+                        }
+                    }
+
+                    TerminalSettingsRow(
+                        icon: "command",
+                        iconTint: .teal,
+                        title: "Key Handling",
                         subtitle: selectedKeyboardEncodingMode.subtitle
                     ) {
-                        Menu {
+                        settingsPicker("Key Handling", selection: $keyboardEncodingModeRawValue) {
                             ForEach(KeyboardEncodingMode.allCases, id: \.self) { mode in
-                                Button(mode.displayName) {
-                                    keyboardEncodingModeRawValue = mode.rawValue
-                                }
+                                Text(mode.displayName).tag(mode.rawValue)
                             }
-                        } label: {
-                            settingsMenuLabel(title: selectedKeyboardEncodingMode.displayName)
                         }
                     }
 
-                    TerminalSettingsRow(
-                        icon: "keyboard.badge.ellipsis",
-                        iconTint: .teal,
-                        title: "Keyboard Style",
-                        subtitle: selectedKeyboardInputMode.subtitle
-                    ) {
-                        Menu {
-                            ForEach(KeyboardInputMode.allCases, id: \.self) { mode in
-                                Button(mode.displayName) {
-                                    keyboardInputModeRawValue = mode.rawValue
-                                }
-                            }
-                        } label: {
-                            settingsMenuLabel(title: selectedKeyboardInputMode.displayName)
-                        }
-                    }
-
-                    TerminalSettingsRow(
+                    settingsToggle(
                         icon: "folder.badge.plus",
                         iconTint: .orange,
-                        title: "Reuse Working Directory",
-                        subtitle: newShellWorkingDirectorySubtitle
-                    ) {
-                        Toggle("", isOn: $reuseRightmostWorkingDirectoryForNewShells)
-                            .labelsHidden()
-                            .tint(.orange)
+                        title: "Reuse Working Folder",
+                        subtitle: newShellWorkingDirectorySubtitle,
+                        isOn: $reuseRightmostWorkingDirectoryForNewShells
+                    )
+
+                    if AgenTTYFeatureFlags.shellTitleAIAvailableInCurrentFlavor {
+                        settingsToggle(
+                            icon: "text.quote",
+                            iconTint: .indigo,
+                            title: "Shell Titles",
+                            subtitle: "Gemini names each shell from its contents",
+                            isOn: $shellTitleAIEnabled
+                        )
                     }
                 }
                 .listRowBackground(AppTheme.sheetListRowBackground)
 
                 Section {
-                    TerminalSettingsRow(
-                        icon: "sparkles",
-                        iconTint: .indigo,
-                        title: "Shell Titles",
-                        subtitle: "Generate shell titles via Gemini"
-                    ) {
-                        if shellTitleAIUnavailableInCurrentFlavor {
-                            comingSoonLabel()
-                        } else {
-                            Toggle("", isOn: $shellTitleAIEnabled)
-                                .labelsHidden()
-                                .tint(.indigo)
-                        }
-                    }
-                    .opacity(shellTitleAIUnavailableInCurrentFlavor ? 0.55 : 1.0)
-
-                    TerminalSettingsRow(
+                    settingsToggle(
                         icon: "waveform",
                         iconTint: .purple,
-                        title: "Enhanced Dictation",
-                        subtitle: enhancedDictationSubtitle
-                    ) {
-                        Toggle("", isOn: $enhancedDictationEnabled)
-                            .labelsHidden()
-                            .tint(.purple)
-                    }
-
-                    if let profile = dictationLibrary.profile {
-                        TerminalSettingsRow(
-                            icon: "icloud",
-                            iconTint: .purple,
-                            title: "Sync Dictations Between Apps"
-                        ) {
-                            Toggle("", isOn: Binding(
-                                get: { profile.archiveEnabled },
-                                set: { dictationLibrary.setArchiveEnabled($0) }
-                            ))
-                            .labelsHidden()
-                            .tint(.purple)
-                            .disabled(dictationLibrary.isSavingSettings)
-                        }
-                    }
+                        title: "Dictation",
+                        subtitle: "Speech is transcribed in the cloud",
+                        isOn: $enhancedDictationEnabled
+                    )
 
                     if modelSelectionAvailableInCurrentFlavor && enhancedDictationEnabled {
                         TerminalSettingsRow(
                             icon: "server.rack",
-                            iconTint: .purple.opacity(0.7),
+                            iconTint: .purple,
                             title: "Provider",
                             subtitle: dictationProviderSubtitle,
                             subtitleColor: .red
                         ) {
-                            Menu {
-                                ForEach(AgenTTYDictation.Provider.allCases, id: \.self) { provider in
-                                    Button(provider.displayName) {
-                                        if let model = provider.models.first { selectDictationModel(model) }
-                                    }
+                            settingsPicker("Provider", selection: selectedDictationProvider) {
+                                if selectedDictationModel == nil {
+                                    Text("None").tag(AgenTTYDictation.Provider?.none)
                                 }
-                            } label: {
-                                settingsMenuLabel(
-                                    title: selectedDictationModel?.provider.displayName ?? "Not configured",
-                                    isError: selectedDictationModel == nil
-                                )
+                                ForEach(AgenTTYDictation.Provider.allCases, id: \.self) { provider in
+                                    Text(provider.displayName).tag(AgenTTYDictation.Provider?.some(provider))
+                                }
                             }
                             .disabled(dictationLibrary.isSavingSettings)
                         }
@@ -229,25 +187,38 @@ struct TerminalSettingsSheet: View {
                         if let selectedDictationModel {
                             TerminalSettingsRow(
                                 icon: "waveform.badge.mic",
-                                iconTint: .purple.opacity(0.5),
+                                iconTint: .purple,
                                 title: "Model",
                                 subtitle: dictationModelSubtitle
                             ) {
-                                Menu {
+                                settingsPicker(
+                                    "Model",
+                                    selection: Binding(
+                                        get: { selectedDictationModel },
+                                        set: { selectDictationModel($0) }
+                                    )
+                                ) {
                                     ForEach(selectedDictationModel.provider.models, id: \.self) { model in
-                                        Button(model.displayName) {
-                                            selectDictationModel(model)
-                                        }
+                                        Text(model.displayName).tag(model)
                                     }
-                                } label: {
-                                    settingsMenuLabel(title: selectedDictationModel.displayName)
                                 }
                                 .disabled(dictationLibrary.isSavingSettings)
                             }
                         }
                     }
-                } header: {
-                    Text("AI Features")
+
+                    if let profile = dictationLibrary.profile {
+                        settingsToggle(
+                            icon: "icloud",
+                            iconTint: .purple,
+                            title: "Sync Dictations Between Apps",
+                            isOn: Binding(
+                                get: { profile.archiveEnabled },
+                                set: { dictationLibrary.setArchiveEnabled($0) }
+                            )
+                        )
+                        .disabled(dictationLibrary.isSavingSettings)
+                    }
                 }
                 .listRowBackground(AppTheme.sheetListRowBackground)
 
@@ -255,7 +226,14 @@ struct TerminalSettingsSheet: View {
                     Button {
                         navigation.navigate(to: .acknowledgements)
                     } label: {
-                        Label("Acknowledgements", systemImage: "doc.text")
+                        TerminalSettingsRow(
+                            icon: "doc.text",
+                            iconTint: .gray,
+                            title: "Acknowledgements"
+                        ) {
+                            SheetDisclosureChevron()
+                        }
+                        .contentShape(.rect)
                     }
                 }
                 .listRowBackground(AppTheme.sheetListRowBackground)
@@ -300,36 +278,30 @@ struct TerminalSettingsSheet: View {
 }
 
 @MainActor
-private func settingsMenuLabel(title: String, isError: Bool = false) -> some View {
-    HStack(spacing: 6) {
-        Text(title)
-            .font(.subheadline)
-            .foregroundStyle(isError ? .red : .primary)
-        Image(systemName: "chevron.up.chevron.down")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-    }
-    .lineLimit(1)
-    .padding(.horizontal, 12)
-    .padding(.vertical, 6)
-    .background(
-        RoundedRectangle(cornerRadius: 8)
-            .stroke(AppTheme.primaryText.opacity(0.3), lineWidth: 1)
-    )
+private func settingsPicker(
+    _ title: String,
+    selection: Binding<some Hashable>,
+    @ViewBuilder content: () -> some View
+) -> some View {
+    Picker(title, selection: selection, content: content)
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .tint(AppTheme.secondaryText)
+        .fixedSize()
 }
 
 @MainActor
-private func comingSoonLabel() -> some View {
-    Text(AgenTTYFeatureFlags.aiComingSoonLabel)
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(
-            Capsule()
-                .stroke(AppTheme.primaryText.opacity(0.25), lineWidth: 1)
-        )
+private func settingsToggle(
+    icon: String,
+    iconTint: Color,
+    title: String,
+    subtitle: String? = nil,
+    isOn: Binding<Bool>
+) -> some View {
+    TerminalSettingsRow(icon: icon, iconTint: iconTint, title: title, subtitle: subtitle) {
+        Toggle(title, isOn: isOn)
+            .labelsHidden()
+    }
 }
 
 private let fontSizeControlHeight: CGFloat = 28
@@ -337,22 +309,23 @@ private let fontSizeControlHeight: CGFloat = 28
 @safe
 private struct FontSizeStepButton: View {
     let systemName: String
+    let label: String
     let enabled: Bool
     let action: () -> Void
 
     var body: some View {
-        Button {
-            if enabled { action() }
-        } label: {
+        Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(Color.primary)
                 .frame(width: fontSizeControlHeight, height: fontSizeControlHeight)
                 .background(Color.secondary.opacity(0.12), in: Circle())
                 .overlay(Circle().stroke(AppTheme.primaryText.opacity(0.3), lineWidth: 1))
-                .contentShape(Circle())
+                .contentShape(Circle().inset(by: -6))
         }
         .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
         .buttonRepeatBehavior(.enabled)
         .opacity(enabled ? 1 : 0.3)
         .animation(.easeOut(duration: 0.15), value: enabled)
@@ -444,6 +417,16 @@ private struct FontSizeSlider: View {
             .frame(maxHeight: .infinity, alignment: .center)
         }
         .frame(height: 36)
+        .accessibilityElement()
+        .accessibilityLabel("Font Size")
+        .accessibilityValue("\(TerminalFontSizeSetting.formattedValue(value)) points")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: value = TerminalFontSizeSetting.increment(value)
+            case .decrement: value = TerminalFontSizeSetting.decrement(value)
+            @unknown default: break
+            }
+        }
         .animation(.interpolatingSpring(stiffness: 300, damping: 25), value: isDragging)
         .sensoryFeedback(.impact(flexibility: .rigid, intensity: 0.8), trigger: isDragging)
     }
@@ -469,9 +452,8 @@ struct TerminalSettingsRow<TrailingContent: View>: View {
 
                 if let subtitle {
                     Text(subtitle)
-                        .font(.caption2)
+                        .font(.caption)
                         .foregroundStyle(subtitleColor)
-                        .lineLimit(2)
                 }
             }
 

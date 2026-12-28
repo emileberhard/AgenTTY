@@ -10,18 +10,9 @@ enum KeyboardInputMode: String, CaseIterable {
     var displayName: String {
         switch self {
         case .custom:
-            return "AgenTTY Keyboard"
+            return "AgenTTY"
         case .system:
-            return "System Keyboard"
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .custom:
-            return "Terminal-optimized keys, modifiers, and shell switcher."
-        case .system:
-            return "Standard iOS keyboard, including its own dictation key."
+            return "System"
         }
     }
 }

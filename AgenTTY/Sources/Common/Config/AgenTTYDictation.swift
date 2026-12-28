@@ -146,24 +146,6 @@ nonisolated enum AgenTTYDictation {
                 true
             }
         }
-
-        var enabledSubtitle: String {
-            switch self {
-            case .relayMAITranscribe2:
-                "MAI-Transcribe-2 cloud dictation"
-            case .selectableModels:
-                "Transcription via AI provider"
-            }
-        }
-
-        var disabledSubtitle: String {
-            switch self {
-            case .relayMAITranscribe2:
-                "Server-backed transcription disabled"
-            case .selectableModels:
-                "AI transcription disabled"
-            }
-        }
     }
 
     nonisolated enum Backend: Sendable {
@@ -216,10 +198,6 @@ nonisolated enum AgenTTYDictation {
 
     static var modelSelectionAvailableInCurrentFlavor: Bool {
         currentTranscriptionMode.modelSelectionAvailable
-    }
-
-    static func enhancedDictationSubtitle(enabled: Bool) -> String {
-        enabled ? currentTranscriptionMode.enabledSubtitle : currentTranscriptionMode.disabledSubtitle
     }
 
     enum ConfigurationError: LocalizedError, Sendable {

@@ -10,18 +10,18 @@ enum KeyboardEncodingMode: String, CaseIterable {
     var displayName: String {
         switch self {
         case .defaultShortcuts:
-            return "Default (Shortcuts)"
+            return "Mac Shortcuts"
         case .strictParity:
-            return "Strict Parity"
+            return "Raw"
         }
     }
 
     var subtitle: String {
         switch self {
         case .defaultShortcuts:
-            return "Parity baseline with Mac-style nav shortcuts."
+            return "Ctrl+V pastes, Option+arrow moves a word"
         case .strictParity:
-            return "No overrides. Encodes keys exactly as parity mode."
+            return "Every key goes to the terminal as typed"
         }
     }
 }
