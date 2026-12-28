@@ -12,9 +12,9 @@ enum AppTheme {
 
         static let fallback = GhosttyResolvedTheme(
             background: UIColor(red: 40 / 255.0, green: 44 / 255.0, blue: 52 / 255.0, alpha: 1),
-            foreground: UIColor.white,
+            foreground: .white,
             selectionBackground: UIColor(red: 0.20, green: 0.38, blue: 0.65, alpha: 1),
-            cursorColor: UIColor.white,
+            cursorColor: .white,
             palette: []
         )
     }
@@ -45,51 +45,10 @@ enum AppTheme {
         let dpadActiveGlow: UIColor
         let dpadInactiveArrow: UIColor
         let terminalBackgroundBright: UIColor
-
-        static let `default`: Palette = {
-            let terminalBackground = UIColor(red: 40 / 255.0, green: 44 / 255.0, blue: 52 / 255.0, alpha: 1)
-            let terminalForeground = UIColor.white
-            let keyboardBackground = UIColor(red: 0.13, green: 0.14, blue: 0.17, alpha: 1)
-            let accent = UIColor(red: 0.20, green: 0.38, blue: 0.65, alpha: 1)
-            let destructive = UIColor(red: 0.72, green: 0.24, blue: 0.23, alpha: 1)
-            let charFill = UIColor.white.withAlphaComponent(0.12)
-            let charFillPressed = UIColor.white.withAlphaComponent(0.20)
-            let modFill = UIColor.white.withAlphaComponent(0.16)
-            let modFillPressed = UIColor.white.withAlphaComponent(0.24)
-            let activeFill = accent.mixed(with: terminalForeground, amount: 0.30)
-            let activeFillPressed = activeFill.mixed(with: terminalForeground, amount: 0.12)
-            return Palette(
-                terminalBackground: terminalBackground,
-                keyboardBackground: keyboardBackground,
-                accent: accent,
-                destructiveKey: destructive,
-                destructiveKeyPressed: destructive.mixed(with: terminalForeground, amount: 0.18),
-                processingKey: UIColor(red: 0.68, green: 0.55, blue: 0.18, alpha: 1),
-                processingKeyPressed: UIColor(red: 0.78, green: 0.64, blue: 0.22, alpha: 1),
-                keyCharacterIdle: charFill,
-                keyCharacterPressed: charFillPressed,
-                keyModifierIdle: modFill,
-                keyModifierPressed: modFillPressed,
-                keyActiveModifierIdle: activeFill,
-                keyActiveModifierPressed: activeFillPressed,
-                keyLockedModifierIdle: UIColor(red: 0.66, green: 0.16, blue: 0.52, alpha: 0.98),
-                keyLockedModifierPressed: UIColor(red: 0.74, green: 0.20, blue: 0.58, alpha: 1.0),
-                keyLockedModifierStroke: UIColor(red: 1.00, green: 0.56, blue: 0.88, alpha: 1.0),
-                keyLockedModifierIcon: UIColor(red: 1.00, green: 0.88, blue: 0.97, alpha: 0.99),
-                keyStroke: terminalForeground.withAlphaComponent(0.20),
-                primaryText: terminalForeground,
-                secondaryText: terminalForeground.withAlphaComponent(0.65),
-                keyShadow: UIColor.black.withAlphaComponent(0.4),
-                dpadActiveArrow: terminalForeground,
-                dpadActiveGlow: terminalForeground.withAlphaComponent(0.5),
-                dpadInactiveArrow: terminalForeground.withAlphaComponent(0.3),
-                terminalBackgroundBright: terminalBackground.mixed(with: terminalForeground, amount: 0.18)
-            )
-        }()
     }
 
-    private static var palette = Palette.default
-    private(set) static var ghosttyResolvedTheme: GhosttyResolvedTheme = .fallback
+    private(set) static var ghosttyResolvedTheme = GhosttyResolvedTheme.fallback
+    private static var palette = makePalette(for: .fallback)
 
     // MARK: - Terminal
 
@@ -160,7 +119,10 @@ enum AppTheme {
 
     static func applyGhosttyResolvedTheme(_ resolvedTheme: GhosttyResolvedTheme) {
         ghosttyResolvedTheme = resolvedTheme
+        palette = makePalette(for: resolvedTheme)
+    }
 
+    private static func makePalette(for resolvedTheme: GhosttyResolvedTheme) -> Palette {
         let terminalBackground = resolvedTheme.background.withAlphaComponent(1)
         let terminalForeground = resolvedTheme.foreground.withAlphaComponent(1)
         let selectionBackground = resolvedTheme.selectionBackground.withAlphaComponent(1)
@@ -216,7 +178,7 @@ enum AppTheme {
         let keyShadow = UIColor.black.withAlphaComponent(shadowAlpha)
         let keyStroke = terminalForeground.withAlphaComponent(0.18)
 
-        palette = Palette(
+        return Palette(
             terminalBackground: terminalBackground,
             keyboardBackground: keyboardBackground,
             accent: accent,

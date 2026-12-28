@@ -798,7 +798,6 @@ struct AgenTTYTests {
     func hostRuntimeIntegrityManifestIsStableAndUsesManagedRelativePaths() {
         let artifacts = AgenTTYResolvedHostRuntimeArtifacts(
             runtimeVersion: "2.8.4",
-            hostPlatform: .darwinArm64,
             tmuxData: Data("tmux".utf8),
             tmuxSHA256: "tmux-hash",
             notifyData: Data("notify".utf8),
@@ -1039,13 +1038,6 @@ struct AgenTTYTests {
         TerminalClipboard.removeTemporaryFile(at: fileURL)
 
         #expect(!FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)))
-    }
-
-    @MainActor
-    @Test
-    func ghosttyWindowPaddingCLIValueEncoding() {
-        #expect(AgenTTYGhosttyConfig.WindowPadding(topLeft: 3, bottomRight: 3).cliValue == "3")
-        #expect(AgenTTYGhosttyConfig.WindowPadding(topLeft: 1, bottomRight: 4).cliValue == "1,4")
     }
 
     @MainActor

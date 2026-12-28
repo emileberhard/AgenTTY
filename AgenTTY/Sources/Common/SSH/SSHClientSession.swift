@@ -36,7 +36,6 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
     var inboundReadCount: Int { inboundActivity.count }
 
     private let pendingWork = SSHPendingWork()
-    private let sshHandlerName = "agentty.ssh.handler"
     private static let remoteFileUploadChunkSize = 64 * 1024
     private let connectionStartedAtNanoseconds = DispatchTime.now().uptimeNanoseconds
 
@@ -44,9 +43,6 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
     private var shellChannel: Channel?
     private var didDisconnect = false
     private var pendingOutboundData: [Data] = []
-    private var outboundWriteCount = 0
-    private var windowSizeUpdateCount = 0
-    private var didLogWindowSizeBeforeShell = false
     private var latestWindowSize: TerminalWindowSize?
     private var didBecomeReady = false
 
@@ -98,7 +94,7 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
             self?.authenticationSucceeded(on: channel)
         }
         let bootstrap = ClientBootstrap(group: group)
-            .channelInitializer { [authDelegate, hostDelegate, failureRecorder, sshHandlerName, inboundActivity] channel in
+            .channelInitializer { [authDelegate, hostDelegate, failureRecorder, inboundActivity] channel in
                 do {
                     let sshHandler = NIOSSHHandler(
                         role: .client(
@@ -112,7 +108,7 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
                         inboundChildChannelInitializer: nil
                     )
                     try channel.pipeline.syncOperations.addHandler(inboundActivity)
-                    try channel.pipeline.syncOperations.addHandler(sshHandler, name: sshHandlerName)
+                    try channel.pipeline.syncOperations.addHandler(sshHandler)
                     try channel.pipeline.syncOperations.addHandler(
                         RootSSHDiagnosticsHandler(failureRecorder: failureRecorder, authenticated: authenticated)
                     )
@@ -144,9 +140,8 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
 
             switch result {
             case .failure(let error):
-                let rawReason = "connect failed: \(error.localizedDescription)"
                 notifyDisconnect(
-                    Self.connectFailureOutcome(for: error, rawReason: rawReason)
+                    Self.connectFailureOutcome(for: error, rawReason: "connect failed: \(error.localizedDescription)")
                 )
 
             case .success(let channel):
@@ -161,14 +156,14 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
 
                 channel.closeFuture.whenComplete { [weak self] _ in
                     guard let self else { return }
-                    let rawReason = "ssh transport closed"
+                    let wasReady = self.didBecomeReady
                     self.notifyDisconnect(
                         AgenTTYSSHTerminationOutcome(
                             category: .transportClosed,
-                            failureStage: self.didBecomeReady ? .postReadySession : .transport,
-                            rawReason: rawReason,
-                            wasReady: self.didBecomeReady,
-                            shouldReconnect: !self.didBecomeReady
+                            failureStage: wasReady ? .postReadySession : .transport,
+                            rawReason: "ssh transport closed",
+                            wasReady: wasReady,
+                            shouldReconnect: !wasReady
                         )
                     )
                 }
@@ -186,7 +181,7 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
             case .oneOffCommands: nil
             }
             do {
-                try await self.runPreShellProvisionerIfNeeded()
+                try await self.preShellProvisioner?(self)
             } catch {
                 self.notifyDisconnect(Self.preShellFailureOutcome(for: error))
                 return
@@ -210,14 +205,9 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
 
         stateQueue.async { [self] in
             if let shellChannel {
-                write(data, on: shellChannel, source: "live")
-                return
-            }
-
-            pendingOutboundData.append(data)
-            let queueDepth = pendingOutboundData.count
-            if EsmaDiagnostics.shouldLog(counter: queueDepth, defaultLimit: 2) {
-                EsmaLog.ssh.info("queued outbound bytes=\(data.count) depth=\(queueDepth) while shell channel is not ready")
+                write(data, on: shellChannel)
+            } else {
+                pendingOutboundData.append(data)
             }
         }
     }
@@ -306,7 +296,7 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
             let success = execHandler.exitStatus == 0
             if !success {
                 EsmaLog.ssh.error(
-                    "clipboard file upload failed status=\(String(describing: execHandler.exitStatus), privacy: .public) output=\(execHandler.outputPreview, privacy: .public)"
+                    "clipboard file upload failed status=\(String(describing: execHandler.exitStatus), privacy: .public)"
                 )
             }
             return success
@@ -318,27 +308,14 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
         }
     }
 
-    func updateWindowSize(columns: Int, rows: Int, widthPx: Int, heightPx: Int) {
-        let safeSize = TerminalWindowSize(columns: columns, rows: rows, widthPx: widthPx, heightPx: heightPx)
-
-        let shellChannel = stateQueue.sync { () -> Channel? in
-            latestWindowSize = safeSize
+    func updateWindowSize(_ size: TerminalWindowSize) {
+        let shellChannel = stateQueue.sync {
+            latestWindowSize = size
             return self.shellChannel
         }
-
-        guard let shellChannel else {
-            let shouldLog = stateQueue.sync {
-                if didLogWindowSizeBeforeShell { return false }
-                didLogWindowSizeBeforeShell = true
-                return true
-            }
-            if shouldLog {
-                EsmaLog.ssh.info("queued early window size update: no shell channel yet cols=\(safeSize.columns) rows=\(safeSize.rows) px=\(safeSize.widthPx)x\(safeSize.heightPx)")
-            }
-            return
+        if let shellChannel {
+            sendWindowSize(size, on: shellChannel)
         }
-
-        sendWindowSize(safeSize, on: shellChannel, reason: "layout update")
     }
 
     func close() {
@@ -358,101 +335,79 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
     }
 
     private func startInteractiveShell(on channel: Channel) {
-        guard let requestedSize = stateQueue.sync(execute: { latestWindowSize }) else {
-            notifyDisconnect(
-                AgenTTYSSHTerminationOutcome(
-                    category: .other,
-                    failureStage: .ptyBootstrap,
-                    rawReason: "missing initial terminal size before PTY bootstrap",
-                    wasReady: false,
-                    shouldReconnect: false
-                )
-            )
+        guard let size = stateQueue.sync(execute: { latestWindowSize }) else {
+            notifyBootstrapFailure(.ptyBootstrap, "missing initial terminal size before PTY bootstrap")
             return
         }
         EsmaLog.ssh.info(
-            "requesting pty cols=\(requestedSize.columns) rows=\(requestedSize.rows) px=\(requestedSize.widthPx)x\(requestedSize.heightPx) tmux_session=\(AgenTTYConnection.tmuxSessionName, privacy: .public)"
+            "requesting pty cols=\(size.columns) rows=\(size.rows) px=\(size.widthPx)x\(size.heightPx) tmux_session=\(AgenTTYConnection.tmuxSessionName, privacy: .public)"
         )
 
         let pty = SSHChannelRequestEvent.PseudoTerminalRequest(
             wantReply: true,
             term: "xterm-256color",
-            terminalCharacterWidth: requestedSize.columns,
-            terminalRowHeight: requestedSize.rows,
-            terminalPixelWidth: requestedSize.widthPx,
-            terminalPixelHeight: requestedSize.heightPx,
+            terminalCharacterWidth: size.columns,
+            terminalRowHeight: size.rows,
+            terminalPixelWidth: size.widthPx,
+            terminalPixelHeight: size.heightPx,
             terminalModes: SSHTerminalModes([:])
         )
-
         channel.triggerUserOutboundEvent(pty).whenComplete { [weak self] result in
             guard let self else { return }
-
             switch result {
             case .failure(let error):
-                self.notifyDisconnect(
-                    AgenTTYSSHTerminationOutcome(
-                    category: .other,
-                    failureStage: .ptyBootstrap,
-                    rawReason: "failed to request PTY: \(error.localizedDescription)",
-                    wasReady: false,
-                    shouldReconnect: false
-                )
-                )
+                self.notifyBootstrapFailure(.ptyBootstrap, "failed to request PTY: \(error.localizedDescription)")
             case .success:
-                let command = SSHChannelRequestEvent.ExecRequest(
-                    command: AgenTTYConnection.tmuxBootstrapCommand,
-                    wantReply: true
-                )
-                channel.triggerUserOutboundEvent(command).whenComplete { [weak self] execResult in
-                    guard let self else { return }
-
-                    switch execResult {
-                    case .failure(let error):
-                        self.notifyDisconnect(
-                            AgenTTYSSHTerminationOutcome(
-                                category: .other,
-                                failureStage: .tmuxBootstrap,
-                                rawReason: "failed to start tmux shell bootstrap: \(error.localizedDescription)",
-                                wasReady: false,
-                                shouldReconnect: false
-                            )
-                        )
-                    case .success:
-                        EsmaLog.ssh.info(
-                            "tmux bootstrap ready total_elapsed_ms=\(self.elapsedMillisecondsSinceConnectionStart())"
-                        )
-                        self.didBecomeReady = true
-                        self.applyLatestWindowSize(on: channel, reason: "shell ready")
-                        self.flushPendingOutbound(on: channel)
-                        self.readyHandler()
-                    }
-                }
+                self.startTmux(on: channel)
             }
         }
     }
 
-    private func runPreShellProvisionerIfNeeded() async throws {
-        guard let preShellProvisioner else { return }
-        try await preShellProvisioner(self)
+    private func startTmux(on channel: Channel) {
+        let command = SSHChannelRequestEvent.ExecRequest(
+            command: AgenTTYConnection.tmuxBootstrapCommand,
+            wantReply: true
+        )
+        channel.triggerUserOutboundEvent(command).whenComplete { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let error):
+                self.notifyBootstrapFailure(
+                    .tmuxBootstrap,
+                    "failed to start tmux shell bootstrap: \(error.localizedDescription)"
+                )
+            case .success:
+                EsmaLog.ssh.info(
+                    "tmux bootstrap ready total_elapsed_ms=\(self.elapsedMillisecondsSinceConnectionStart())"
+                )
+                self.didBecomeReady = true
+                if let size = self.stateQueue.sync(execute: { self.latestWindowSize }) {
+                    self.sendWindowSize(size, on: channel)
+                }
+                self.flushPendingOutbound(on: channel)
+                self.readyHandler()
+            }
+        }
+    }
+
+    private func notifyBootstrapFailure(
+        _ stage: AgenTTYSSHFailureStage,
+        _ rawReason: String,
+        shouldReconnect: Bool = false
+    ) {
+        notifyDisconnect(
+            AgenTTYSSHTerminationOutcome(
+                category: .other,
+                failureStage: stage,
+                rawReason: rawReason,
+                wasReady: false,
+                shouldReconnect: shouldReconnect
+            )
+        )
     }
 
     private func openShellChannel(on rootChannel: Channel) -> EventLoopFuture<Channel> {
-        lookupSSHHandler(on: rootChannel).flatMap { sshHandler in
-            let childPromise = rootChannel.eventLoop.makePromise(of: Channel.self)
-            sshHandler.createChannel(childPromise) { childChannel, channelType in
-                guard channelType == .session else {
-                    return childChannel.eventLoop.makeFailedFuture(SSHSessionError.invalidChannelType)
-                }
-                let shellHandler = ShellChannelHandler(outputHandler: self.outputHandler)
-                do {
-                    try childChannel.pipeline.syncOperations.addHandler(shellHandler)
-                    return childChannel.eventLoop.makeSucceededFuture(())
-                } catch {
-                    return childChannel.eventLoop.makeFailedFuture(error)
-                }
-            }
-            return childPromise.futureResult
-        }
+        openSessionChannel(on: rootChannel, handler: ShellChannelHandler(outputHandler: outputHandler))
     }
 
     private func startShell(whenOpen shell: EventLoopFuture<Channel>) {
@@ -460,14 +415,10 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
             guard let self else { return }
             switch childResult {
             case .failure(let error):
-                self.notifyDisconnect(
-                    AgenTTYSSHTerminationOutcome(
-                        category: .other,
-                        failureStage: .shellChannel,
-                        rawReason: "failed to open shell channel: \(error.localizedDescription)",
-                        wasReady: false,
-                        shouldReconnect: true
-                    )
+                self.notifyBootstrapFailure(
+                    .shellChannel,
+                    "failed to open shell channel: \(error.localizedDescription)",
+                    shouldReconnect: true
                 )
             case .success(let childChannel):
                 EsmaLog.ssh.info(
@@ -480,14 +431,14 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
 
                 childChannel.closeFuture.whenComplete { [weak self] _ in
                     guard let self else { return }
-                    let rawReason = "shell channel closed"
+                    let wasReady = self.didBecomeReady
                     self.notifyDisconnect(
                         AgenTTYSSHTerminationOutcome(
                             category: .shellClosed,
-                            failureStage: self.didBecomeReady ? .postReadySession : .shellChannel,
-                            rawReason: rawReason,
-                            wasReady: self.didBecomeReady,
-                            shouldReconnect: self.didBecomeReady
+                            failureStage: wasReady ? .postReadySession : .shellChannel,
+                            rawReason: "shell channel closed",
+                            wasReady: wasReady,
+                            shouldReconnect: wasReady
                         )
                     )
                 }
@@ -572,7 +523,7 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
                             let result = execHandler.result
                             if case .failure = result {
                                 EsmaLog.ssh.error(
-                                    "\(logLabel, privacy: .public) exec failed status=\(String(describing: execHandler.exitStatus), privacy: .public) output=\(execHandler.outputPreview, privacy: .public)"
+                                    "\(logLabel, privacy: .public) exec failed status=\(String(describing: execHandler.exitStatus), privacy: .public)"
                                 )
                             }
                             complete(result)
@@ -626,36 +577,31 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
         of channel: Channel,
         _ body: @escaping @Sendable (_ complete: @escaping @Sendable (Result<Success, Error>) -> Void) -> Void
     ) async -> Result<Success, Error> {
-        await onEventLoop(of: channel, ifUnavailable: .failure(SSHSessionError.closed), body)
+        await onEventLoop(of: channel, ifUnavailable: .failure(SSHCommandFailure.channelFailed), body)
     }
 
     private func startOneOffExecChannel(
         command: String,
         on rootChannel: Channel
     ) -> EventLoopFuture<(Channel, ExecCommandChannelHandler)> {
-        lookupSSHHandler(on: rootChannel)
-            .flatMap { sshHandler -> EventLoopFuture<(Channel, ExecCommandChannelHandler)> in
-                let childPromise = rootChannel.eventLoop.makePromise(of: Channel.self)
-                let execHandler = ExecCommandChannelHandler()
+        let execHandler = ExecCommandChannelHandler()
+        return openSessionChannel(on: rootChannel, handler: execHandler).flatMap { childChannel in
+            let request = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)
+            return childChannel.triggerUserOutboundEvent(request).map { (childChannel, execHandler) }
+        }
+    }
 
-                sshHandler.createChannel(childPromise) { childChannel, channelType in
-                    guard channelType == .session else {
-                        return childChannel.eventLoop.makeFailedFuture(SSHSessionError.invalidChannelType)
-                    }
-                    do {
-                        try childChannel.pipeline.syncOperations.addHandler(execHandler)
-                        return childChannel.eventLoop.makeSucceededFuture(())
-                    } catch {
-                        return childChannel.eventLoop.makeFailedFuture(error)
-                    }
-                }
-
-                return childPromise.futureResult.map { ($0, execHandler) }
+    private func openSessionChannel(
+        on rootChannel: Channel,
+        handler: any ChannelHandler & Sendable
+    ) -> EventLoopFuture<Channel> {
+        rootChannel.pipeline.handler(type: NIOSSHHandler.self).flatMap { sshHandler in
+            let childPromise = rootChannel.eventLoop.makePromise(of: Channel.self)
+            sshHandler.createChannel(childPromise) { childChannel, _ in
+                childChannel.pipeline.addHandler(handler)
             }
-            .flatMap { childChannel, execHandler -> EventLoopFuture<(Channel, ExecCommandChannelHandler)> in
-                let request = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)
-                return childChannel.triggerUserOutboundEvent(request).map { (childChannel, execHandler) }
-            }
+            return childPromise.futureResult
+        }
     }
 
     private func streamLocalFile(
@@ -689,39 +635,19 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
         }.get()
     }
 
-    private func write(_ data: Data, on channel: Channel, source: String) {
+    private func write(_ data: Data, on channel: Channel) {
         channel.eventLoop.execute {
             var buffer = channel.allocator.buffer(capacity: data.count)
             buffer.writeBytes(data)
-            let packet = SSHChannelData(type: .channel, data: .byteBuffer(buffer))
-            let promise = channel.eventLoop.makePromise(of: Void.self)
-            promise.futureResult.whenFailure { error in
+            channel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(buffer))).whenFailure { error in
                 EsmaLog.ssh.error(
-                    "outbound write failed source=\(source, privacy: .public) bytes=\(data.count) error=\(String(describing: error), privacy: .public)"
-                )
-            }
-            channel.writeAndFlush(packet, promise: promise)
-
-            let writeCount = self.stateQueue.sync {
-                self.outboundWriteCount += 1
-                return self.outboundWriteCount
-            }
-            if EsmaDiagnostics.shouldLog(counter: writeCount, defaultLimit: 6) {
-                let preview = Self.logPreview(of: data)
-                EsmaLog.ssh.info(
-                    "outbound write #\(writeCount) source=\(source, privacy: .public) bytes=\(data.count) preview=\(preview, privacy: .public)"
+                    "outbound write failed bytes=\(data.count) error=\(String(describing: error), privacy: .public)"
                 )
             }
         }
     }
 
-    private func applyLatestWindowSize(on channel: Channel, reason: String) {
-        let size = stateQueue.sync { latestWindowSize }
-        guard let size else { return }
-        sendWindowSize(size, on: channel, reason: reason)
-    }
-
-    private func sendWindowSize(_ size: TerminalWindowSize, on shellChannel: Channel, reason: String) {
+    private func sendWindowSize(_ size: TerminalWindowSize, on shellChannel: Channel) {
         shellChannel.eventLoop.execute {
             let event = SSHChannelRequestEvent.WindowChangeRequest(
                 terminalCharacterWidth: size.columns,
@@ -730,45 +656,21 @@ nonisolated final class SSHClientSession: @unchecked Sendable {
                 terminalPixelHeight: size.heightPx
             )
             shellChannel.triggerUserOutboundEvent(event, promise: nil)
-
-            let updateCount = self.stateQueue.sync {
-                self.windowSizeUpdateCount += 1
-                return self.windowSizeUpdateCount
-            }
-            if EsmaDiagnostics.shouldLog(counter: updateCount, defaultLimit: 4) {
-                EsmaLog.ssh.info(
-                    "window update #\(updateCount) reason=\(reason, privacy: .public) cols=\(size.columns) rows=\(size.rows) px=\(size.widthPx)x\(size.heightPx)"
-                )
-            }
         }
     }
 
     private func flushPendingOutbound(on channel: Channel) {
-        let pending: [Data] = stateQueue.sync {
-            guard !pendingOutboundData.isEmpty else { return [] }
-            let data = pendingOutboundData
-            pendingOutboundData.removeAll(keepingCapacity: false)
-            return data
+        let pending = stateQueue.sync {
+            defer { pendingOutboundData.removeAll() }
+            return pendingOutboundData
         }
-        guard !pending.isEmpty else { return }
-
-        EsmaLog.ssh.info("flushing queued outbound packets count=\(pending.count)")
-        for queuedData in pending {
-            write(queuedData, on: channel, source: "flush")
-        }
-    }
-
-    private func lookupSSHHandler(on channel: Channel) -> EventLoopFuture<NIOSSHHandler> {
-        channel.pipeline.context(name: sshHandlerName).flatMapThrowing { context in
-            guard let sshHandler = context.handler as? NIOSSHHandler else {
-                throw SSHSessionError.missingSSHHandler
-            }
-            return sshHandler
+        for data in pending {
+            write(data, on: channel)
         }
     }
 }
 
-nonisolated struct TerminalWindowSize: Sendable {
+nonisolated struct TerminalWindowSize: Equatable, Sendable {
     let columns: Int
     let rows: Int
     let widthPx: Int
@@ -780,10 +682,4 @@ nonisolated struct TerminalWindowSize: Sendable {
         self.widthPx = max(widthPx, 0)
         self.heightPx = max(heightPx, 0)
     }
-}
-
-private enum SSHSessionError: Error {
-    case invalidChannelType
-    case missingSSHHandler
-    case closed
 }

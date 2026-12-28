@@ -311,18 +311,6 @@ nonisolated struct AgenTTYAnalyticsKeyMaterialErrorPayload: Codable, Equatable, 
     let detail: String?
 }
 
-nonisolated struct AgenTTYAnalyticsAppSessionCompletedEvent: Sendable {
-    let appSessionID: String
-    let durationSeconds: Int
-    let accessState: AgenTTYAnalyticsAccessState
-    let savedHostCount: Int
-    let activeHostPresent: Bool
-    let hadPaywallVisible: Bool
-    let sshSessionCount: Int
-    let readySSHSessionCount: Int
-    let hadTerminalInput: Bool
-}
-
 nonisolated struct AgenTTYAnalyticsAccessStateSnapshotEvent: Sendable {
     let reason: String
     let accessState: AgenTTYAnalyticsAccessState
@@ -434,15 +422,23 @@ nonisolated struct AgenTTYAnalyticsDeviceContext: Codable, Sendable {
     let preferredLanguages: [String]
 }
 
-nonisolated struct AgenTTYAnalyticsRequestEvent: Codable, Sendable {
+nonisolated struct AgenTTYAnalyticsQueuedEvent: Codable, Sendable {
     let eventID: String
     let eventType: AgenTTYAnalyticsEventType
     let occurredAtEpochSeconds: Int
     let payloadVersion: Int?
     let payload: AgenTTYAnalyticsJSONValue
+
+    enum CodingKeys: String, CodingKey {
+        case eventID = "event_id"
+        case eventType = "event_type"
+        case occurredAtEpochSeconds = "occurred_at_epoch_seconds"
+        case payloadVersion = "payload_version"
+        case payload
+    }
 }
 
-nonisolated struct AgenTTYAnalyticsIngestRequest: Codable, Sendable {
+nonisolated struct AgenTTYAnalyticsIngestRequest: Encodable, Sendable {
     let deviceID: String
     let deviceSecret: String
     let appTransactionID: String
@@ -454,7 +450,7 @@ nonisolated struct AgenTTYAnalyticsIngestRequest: Codable, Sendable {
     let flavor: AgenTTYAnalyticsFlavor
     let platform: AgenTTYAnalyticsPlatform
     let deviceContext: AgenTTYAnalyticsDeviceContext
-    let events: [AgenTTYAnalyticsRequestEvent]
+    var events: [AgenTTYAnalyticsQueuedEvent]
 }
 
 nonisolated enum AgenTTYAnalyticsAppTransactionEnvironment: String, Codable, Sendable {

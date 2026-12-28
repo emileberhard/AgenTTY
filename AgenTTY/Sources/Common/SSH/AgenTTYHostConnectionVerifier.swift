@@ -25,7 +25,7 @@ enum AgenTTYHostConnectionVerifier {
                     verification?.finish(with: .success(.failed(outcome)))
                 }
             )
-            session.updateWindowSize(columns: 120, rows: 32, widthPx: 1200, heightPx: 900)
+            session.updateWindowSize(TerminalWindowSize(columns: 120, rows: 32, widthPx: 1200, heightPx: 900))
             return session
         }
     }

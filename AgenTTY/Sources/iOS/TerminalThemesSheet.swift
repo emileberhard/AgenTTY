@@ -51,7 +51,7 @@ struct TerminalThemesSheet: View {
         }
         .preferredColorScheme(preferredColorScheme)
         .task {
-            previews = ThemePreviewColors.loadAllCached()
+            previews = ThemePreviewColors.all
             let sanitizedPersistedThemeName = AgenTTYThemeSelection.persistedThemeName()
             if persistedThemeName != sanitizedPersistedThemeName {
                 persistedThemeName = sanitizedPersistedThemeName
@@ -144,51 +144,27 @@ private struct ThemePreviewColors {
     let selectionBackground: Color
     let cursorColor: Color
 
-    static func loadAllCached() -> [String: ThemePreviewColors] {
-        cachedAll
-    }
-
-    private static let cachedAll: [String: ThemePreviewColors] = loadAllFromDisk()
-
-    private static func loadAllFromDisk() -> [String: ThemePreviewColors] {
-        guard let resourcesURL = Bundle.main.resourceURL else { return [:] }
-        let themesDir = resourcesURL
-            .appendingPathComponent("ghostty", isDirectory: true)
-            .appendingPathComponent("themes", isDirectory: true)
-
-        var result: [String: ThemePreviewColors] = [:]
+    static let all: [String: ThemePreviewColors] = {
+        let themes = Bundle.main.bundleURL.appending(path: "ghostty/themes", directoryHint: .isDirectory)
+        var previews: [String: ThemePreviewColors] = [:]
         for theme in AgenTTYThemeSelection.curatedThemes {
-            let fileURL = themesDir.appendingPathComponent(theme.name, isDirectory: false)
-            guard let content = try? String(contentsOf: fileURL, encoding: .utf8) else { continue }
-            if let parsed = parse(content: content) {
-                result[theme.name] = parsed
+            guard let content = try? String(contentsOf: themes.appending(path: theme.name), encoding: .utf8) else {
+                continue
             }
+            previews[theme.name] = ThemePreviewColors(content: content)
         }
-        return result
-    }
+        return previews
+    }()
 
-    private static func parse(content: String) -> ThemePreviewColors? {
-        let parsedTheme = GhosttyThemeFileParser.parse(content: content)
-        guard let bg = parsedTheme.namedColorHexByKey[GhosttyNamedColorKey.background.rawValue].flatMap(colorFromHex),
-              let fg = parsedTheme.namedColorHexByKey[GhosttyNamedColorKey.foreground.rawValue].flatMap(colorFromHex) else {
+    private init?(content: String) {
+        let colors = GhosttyThemeFileParser.namedColors(in: content)
+        guard let background = colors[GhosttyNamedColorKey.background.rawValue],
+              let foreground = colors[GhosttyNamedColorKey.foreground.rawValue] else {
             return nil
         }
-
-        let sel = parsedTheme.namedColorHexByKey[GhosttyNamedColorKey.selectionBackground.rawValue].flatMap(colorFromHex) ?? fg
-        let cursor = parsedTheme.namedColorHexByKey[GhosttyNamedColorKey.cursorColor.rawValue].flatMap(colorFromHex) ?? fg
-
-        return ThemePreviewColors(
-            background: bg, foreground: fg,
-            selectionBackground: sel, cursorColor: cursor
-        )
-    }
-
-    private static func colorFromHex(_ hex: String) -> Color? {
-        guard let rgb = GhosttyThemeFileParser.parseRGBComponents(hex: hex) else { return nil }
-        return Color(
-            red: rgb.red,
-            green: rgb.green,
-            blue: rgb.blue
-        )
+        self.background = background
+        self.foreground = foreground
+        selectionBackground = colors[GhosttyNamedColorKey.selectionBackground.rawValue] ?? foreground
+        cursorColor = colors[GhosttyNamedColorKey.cursorColor.rawValue] ?? foreground
     }
 }

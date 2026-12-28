@@ -17,9 +17,9 @@ use agentty_backend::dictation::{
 };
 use agentty_backend::error::{ApiError, PushSendError};
 use agentty_backend::models::{
-    DictationSessionRequest, PairingDetectedUsernameSource, PairingHostCandidateKind,
-    PairingHostCandidateSource, PairingHostEnvironmentFlag, PairingSessionStatus,
-    RelaySessionResponse, SshRelaySessionCreateResponse,
+    AnalyticsValidationDiagnostic, DictationSessionRequest, PairingDetectedUsernameSource,
+    PairingHostCandidateKind, PairingHostCandidateSource, PairingHostEnvironmentFlag,
+    PairingSessionStatus, RelaySessionResponse, SshRelaySessionCreateResponse,
 };
 use agentty_backend::storage::Database;
 
@@ -292,13 +292,17 @@ fn backend_responses_serialize_to_client_fixtures() {
 
 #[tokio::test]
 async fn analytics_rejections_serialize_to_the_client_fixture() {
-    let response = ApiError::analytics_validation(
-        "Analytics host-setup payload is invalid.",
-        Some("event-1".into()),
-        Some("host_setup_flow_event".into()),
-        Some("saved_host_count".into()),
-        Some("positive".into()),
-    )
+    let response = ApiError::AnalyticsRejected {
+        detail: "Analytics host-setup payload is invalid.".into(),
+        diagnostic: AnalyticsValidationDiagnostic {
+            failed_event_id: Some("event-1".into()),
+            failed_event_type: Some("host_setup_flow_event"),
+            validation_field: Some("saved_host_count"),
+            validation_rule: Some("positive"),
+            payload_version: None,
+            redacted_payload_shape_json: None,
+        },
+    }
     .into_response();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body: Value =

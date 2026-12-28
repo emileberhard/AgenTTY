@@ -146,7 +146,7 @@ struct ReconnectScreenPresenterTests {
     private func makePresenter() -> (TerminalReconnectScreenPresenter, WriteRecorder) {
         let recorder = WriteRecorder()
         let presenter = TerminalReconnectScreenPresenter(activationDelay: 0)
-        presenter.writeOutput = { data, _ in recorder.writes.append(renderedText(data)) }
+        presenter.writeOutput = { data in recorder.writes.append(renderedText(data)) }
         return (presenter, recorder)
     }
 

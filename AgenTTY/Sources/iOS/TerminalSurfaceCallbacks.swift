@@ -25,19 +25,6 @@ nonisolated func ghosttySurfacePtyInputCallback(
         }
     }
 
-struct QuantizationSignature: Equatable {
-    let requestedWidthPx: Int
-    let requestedHeightPx: Int
-    let reportedWidthPx: Int
-    let reportedHeightPx: Int
-    let columns: Int
-    let rows: Int
-    let cellWidthPx: Int
-    let cellHeightPx: Int
-    let requestedRemainderWidthPx: Int
-    let requestedRemainderHeightPx: Int
-}
-
 struct ShellSelection: Equatable {
     let windowIds: [Int]
     let activePosition: Int
@@ -56,11 +43,4 @@ struct SurfaceGeometry: Equatable {
     let widthPx: Int
     let heightPx: Int
     let scale: CGFloat
-}
-
-struct TerminalWindowSyncSignature: Equatable {
-    let columns: Int
-    let rows: Int
-    let widthPx: Int
-    let heightPx: Int
 }

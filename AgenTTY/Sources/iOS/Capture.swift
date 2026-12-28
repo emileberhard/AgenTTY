@@ -15,6 +15,7 @@ enum CaptureScreen: String, CaseIterable {
     case themes
     case settings
     case tips
+    case paywall
 
     static func named(_ list: String?) throws -> [CaptureScreen] {
         guard let list else {
@@ -66,7 +67,7 @@ private struct CaptureScene: View {
         _shellState = State(initialValue: fixture.shellState(for: screen))
         let sheets = SheetPresentation()
         switch screen {
-        case .terminal, .keyboardHidden, .switchHosts: break
+        case .terminal, .keyboardHidden, .switchHosts, .paywall: break
         case .hosts: sheets.showHosts = true
         case .hostAdd: sheets.presentHosts(route: .addSetupMethod)
         case .hostManual: sheets.presentHosts(route: .addManual)
@@ -448,7 +449,14 @@ struct CaptureView: View {
     var body: some View {
         Group {
             if let screen, let fixture {
-                CaptureScene(screen, fixture: fixture, ghostty: ghostty)
+                Group {
+                    if screen == .paywall {
+                        AgenTTYAccessGateView(analyticsClient: fixture.analyticsClient)
+                            .environment(AgenTTYLifetimeAccessController.previewExpiredTrial())
+                    } else {
+                        CaptureScene(screen, fixture: fixture, ghostty: ghostty)
+                    }
+                }
                     .transaction { $0.disablesAnimations = true }
                     .onAppear { appeared.continuation.yield(screen) }
             } else {
@@ -495,11 +503,13 @@ struct CaptureView: View {
                 guard await shown.next(isolation: #isolation) == next else {
                     throw CaptureError("\(next.rawValue) did not appear")
                 }
-                try await terminalDrawn(next)
-                try await settle(window, screen: next)
-                CaptureFixture.terminalIsDrawn = false
-                CaptureFixture.redrawTerminal?()
-                try await terminalDrawn(next)
+                if next != .paywall {
+                    try await terminalDrawn(next)
+                    try await settle(window, screen: next)
+                    CaptureFixture.terminalIsDrawn = false
+                    CaptureFixture.redrawTerminal?()
+                    try await terminalDrawn(next)
+                }
                 try await settle(window, screen: next)
                 let image = try await screenshot(next)
                 let id = next.rawValue

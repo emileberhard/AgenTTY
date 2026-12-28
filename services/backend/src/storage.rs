@@ -4,33 +4,26 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
+use crate::credentials::{hash_text, secrets_match};
 use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension, params};
 use tokio_rusqlite::Connection;
 
 use crate::config::AdmissionPolicy;
-use crate::credentials::{hash_text, secrets_match};
 use crate::dictation::{
     DictationGrant, DictationQuotaExceeded, DictationSubject, DictationTier, DictationWindows,
 };
 use crate::models::{
-    AnalyticsAccessStatePayload, AnalyticsEventType, ConnectorAuthRecord,
-    ConnectorBootstrapPayload, ConnectorRegistrationRecord, DeviceRecord, PairingCompletionPayload,
-    PairingPlatform, PairingSessionClaimResponse, PairingSessionRecord, PairingSessionResponse,
+    AnalyticsAccessStatePayloadV2, AnalyticsEventRecord, AnalyticsIngestRequest,
+    AnalyticsValidationDiagnostic, ConnectorAuthRecord, ConnectorBootstrapPayload,
+    ConnectorRegistrationRecord, DeviceRecord, PairingCompletionPayload, PairingPlatform,
+    PairingSessionClaimResponse, PairingSessionRecord, PairingSessionResponse,
     PairingSessionStatus, PushEnvironment, RelaySessionResponse, SshRelaySessionRecord,
     generate_pairing_code, generate_pairing_host_token, generate_pairing_session_id,
     normalize_device_id,
 };
 use crate::relay_tokens::RelayTokenKind;
 
-const RELAY_SESSION_TTL_SECONDS: i64 = 30 * 24 * 60 * 60;
-const PAIRING_SESSION_TTL_SECONDS: i64 = 10 * 60;
-const CONNECTOR_BOOTSTRAP_TOKEN_TTL_SECONDS: i64 = 10 * 60;
-const SSH_RELAY_SESSION_TTL_SECONDS: i64 = 60;
-const DICTATION_WEEKLY_LIMIT_SECONDS: i64 = 30 * 60;
-const ANALYTICS_SENSITIVE_CONTEXT_RETENTION_SECONDS: i64 = 14 * 24 * 60 * 60;
-const RELAY_ATTACH_TOKEN_CLEANUP_INTERVAL_SECONDS: i64 = 5 * 60;
-static LAST_RELAY_ATTACH_TOKEN_CLEANUP_EPOCH_SECONDS: AtomicI64 = AtomicI64::new(0);
 const LEGACY_DEVICE_ID_NORMALIZATION_STATEMENTS: [&str; 9] = [
     "UPDATE relay_sessions SET device_id = lower(device_id) WHERE device_id != lower(device_id)",
     "UPDATE pairing_sessions SET device_id = lower(device_id) WHERE device_id IS NOT NULL AND device_id != lower(device_id)",
@@ -42,6 +35,14 @@ const LEGACY_DEVICE_ID_NORMALIZATION_STATEMENTS: [&str; 9] = [
     "UPDATE ssh_relay_sessions SET device_id = lower(device_id) WHERE device_id != lower(device_id)",
     "UPDATE devices SET device_id = lower(device_id) WHERE device_id != lower(device_id)",
 ];
+const RELAY_SESSION_TTL_SECONDS: i64 = 30 * 24 * 60 * 60;
+const PAIRING_SESSION_TTL_SECONDS: i64 = 10 * 60;
+const CONNECTOR_BOOTSTRAP_TOKEN_TTL_SECONDS: i64 = 10 * 60;
+const SSH_RELAY_SESSION_TTL_SECONDS: i64 = 60;
+const DICTATION_WEEKLY_LIMIT_SECONDS: i64 = 30 * 60;
+const ANALYTICS_SENSITIVE_CONTEXT_RETENTION_SECONDS: i64 = 14 * 24 * 60 * 60;
+const RELAY_ATTACH_TOKEN_CLEANUP_INTERVAL_SECONDS: i64 = 5 * 60;
+static LAST_RELAY_ATTACH_TOKEN_CLEANUP_EPOCH_SECONDS: AtomicI64 = AtomicI64::new(0);
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -49,47 +50,6 @@ pub(crate) struct RelayCapacityError(pub &'static str);
 
 fn capacity_error(code: &'static str) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(RelayCapacityError(code)))
-}
-
-#[derive(Debug, Clone)]
-pub struct AnalyticsEventRecord {
-    pub event_id: String,
-    pub event_type: AnalyticsEventType,
-    pub occurred_at_epoch_seconds: i64,
-    pub payload_json: String,
-    pub access_state: Option<AnalyticsAccessStatePayload>,
-    pub saved_host_count: Option<i64>,
-    pub sensitive_context: Option<crate::models::AnalyticsSensitiveContext>,
-}
-
-#[derive(Debug, Clone)]
-pub struct AnalyticsDeviceContextRecord {
-    pub system_version: Option<String>,
-    pub device_model_identifier: Option<String>,
-    pub device_family: Option<String>,
-    pub locale_identifier: Option<String>,
-    pub preferred_languages_json: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct AnalyticsIngestFailureRecord {
-    pub device_id: String,
-    pub user_key_hash: Option<String>,
-    pub bundle_id: Option<String>,
-    pub app_transaction_environment: Option<String>,
-    pub app_version: Option<String>,
-    pub build_number: Option<String>,
-    pub flavor: Option<String>,
-    pub platform: Option<String>,
-    pub error: String,
-    pub event_count: i64,
-    pub event_diagnostics: String,
-    pub failed_event_id: Option<String>,
-    pub failed_event_type: Option<String>,
-    pub validation_field: Option<String>,
-    pub validation_rule: Option<String>,
-    pub payload_version: Option<i64>,
-    pub redacted_payload_shape_json: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,66 +89,11 @@ impl FromStr for AnalyticsIssueSeverity {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AnalyticsIssueKind {
-    AutomaticAllLowConfidenceCandidates,
-    AutomaticReachabilityFailureAfterPairing,
-    AutomaticUsernameResolutionUnreliable,
-    SavedHostWithoutReadySsh,
-    RepeatedPreReadySshFailure,
-    RsaKeyBelowMinimumSize,
-    RepeatedKeyMaterialFailure,
-}
-
-impl AnalyticsIssueKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::AutomaticAllLowConfidenceCandidates => "automatic_all_low_confidence_candidates",
-            Self::AutomaticReachabilityFailureAfterPairing => {
-                "automatic_reachability_failure_after_pairing"
-            }
-            Self::AutomaticUsernameResolutionUnreliable => {
-                "automatic_username_resolution_unreliable"
-            }
-            Self::SavedHostWithoutReadySsh => "saved_host_without_ready_ssh",
-            Self::RepeatedPreReadySshFailure => "repeated_pre_ready_ssh_failure",
-            Self::RsaKeyBelowMinimumSize => "rsa_key_below_minimum_size",
-            Self::RepeatedKeyMaterialFailure => "repeated_key_material_failure",
-        }
-    }
-}
-
-impl FromStr for AnalyticsIssueKind {
-    type Err = io::Error;
-
-    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
-        match value {
-            "automatic_all_low_confidence_candidates" => {
-                Ok(Self::AutomaticAllLowConfidenceCandidates)
-            }
-            "automatic_reachability_failure_after_pairing" => {
-                Ok(Self::AutomaticReachabilityFailureAfterPairing)
-            }
-            "automatic_username_resolution_unreliable" => {
-                Ok(Self::AutomaticUsernameResolutionUnreliable)
-            }
-            "saved_host_without_ready_ssh" => Ok(Self::SavedHostWithoutReadySsh),
-            "repeated_pre_ready_ssh_failure" => Ok(Self::RepeatedPreReadySshFailure),
-            "rsa_key_below_minimum_size" => Ok(Self::RsaKeyBelowMinimumSize),
-            "repeated_key_material_failure" => Ok(Self::RepeatedKeyMaterialFailure),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("invalid analytics issue kind {value}"),
-            )),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalyticsIssueCandidate {
     pub signature_key: String,
     pub user_key_hash: String,
-    pub issue_kind: AnalyticsIssueKind,
+    pub issue_kind: String,
     pub issue_severity: AnalyticsIssueSeverity,
     pub summary: String,
     pub first_seen_at_epoch_seconds: i64,
@@ -234,112 +139,21 @@ impl Database {
             .with_context(|| format!("failed to open sqlite database {}", path.display()))?;
 
         connection
-            .call(|connection| -> rusqlite::Result<()> {
-                connection
-                    .execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
-                let page_size: i64 =
-                    connection.query_row("PRAGMA page_size", [], |row| row.get(0))?;
-                let cap_pages = (512_i64 * 1024 * 1024) / page_size;
-                let actual: i64 = connection.query_row(
-                    &format!("PRAGMA max_page_count = {cap_pages}"),
-                    [],
-                    |row| row.get(0),
-                )?;
-                if actual > cap_pages {
-                    return Err(rusqlite::Error::InvalidParameterName(
-                        "relay database exceeds its 512 MiB cap".to_owned(),
-                    ));
-                }
-                Ok(())
-            })
-            .await
-            .context("failed to configure relay storage bounds")?;
-
-        connection
             .call(|connection| {
-                connection.execute_batch(
-                    r#"
-                    CREATE TABLE IF NOT EXISTS devices (
-                        device_id TEXT PRIMARY KEY,
-                        device_secret_hash TEXT NOT NULL,
-                        apns_token TEXT NOT NULL,
-                        bundle_id TEXT NOT NULL,
-                        push_environment TEXT NOT NULL,
-                        created_at_epoch_seconds INTEGER NOT NULL,
-                        updated_at_epoch_seconds INTEGER NOT NULL
-                    );
-
-                    CREATE TABLE IF NOT EXISTS relay_sessions (
-                        relay_token_hash TEXT PRIMARY KEY,
-                        device_id TEXT NOT NULL,
-                        expires_at_epoch_seconds INTEGER NOT NULL,
-                        created_at_epoch_seconds INTEGER NOT NULL,
-                        last_used_at_epoch_seconds INTEGER,
-                        FOREIGN KEY(device_id) REFERENCES devices(device_id)
-                    );
-
-                    CREATE INDEX IF NOT EXISTS idx_relay_sessions_expires_at
-                    ON relay_sessions(expires_at_epoch_seconds);
-                    "#,
-                )
+                configure_connection(connection)?;
+                let now = current_epoch_seconds();
+                ensure_device_schema(connection)?;
+                ensure_pairing_sessions_schema(connection)?;
+                ensure_dictation_usage_schema(connection)?;
+                ensure_relay_connector_schema(connection)?;
+                ensure_analytics_schema(connection)?;
+                expire_stale_pairing_sessions(connection, now)?;
+                prune_ingest_failures(connection, now)?;
+                redact_expired_sensitive_event_context(connection, now)?;
+                normalize_legacy_device_ids(connection)
             })
             .await
             .context("failed to initialize relay database")?;
-
-        connection
-            .call(|connection| {
-                ensure_table_has_columns(
-                    connection,
-                    "relay_sessions",
-                    &[
-                        ("scope", "TEXT NOT NULL DEFAULT 'legacy'"),
-                        ("dictation_identity", "TEXT"),
-                        ("dictation_tier", "TEXT"),
-                    ],
-                )
-            })
-            .await
-            .context("failed to add relay credential scopes")?;
-        connection
-            .call(|connection| ensure_pairing_sessions_schema(connection))
-            .await
-            .context("failed to initialize pairing session schema")?;
-
-        connection
-            .call(|connection| ensure_dictation_usage_schema(connection))
-            .await
-            .context("failed to initialize dictation quota schema")?;
-
-        connection
-            .call(|connection| ensure_relay_connector_schema(connection))
-            .await
-            .context("failed to initialize relay connector schema")?;
-
-        connection
-            .call(|connection| ensure_analytics_schema(connection))
-            .await
-            .context("failed to initialize analytics schema")?;
-
-        connection
-            .call(|connection| expire_stale_pairing_sessions(connection, current_epoch_seconds()))
-            .await
-            .context("failed to expire stale pairing sessions")?;
-        connection
-            .call(|connection| prune_ingest_failures(connection, current_epoch_seconds()))
-            .await
-            .context("failed to prune analytics ingest failures")?;
-        connection
-            .call(|connection| {
-                redact_expired_sensitive_event_context(connection, current_epoch_seconds())
-            })
-            .await
-            .context("failed to redact expired analytics sensitive context")?;
-
-        connection
-            .call(normalize_legacy_device_ids)
-            .await
-            .context("failed to normalize legacy device ids")?;
-        connection.call(|connection| connection.execute_batch("CREATE TABLE IF NOT EXISTS device_admissions (device_id TEXT PRIMARY KEY REFERENCES devices(device_id), identity_hash TEXT NOT NULL); CREATE TABLE IF NOT EXISTS relay_bandwidth_daily (subject TEXT NOT NULL, day INTEGER NOT NULL, bytes INTEGER NOT NULL CHECK(bytes >= 0), PRIMARY KEY(subject, day));")).await.context("failed to initialize device admission schema")?;
 
         Ok(Self { connection })
     }
@@ -397,16 +211,16 @@ impl Database {
             .context("failed to reserve relay bandwidth")
     }
 
-    pub async fn ensure_device_identity(
+    pub async fn save_device(
         &self,
         device_id: String,
         device_secret: String,
+        apns_token: Option<String>,
         bundle_id: String,
         push_environment: PushEnvironment,
     ) -> Result<bool> {
         let device_id = normalize_device_id(&device_id);
         let device_secret_hash = hash_text(&device_secret);
-        let environment = push_environment.as_str().to_owned();
         let now = current_epoch_seconds();
 
         self.connection
@@ -423,14 +237,13 @@ impl Database {
                     if !secrets_match(&stored_hash, &device_secret_hash) {
                         return Ok(false);
                     }
-
                     connection.execute(
                         r#"
                         UPDATE devices
-                        SET bundle_id = ?, push_environment = ?, updated_at_epoch_seconds = ?
+                        SET apns_token = COALESCE(?, apns_token), bundle_id = ?, push_environment = ?, updated_at_epoch_seconds = ?
                         WHERE device_id = ?
                         "#,
-                        params![bundle_id, environment, now, device_id],
+                        params![apns_token, bundle_id, push_environment.as_str(), now, device_id],
                     )?;
                     return Ok(true);
                 }
@@ -451,85 +264,14 @@ impl Database {
                         created_at_epoch_seconds,
                         updated_at_epoch_seconds
                     )
-                    VALUES (?, ?, '', ?, ?, ?, ?)
-                    "#,
-                    params![
-                        device_id,
-                        device_secret_hash,
-                        bundle_id,
-                        environment,
-                        now,
-                        now
-                    ],
-                )?;
-
-                Ok(true)
-            })
-            .await
-            .context("failed to ensure device identity")
-    }
-
-    pub async fn register_device(
-        &self,
-        device_id: String,
-        device_secret: String,
-        apns_token: String,
-        bundle_id: String,
-        push_environment: PushEnvironment,
-    ) -> Result<bool> {
-        let device_id = normalize_device_id(&device_id);
-        let device_secret_hash = hash_text(&device_secret);
-        let environment = push_environment.as_str().to_owned();
-        let now = current_epoch_seconds();
-
-        self.connection
-            .call(move |connection| -> rusqlite::Result<bool> {
-                let stored_hash: Option<String> = connection
-                    .query_row(
-                        "SELECT device_secret_hash FROM devices WHERE device_id = ?",
-                        params![&device_id],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-
-                if let Some(stored_hash) = stored_hash {
-                    if !secrets_match(&stored_hash, &device_secret_hash)
-                    {
-                        return Ok(false);
-                    }
-
-                    connection.execute(
-                        r#"
-                        UPDATE devices
-                        SET apns_token = ?, bundle_id = ?, push_environment = ?, updated_at_epoch_seconds = ?
-                        WHERE device_id = ?
-                        "#,
-                        params![apns_token, bundle_id, environment, now, device_id],
-                    )?;
-                    return Ok(true);
-                }
-
-                let count: i64 = connection.query_row("SELECT COUNT(*) FROM devices", [], |row| row.get(0))?;
-                if count >= 10_000 { return Err(capacity_error("device_capacity")); }
-                connection.execute(
-                    r#"
-                    INSERT INTO devices (
-                        device_id,
-                        device_secret_hash,
-                        apns_token,
-                        bundle_id,
-                        push_environment,
-                        created_at_epoch_seconds,
-                        updated_at_epoch_seconds
-                    )
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                     "#,
                     params![
                         device_id,
                         device_secret_hash,
-                        apns_token,
+                        apns_token.unwrap_or_default(),
                         bundle_id,
-                        environment,
+                        push_environment.as_str(),
                         now,
                         now,
                     ],
@@ -537,23 +279,7 @@ impl Database {
                 Ok(true)
             })
             .await
-            .context("failed to register device")
-    }
-
-    pub async fn authenticate_device_credentials(
-        &self,
-        device_id: String,
-        device_secret: String,
-    ) -> Result<bool> {
-        let device_id = normalize_device_id(&device_id);
-        let device_secret_hash = hash_text(&device_secret);
-
-        self.connection
-            .call(move |connection| {
-                authenticate_device(connection, &device_id, &device_secret_hash)
-            })
-            .await
-            .context("failed to authenticate device credentials")
+            .context("failed to save device")
     }
 
     pub async fn device_for_credentials(
@@ -565,48 +291,22 @@ impl Database {
         let device_secret_hash = hash_text(&device_secret);
 
         self.connection
-            .call(
-                move |connection| -> rusqlite::Result<Option<DeviceRecord>> {
-                    let row = connection
-                        .query_row(
-                            r#"
-                        SELECT
-                            device_id,
-                            apns_token,
-                            bundle_id,
-                            push_environment,
-                            device_secret_hash
+            .call(move |connection| -> rusqlite::Result<Option<DeviceRecord>> {
+                let device = connection
+                    .query_row(
+                        r#"
+                        SELECT device_id, apns_token, bundle_id, push_environment, device_secret_hash
                         FROM devices
                         WHERE device_id = ?
                         "#,
-                            params![device_id],
-                            |row| {
-                                let push_environment: String = row.get(3)?;
-                                let push_environment = parse_environment_column(&push_environment)?;
-                                Ok((
-                                    DeviceRecord {
-                                        device_id: row.get(0)?,
-                                        apns_token: row.get(1)?,
-                                        bundle_id: row.get(2)?,
-                                        push_environment,
-                                    },
-                                    row.get::<_, String>(4)?,
-                                ))
-                            },
-                        )
-                        .optional()?;
-
-                    let Some((device, stored_hash)) = row else {
-                        return Ok(None);
-                    };
-
-                    if !secrets_match(&stored_hash, &device_secret_hash) {
-                        return Ok(None);
-                    }
-
-                    Ok(Some(device))
-                },
-            )
+                        params![device_id],
+                        |row| Ok((device_record_from_row(row)?, row.get::<_, String>(4)?)),
+                    )
+                    .optional()?;
+                Ok(device
+                    .filter(|(_, stored_hash)| secrets_match(stored_hash, &device_secret_hash))
+                    .map(|(device, _)| device))
+            })
             .await
             .context("failed to load authenticated device")
     }
@@ -796,7 +496,7 @@ impl Database {
                             params![code_hash],
                             |row| {
                                 let status_raw: String = row.get(3)?;
-                                let status = parse_pairing_session_status_column(&status_raw)?;
+                                let status: PairingSessionStatus = parse_column(&status_raw)?;
                                 Ok((
                                     row.get::<_, String>(0)?,
                                     row.get::<_, Option<String>>(1)?,
@@ -877,71 +577,10 @@ impl Database {
         let now = current_epoch_seconds();
 
         self.connection
-            .call(
-                move |connection| -> rusqlite::Result<HostPairingSessionLookupResult> {
-                    expire_stale_pairing_sessions(connection, now)?;
-
-                    let row = connection
-                        .query_row(
-                            r#"
-                        SELECT
-                            public_key,
-                            status,
-                            host_token_hash,
-                            completion_json,
-                            expires_at_epoch_seconds,
-                            claimed_at_epoch_seconds,
-                            completed_at_epoch_seconds
-                        FROM pairing_sessions
-                        WHERE session_id = ?
-                        "#,
-                            params![&session_id],
-                            |row| {
-                                let status_raw: String = row.get(1)?;
-                                let status = parse_pairing_session_status_column(&status_raw)?;
-                                Ok((
-                                    row.get::<_, Option<String>>(0)?,
-                                    status,
-                                    row.get::<_, String>(2)?,
-                                    row.get::<_, Option<String>>(3)?,
-                                    row.get::<_, i64>(4)?,
-                                    row.get::<_, Option<i64>>(5)?,
-                                    row.get::<_, Option<i64>>(6)?,
-                                ))
-                            },
-                        )
-                        .optional()?;
-
-                    let Some((
-                        public_key,
-                        status,
-                        stored_host_token_hash,
-                        completion_json,
-                        expires_at_epoch_seconds,
-                        claimed_at_epoch_seconds,
-                        completed_at_epoch_seconds,
-                    )) = row
-                    else {
-                        return Ok(HostPairingSessionLookupResult::NotFound);
-                    };
-
-                    if !secrets_match(&stored_host_token_hash, &host_token_hash) {
-                        return Ok(HostPairingSessionLookupResult::InvalidHostToken);
-                    }
-
-                    Ok(HostPairingSessionLookupResult::Found(Box::new(
-                        PairingSessionRecord {
-                            session_id,
-                            public_key,
-                            status,
-                            expires_at_epoch_seconds,
-                            claimed_at_epoch_seconds,
-                            completed_at_epoch_seconds,
-                            completion: decode_pairing_completion_json(completion_json)?,
-                        },
-                    )))
-                },
-            )
+            .call(move |connection| {
+                expire_stale_pairing_sessions(connection, now)?;
+                find_host_pairing_session(connection, &session_id, &host_token_hash)
+            })
             .await
             .context("failed to load host pairing session")
     }
@@ -960,55 +599,20 @@ impl Database {
                 move |connection| -> rusqlite::Result<CompletePairingSessionResult> {
                     expire_stale_pairing_sessions(connection, now)?;
 
-                    let row = connection
-                        .query_row(
-                            r#"
-                        SELECT
-                            public_key,
-                            status,
-                            host_token_hash,
-                            expires_at_epoch_seconds,
-                            claimed_at_epoch_seconds
-                        FROM pairing_sessions
-                        WHERE session_id = ?
-                        "#,
-                            params![&session_id],
-                            |row| {
-                                let status_raw: String = row.get(1)?;
-                                let status = parse_pairing_session_status_column(&status_raw)?;
-                                Ok((
-                                    row.get::<_, Option<String>>(0)?,
-                                    status,
-                                    row.get::<_, String>(2)?,
-                                    row.get::<_, i64>(3)?,
-                                    row.get::<_, Option<i64>>(4)?,
-                                ))
-                            },
-                        )
-                        .optional()?;
-
-                    let Some((
-                        public_key,
-                        status,
-                        stored_host_token_hash,
-                        expires_at_epoch_seconds,
-                        claimed_at_epoch_seconds,
-                    )) = row
-                    else {
-                        return Ok(CompletePairingSessionResult::NotFound);
-                    };
-
-                    if !secrets_match(&stored_host_token_hash, &host_token_hash) {
-                        return Ok(CompletePairingSessionResult::InvalidHostToken);
-                    }
-
-                    if status != PairingSessionStatus::Claimed {
+                    let session =
+                        match find_host_pairing_session(connection, &session_id, &host_token_hash)?
+                        {
+                            HostPairingSessionLookupResult::Found(session) => session,
+                            HostPairingSessionLookupResult::NotFound => {
+                                return Ok(CompletePairingSessionResult::NotFound);
+                            }
+                            HostPairingSessionLookupResult::InvalidHostToken => {
+                                return Ok(CompletePairingSessionResult::InvalidHostToken);
+                            }
+                        };
+                    if session.status != PairingSessionStatus::Claimed {
                         return Ok(CompletePairingSessionResult::Unavailable);
                     }
-
-                    let Some(public_key) = public_key else {
-                        return Ok(CompletePairingSessionResult::Unavailable);
-                    };
 
                     let next_status = if completion.error_message.is_some() {
                         PairingSessionStatus::Failed
@@ -1031,7 +635,7 @@ impl Database {
                             now,
                             &session_id,
                             PairingSessionStatus::Claimed.as_str(),
-                            stored_host_token_hash,
+                            host_token_hash,
                         ],
                     )?;
 
@@ -1041,13 +645,10 @@ impl Database {
 
                     Ok(CompletePairingSessionResult::Updated(Box::new(
                         PairingSessionRecord {
-                            session_id,
-                            public_key: Some(public_key),
                             status: next_status,
-                            expires_at_epoch_seconds,
-                            claimed_at_epoch_seconds,
                             completed_at_epoch_seconds: Some(now),
                             completion: Some(completion),
+                            ..*session
                         },
                     )))
                 },
@@ -1078,7 +679,7 @@ impl Database {
                             params![&session_id],
                             |row| {
                                 let status_raw: String = row.get(1)?;
-                                let status = parse_pairing_session_status_column(&status_raw)?;
+                                let status: PairingSessionStatus = parse_column(&status_raw)?;
                                 Ok((
                                     row.get::<_, Option<String>>(0)?,
                                     status,
@@ -1593,45 +1194,25 @@ impl Database {
         let relay_token_hash = hash_text(relay_token);
         let now = current_epoch_seconds();
 
-        let device = self
-            .connection
-            .call(
-                move |connection| -> rusqlite::Result<Option<DeviceRecord>> {
-                    let row = connection
-                        .query_row(
-                            r#"
-                            SELECT
-                                d.device_id,
-                                d.apns_token,
-                                d.bundle_id,
-                                d.push_environment
-                            FROM relay_sessions s
-                            JOIN devices d ON d.device_id = s.device_id
-                            WHERE s.relay_token_hash = ?
-                              AND s.expires_at_epoch_seconds > ?
-                              AND s.scope IN ('legacy', 'notify')
-                            "#,
-                            params![relay_token_hash, now],
-                            |row| {
-                                let push_environment: String = row.get(3)?;
-                                let push_environment = parse_environment_column(&push_environment)?;
-                                Ok(DeviceRecord {
-                                    device_id: row.get(0)?,
-                                    apns_token: row.get(1)?,
-                                    bundle_id: row.get(2)?,
-                                    push_environment,
-                                })
-                            },
-                        )
-                        .optional()?;
-
-                    Ok(row)
-                },
-            )
+        self.connection
+            .call(move |connection| {
+                connection
+                    .query_row(
+                        r#"
+                        SELECT d.device_id, d.apns_token, d.bundle_id, d.push_environment
+                        FROM relay_sessions s
+                        JOIN devices d ON d.device_id = s.device_id
+                        WHERE s.relay_token_hash = ?
+                          AND s.expires_at_epoch_seconds > ?
+                          AND s.scope IN ('legacy', 'notify')
+                        "#,
+                        params![relay_token_hash, now],
+                        device_record_from_row,
+                    )
+                    .optional()
+            })
             .await
-            .context("failed to resolve relay token")?;
-
-        Ok(device)
+            .context("failed to resolve relay token")
     }
 
     pub async fn dictation_authorization(
@@ -1645,7 +1226,7 @@ impl Database {
                 let identity: Option<String> = row.get(4)?;
                 let tier: Option<String> = row.get(5)?;
                 Ok((
-                    DeviceRecord { device_id: row.get(0)?, apns_token: row.get(1)?, bundle_id: row.get(2)?, push_environment: parse_environment_column(&row.get::<_, String>(3)?)? },
+                    device_record_from_row(row)?,
                     identity.map(|identity| (identity, DictationTier::from_stored(tier.as_deref()))),
                 ))
             }).optional()
@@ -1656,34 +1237,15 @@ impl Database {
         let device_id = normalize_device_id(&device_id);
 
         self.connection
-            .call(
-                move |connection| -> rusqlite::Result<Option<DeviceRecord>> {
-                    connection
-                        .query_row(
-                            r#"
-                        SELECT
-                            device_id,
-                            apns_token,
-                            bundle_id,
-                            push_environment
-                        FROM devices
-                        WHERE device_id = ?
-                        "#,
-                            params![device_id],
-                            |row| {
-                                let push_environment: String = row.get(3)?;
-                                let push_environment = parse_environment_column(&push_environment)?;
-                                Ok(DeviceRecord {
-                                    device_id: row.get(0)?,
-                                    apns_token: row.get(1)?,
-                                    bundle_id: row.get(2)?,
-                                    push_environment,
-                                })
-                            },
-                        )
-                        .optional()
-                },
-            )
+            .call(move |connection| {
+                connection
+                    .query_row(
+                        "SELECT device_id, apns_token, bundle_id, push_environment FROM devices WHERE device_id = ?",
+                        params![device_id],
+                        device_record_from_row,
+                    )
+                    .optional()
+            })
             .await
             .context("failed to load device by id")
     }
@@ -1747,7 +1309,7 @@ impl Database {
                         |row| {
                             let severity: String = row.get(0)?;
                             Ok((
-                                parse_analytics_issue_severity(&severity)?,
+                                parse_column::<AnalyticsIssueSeverity>(&severity)?,
                                 row.get::<_, Option<i64>>(1)?,
                             ))
                         },
@@ -1800,7 +1362,7 @@ impl Database {
                     params![
                         &issue.signature_key,
                         &issue.user_key_hash,
-                        issue.issue_kind.as_str(),
+                        &issue.issue_kind,
                         issue.issue_severity.as_str(),
                         &issue.summary,
                         issue.first_seen_at_epoch_seconds,
@@ -1926,22 +1488,21 @@ impl Database {
         }).await.context("failed to release dictation")
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn ingest_analytics_batch(
         &self,
-        device_id: String,
-        device_context: AnalyticsDeviceContextRecord,
-        user_key_hash: String,
-        original_purchase_date_epoch_seconds: i64,
-        bundle_id: String,
-        app_transaction_environment: String,
-        app_version: String,
-        build_number: String,
-        flavor: String,
-        platform: String,
+        request: AnalyticsIngestRequest,
         events: Vec<AnalyticsEventRecord>,
     ) -> Result<()> {
-        let device_id = normalize_device_id(&device_id);
+        let device_id = request.device_id.into_inner();
+        let user_key_hash = hash_text(request.app_transaction_id.as_str());
+        let original_purchase_date_epoch_seconds = request.original_purchase_date_epoch_seconds;
+        let bundle_id = request.bundle_id.into_inner();
+        let app_transaction_environment = request.app_transaction_environment.as_str();
+        let app_version = request.app_version.into_inner();
+        let build_number = request.build_number.into_inner();
+        let flavor = request.flavor.as_str();
+        let platform = request.platform.as_str();
+        let device_context = request.device_context;
         let now = current_epoch_seconds();
         let first_seen_at_epoch_seconds = events
             .iter()
@@ -1959,6 +1520,9 @@ impl Database {
         self.connection
             .call(move |connection| -> rusqlite::Result<()> {
                 let tx = connection.transaction()?;
+                let preferred_languages_json = device_context
+                    .as_ref()
+                    .map(|context| serde_json::json!(context.preferred_languages).to_string());
 
                 tx.execute(
                     r#"
@@ -2065,11 +1629,11 @@ impl Database {
                         &user_key_hash,
                         first_seen_at_epoch_seconds,
                         last_seen_at_epoch_seconds,
-                        device_context.system_version,
-                        device_context.device_model_identifier,
-                        device_context.device_family,
-                        device_context.locale_identifier,
-                        device_context.preferred_languages_json,
+                        device_context.as_ref().map(|context| context.system_version.as_str()),
+                        device_context.as_ref().map(|context| context.device_model_identifier.as_str()),
+                        device_context.as_ref().map(|context| context.device_family.as_str()),
+                        device_context.as_ref().map(|context| context.locale_identifier.as_str()),
+                        preferred_languages_json,
                         latest_saved_host_count,
                     ],
                 )?;
@@ -2220,34 +1784,12 @@ impl Database {
 
     pub async fn record_analytics_ingest_failure(
         &self,
-        mut failure: AnalyticsIngestFailureRecord,
+        request: AnalyticsIngestRequest,
+        error: String,
+        event_diagnostics: String,
+        diagnostic: AnalyticsValidationDiagnostic,
     ) -> Result<()> {
-        for value in [
-            &mut failure.device_id,
-            &mut failure.error,
-            &mut failure.event_diagnostics,
-        ] {
-            *value = value.chars().take(1024).collect();
-        }
-        for value in [
-            &mut failure.user_key_hash,
-            &mut failure.bundle_id,
-            &mut failure.app_transaction_environment,
-            &mut failure.app_version,
-            &mut failure.build_number,
-            &mut failure.flavor,
-            &mut failure.platform,
-            &mut failure.failed_event_id,
-            &mut failure.failed_event_type,
-            &mut failure.validation_field,
-            &mut failure.validation_rule,
-            &mut failure.redacted_payload_shape_json,
-        ] {
-            if let Some(text) = value {
-                *text = text.chars().take(1024).collect();
-            }
-        }
-        let device_id = normalize_device_id(&failure.device_id);
+        let bounded = |text: &str| text.chars().take(1024).collect::<String>();
         let now = current_epoch_seconds();
 
         self.connection
@@ -2280,23 +1822,26 @@ impl Database {
                     "#,
                     params![
                         now,
-                        device_id,
-                        failure.user_key_hash,
-                        failure.bundle_id,
-                        failure.app_transaction_environment,
-                        failure.app_version,
-                        failure.build_number,
-                        failure.flavor,
-                        failure.platform,
-                        failure.error,
-                        failure.event_count,
-                        failure.event_diagnostics,
-                        failure.failed_event_id,
-                        failure.failed_event_type,
-                        failure.validation_field,
-                        failure.validation_rule,
-                        failure.payload_version,
-                        failure.redacted_payload_shape_json,
+                        bounded(request.device_id.as_str()),
+                        hash_text(request.app_transaction_id.as_str()),
+                        bounded(request.bundle_id.as_str()),
+                        request.app_transaction_environment.as_str(),
+                        bounded(request.app_version.as_str()),
+                        bounded(request.build_number.as_str()),
+                        request.flavor.as_str(),
+                        request.platform.as_str(),
+                        error,
+                        i64::try_from(request.events.len()).unwrap_or(i64::MAX),
+                        bounded(&event_diagnostics),
+                        diagnostic.failed_event_id.as_deref().map(bounded),
+                        diagnostic.failed_event_type,
+                        diagnostic.validation_field,
+                        diagnostic.validation_rule,
+                        diagnostic.payload_version,
+                        diagnostic
+                            .redacted_payload_shape_json
+                            .as_deref()
+                            .map(bounded),
                     ],
                 )?;
                 prune_ingest_failures(&tx, now)?;
@@ -2313,7 +1858,6 @@ fn authenticate_device(
     device_id: &str,
     device_secret_hash: &str,
 ) -> rusqlite::Result<bool> {
-    let device_id = normalize_device_id(device_id);
     let stored_hash: Option<String> = connection
         .query_row(
             "SELECT device_secret_hash FROM devices WHERE device_id = ?",
@@ -2321,12 +1865,54 @@ fn authenticate_device(
             |row| row.get(0),
         )
         .optional()?;
+    Ok(stored_hash.is_some_and(|stored_hash| secrets_match(&stored_hash, device_secret_hash)))
+}
 
-    let Some(stored_hash) = stored_hash else {
-        return Ok(false);
-    };
+fn device_record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceRecord> {
+    Ok(DeviceRecord {
+        device_id: row.get(0)?,
+        apns_token: row.get(1)?,
+        bundle_id: row.get(2)?,
+        push_environment: parse_column(&row.get::<_, String>(3)?)?,
+    })
+}
 
-    Ok(secrets_match(&stored_hash, &device_secret_hash))
+fn find_host_pairing_session(
+    connection: &rusqlite::Connection,
+    session_id: &str,
+    host_token_hash: &str,
+) -> rusqlite::Result<HostPairingSessionLookupResult> {
+    let row = connection
+        .query_row(
+            r#"
+            SELECT
+                session_id,
+                public_key,
+                status,
+                completion_json,
+                expires_at_epoch_seconds,
+                claimed_at_epoch_seconds,
+                completed_at_epoch_seconds,
+                host_token_hash
+            FROM pairing_sessions
+            WHERE session_id = ?
+            "#,
+            params![session_id],
+            |row| {
+                Ok((
+                    pairing_session_record_from_row(row)?,
+                    row.get::<_, String>(7)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(match row {
+        None => HostPairingSessionLookupResult::NotFound,
+        Some((_, stored_hash)) if !secrets_match(&stored_hash, host_token_hash) => {
+            HostPairingSessionLookupResult::InvalidHostToken
+        }
+        Some((session, _)) => HostPairingSessionLookupResult::Found(Box::new(session)),
+    })
 }
 
 fn delete_expired_relay_sessions(
@@ -2514,7 +2100,7 @@ fn pairing_session_record_from_row(
     row: &rusqlite::Row<'_>,
 ) -> rusqlite::Result<PairingSessionRecord> {
     let status_raw: String = row.get(2)?;
-    let status = parse_pairing_session_status_column(&status_raw)?;
+    let status: PairingSessionStatus = parse_column(&status_raw)?;
     let completion_json: Option<String> = row.get(3)?;
 
     Ok(PairingSessionRecord {
@@ -2544,40 +2130,11 @@ fn decode_pairing_completion_json(
         .transpose()
 }
 
-fn parse_environment_column(value: &str) -> rusqlite::Result<PushEnvironment> {
-    PushEnvironment::from_str(value).map_err(|_| {
-        rusqlite::Error::FromSqlConversionFailure(
-            0,
-            rusqlite::types::Type::Text,
-            Box::new(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("invalid push_environment {value}"),
-            )),
-        )
-    })
-}
-
-fn parse_pairing_session_status_column(value: &str) -> rusqlite::Result<PairingSessionStatus> {
-    PairingSessionStatus::from_str(value).map_err(|_| {
-        rusqlite::Error::FromSqlConversionFailure(
-            0,
-            rusqlite::types::Type::Text,
-            Box::new(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("invalid pairing_session status {value}"),
-            )),
-        )
-    })
-}
-
-fn parse_analytics_issue_kind(value: &str) -> rusqlite::Result<AnalyticsIssueKind> {
-    AnalyticsIssueKind::from_str(value).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
-    })
-}
-
-fn parse_analytics_issue_severity(value: &str) -> rusqlite::Result<AnalyticsIssueSeverity> {
-    AnalyticsIssueSeverity::from_str(value).map_err(|error| {
+fn parse_column<T>(value: &str) -> rusqlite::Result<T>
+where
+    T: FromStr<Err: std::error::Error + Send + Sync + 'static>,
+{
+    value.parse().map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
     })
 }
@@ -2585,13 +2142,12 @@ fn parse_analytics_issue_severity(value: &str) -> rusqlite::Result<AnalyticsIssu
 fn analytics_issue_candidate_from_row(
     row: &rusqlite::Row<'_>,
 ) -> rusqlite::Result<AnalyticsIssueCandidate> {
-    let issue_kind: String = row.get(2)?;
     let issue_severity: String = row.get(3)?;
     Ok(AnalyticsIssueCandidate {
         signature_key: row.get(0)?,
         user_key_hash: row.get(1)?,
-        issue_kind: parse_analytics_issue_kind(&issue_kind)?,
-        issue_severity: parse_analytics_issue_severity(&issue_severity)?,
+        issue_kind: row.get(2)?,
+        issue_severity: parse_column(&issue_severity)?,
         summary: row.get(4)?,
         first_seen_at_epoch_seconds: row.get(5)?,
         last_seen_at_epoch_seconds: row.get(6)?,
@@ -2615,24 +2171,75 @@ fn is_unique_constraint(error: &rusqlite::Error) -> bool {
     )
 }
 
-fn ensure_pairing_sessions_schema(connection: &rusqlite::Connection) -> rusqlite::Result<()> {
-    if pairing_sessions_schema_is_current(connection)? {
-        connection.execute_batch(
-            r#"
-            CREATE INDEX IF NOT EXISTS idx_pairing_sessions_device_id
-            ON pairing_sessions(device_id);
-
-            CREATE INDEX IF NOT EXISTS idx_pairing_sessions_expires_at
-            ON pairing_sessions(expires_at_epoch_seconds);
-            "#,
-        )?;
-        return Ok(());
+fn configure_connection(connection: &rusqlite::Connection) -> rusqlite::Result<()> {
+    connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
+    let page_size: i64 = connection.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+    let cap_pages = (512_i64 * 1024 * 1024) / page_size;
+    let actual: i64 =
+        connection.query_row(&format!("PRAGMA max_page_count = {cap_pages}"), [], |row| {
+            row.get(0)
+        })?;
+    if actual > cap_pages {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "relay database exceeds its 512 MiB cap".to_owned(),
+        ));
     }
+    Ok(())
+}
 
-    connection.execute("DROP TABLE IF EXISTS pairing_sessions", [])?;
+fn ensure_device_schema(connection: &rusqlite::Connection) -> rusqlite::Result<()> {
     connection.execute_batch(
         r#"
-        CREATE TABLE pairing_sessions (
+        CREATE TABLE IF NOT EXISTS devices (
+            device_id TEXT PRIMARY KEY,
+            device_secret_hash TEXT NOT NULL,
+            apns_token TEXT NOT NULL,
+            bundle_id TEXT NOT NULL,
+            push_environment TEXT NOT NULL,
+            created_at_epoch_seconds INTEGER NOT NULL,
+            updated_at_epoch_seconds INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS relay_sessions (
+            relay_token_hash TEXT PRIMARY KEY,
+            device_id TEXT NOT NULL,
+            expires_at_epoch_seconds INTEGER NOT NULL,
+            created_at_epoch_seconds INTEGER NOT NULL,
+            last_used_at_epoch_seconds INTEGER,
+            FOREIGN KEY(device_id) REFERENCES devices(device_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_relay_sessions_expires_at
+        ON relay_sessions(expires_at_epoch_seconds);
+
+        CREATE TABLE IF NOT EXISTS device_admissions (
+            device_id TEXT PRIMARY KEY REFERENCES devices(device_id),
+            identity_hash TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS relay_bandwidth_daily (
+            subject TEXT NOT NULL,
+            day INTEGER NOT NULL,
+            bytes INTEGER NOT NULL CHECK(bytes >= 0),
+            PRIMARY KEY(subject, day)
+        );
+        "#,
+    )?;
+    ensure_table_has_columns(
+        connection,
+        "relay_sessions",
+        &[
+            ("scope", "TEXT NOT NULL DEFAULT 'legacy'"),
+            ("dictation_identity", "TEXT"),
+            ("dictation_tier", "TEXT"),
+        ],
+    )
+}
+
+fn ensure_pairing_sessions_schema(connection: &rusqlite::Connection) -> rusqlite::Result<()> {
+    connection.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS pairing_sessions (
             session_id TEXT PRIMARY KEY,
             device_id TEXT,
             public_key TEXT,
@@ -2647,15 +2254,13 @@ fn ensure_pairing_sessions_schema(connection: &rusqlite::Connection) -> rusqlite
             FOREIGN KEY(device_id) REFERENCES devices(device_id)
         );
 
-        CREATE INDEX idx_pairing_sessions_device_id
+        CREATE INDEX IF NOT EXISTS idx_pairing_sessions_device_id
         ON pairing_sessions(device_id);
 
-        CREATE INDEX idx_pairing_sessions_expires_at
+        CREATE INDEX IF NOT EXISTS idx_pairing_sessions_expires_at
         ON pairing_sessions(expires_at_epoch_seconds);
         "#,
-    )?;
-
-    Ok(())
+    )
 }
 
 fn ensure_relay_connector_schema(connection: &rusqlite::Connection) -> rusqlite::Result<()> {
@@ -2737,9 +2342,7 @@ fn ensure_relay_connector_schema(connection: &rusqlite::Connection) -> rusqlite:
         CREATE INDEX IF NOT EXISTS idx_relay_attach_tokens_expires_at
         ON relay_attach_tokens(expires_at_epoch_seconds);
         "#,
-    )?;
-
-    Ok(())
+    )
 }
 
 fn ensure_dictation_usage_schema(connection: &rusqlite::Connection) -> rusqlite::Result<()> {
@@ -2777,9 +2380,7 @@ fn ensure_dictation_usage_schema(connection: &rusqlite::Connection) -> rusqlite:
         CREATE INDEX IF NOT EXISTS idx_dictation_usage_weekly_device_id
         ON dictation_usage_weekly(device_id);
         "#,
-    )?;
-
-    Ok(())
+    )
 }
 
 fn ensure_analytics_schema(connection: &rusqlite::Connection) -> rusqlite::Result<()> {
@@ -2809,6 +2410,12 @@ fn ensure_analytics_schema(connection: &rusqlite::Connection) -> rusqlite::Resul
             user_key_hash TEXT NOT NULL,
             first_seen_at_epoch_seconds INTEGER NOT NULL,
             last_seen_at_epoch_seconds INTEGER NOT NULL,
+            last_system_version TEXT,
+            last_device_model_identifier TEXT,
+            last_device_family TEXT,
+            last_locale_identifier TEXT,
+            last_preferred_languages_json TEXT,
+            last_saved_host_count INTEGER,
             PRIMARY KEY (device_id, user_key_hash),
             FOREIGN KEY(device_id) REFERENCES devices(device_id),
             FOREIGN KEY(user_key_hash) REFERENCES analytics_users(user_key_hash)
@@ -2898,6 +2505,7 @@ fn ensure_analytics_schema(connection: &rusqlite::Connection) -> rusqlite::Resul
             payload_version INTEGER,
             redacted_payload_shape_json TEXT
         );
+
         "#,
     )?;
 
@@ -2962,7 +2570,6 @@ fn ensure_analytics_schema(connection: &rusqlite::Connection) -> rusqlite::Resul
         WHERE event_type IN ('app_session_completed', 'ssh_session_completed')
         GROUP BY user_key_hash, activity_date;
 
-        DROP VIEW IF EXISTS analytics_installs_per_user;
         CREATE VIEW analytics_installs_per_user AS
         SELECT
             user_key_hash,
@@ -2972,7 +2579,6 @@ fn ensure_analytics_schema(connection: &rusqlite::Connection) -> rusqlite::Resul
         FROM analytics_device_user_links
         GROUP BY user_key_hash;
 
-        DROP VIEW IF EXISTS analytics_first_successful_ssh;
         CREATE VIEW analytics_first_successful_ssh AS
         SELECT
             user_key_hash,
@@ -3624,9 +3230,7 @@ fn ensure_analytics_schema(connection: &rusqlite::Connection) -> rusqlite::Resul
             SUM(CASE WHEN paywall_shown_count > 0 THEN 1 ELSE 0 END) AS users_shown_paywall
         FROM analytics_current_user_summary;
         "#,
-    )?;
-
-    Ok(())
+    )
 }
 
 fn ensure_table_has_columns(
@@ -3778,8 +3382,11 @@ fn ensure_foreign_key_integrity(connection: &rusqlite::Connection) -> rusqlite::
         let rowid = rowid
             .map(|value| value.to_string())
             .unwrap_or_else(|| "unknown".to_owned());
-        return Err(invalid_data_error(format!(
-            "foreign key violation in {table} rowid {rowid} referencing {parent}"
+        return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("foreign key violation in {table} rowid {rowid} referencing {parent}"),
+            ),
         )));
     }
 
@@ -3788,7 +3395,7 @@ fn ensure_foreign_key_integrity(connection: &rusqlite::Connection) -> rusqlite::
 
 fn latest_access_state_from_events(
     events: &[AnalyticsEventRecord],
-) -> Option<(i64, AnalyticsAccessStatePayload)> {
+) -> Option<(i64, AnalyticsAccessStatePayloadV2)> {
     events
         .iter()
         .filter_map(|event| {
@@ -3810,20 +3417,6 @@ fn latest_saved_host_count_from_events(events: &[AnalyticsEventRecord]) -> Optio
         })
         .max_by_key(|(occurred_at_epoch_seconds, _)| *occurred_at_epoch_seconds)
         .map(|(_, saved_host_count)| saved_host_count)
-}
-
-fn pairing_sessions_schema_is_current(connection: &rusqlite::Connection) -> rusqlite::Result<bool> {
-    let mut statement = connection.prepare("PRAGMA table_info(pairing_sessions)")?;
-    let columns = statement.query_map([], |row| row.get::<_, String>(1))?;
-    let column_names = columns.collect::<rusqlite::Result<Vec<_>>>()?;
-
-    if column_names.is_empty() {
-        return Ok(false);
-    }
-
-    Ok(column_names
-        .iter()
-        .any(|column| column == "host_token_hash"))
 }
 
 #[cfg(test)]

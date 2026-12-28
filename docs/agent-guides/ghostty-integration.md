@@ -130,13 +130,13 @@ Ghostty creates three threads per surface:
 
 ## Config
 
-iOS settings are injected via fake CLI args before `ghostty_init`. Config values set through `AgenTTYGhosttyConfig.iOSInitialization` (theme, cursor style, padding). Font size uses `UserDefaults` key `terminalFontSize` with `0.1pt` step quantization (4-24pt range).
+iOS settings are injected via fake CLI args before `ghostty_init`. `AgenTTYGhosttyConfig.settings(theme:)` lists the values (theme, cursor style, padding). Font size uses `UserDefaults` key `terminalFontSize` with `0.1pt` step quantization (4-24pt range).
 
 Load in-memory config/theme text with `ghostty_config_load_string(config, bytes, length)`. Reading config uses `ghostty_config_get(config, &color, "background", 10)` — pass the appropriate output pointer type. Font-size `0` means "use default" (13pt).
 
 ## Theme Resolution
 
-After config finalize, `GhosttyRuntime.applyResolvedIOSThemeColors` reads named colors and 256-entry palette via `ghostty_config_get`, reads the bundled theme file for extra named colors, synthesizes missing semantic colors, and pushes the result into `AppTheme`. All keyboard and chrome styling derives from this resolved theme.
+After config finalize, `GhosttyRuntime.resolvedTheme(from:)` reads the named colors and the first 16 palette entries via `ghostty_config_get`, and `AppTheme` derives the semantic colors from them. Theme files are read directly only for the swatches in the theme sheet. All keyboard and chrome styling derives from this resolved theme.
 
 Falls back to `GhosttyResolvedTheme.fallback` (dark colors) if background/foreground cannot be resolved.
 
@@ -187,7 +187,6 @@ find Vendor/GhosttyKit.xcframework -name module.modulemap -print0 | xargs -0 rg 
 
 ## Debugging
 
-- Env-gated diagnostics: `GHOSTTY_LOG=true`, `AGENTTY_VERBOSE_LOGGING=1`.
-- Native API probing: `AGENTTY_NATIVE_PROBE_MODE=1` logs Ghostty API discovery at startup.
+- Env-gated diagnostics: `GHOSTTY_LOG=true`.
 - Verify Ghostty C API semantics in upstream headers before changing behavior — do not infer from function names.
 - `ghostty_surface_mouse_button` returns whether the event was consumed by mouse reporting, not dispatch success.

@@ -20,10 +20,10 @@ use agentty_backend::dictation::{
     SpeechUpstream, SpeechUpstreamUnavailable,
 };
 use agentty_backend::error::PushSendError;
-use agentty_backend::models::{AnalyticsEventType, MAIN_BUNDLE_ID, PushEnvironment, PushType};
+use agentty_backend::models::{AnalyticsIngestRequest, MAIN_BUNDLE_ID, PushEnvironment, PushType};
 use agentty_backend::relay_broker::RelayBroker;
 use agentty_backend::relay_tokens::RelayTokenManager;
-use agentty_backend::storage::{AnalyticsDeviceContextRecord, AnalyticsEventRecord, Database};
+use agentty_backend::storage::Database;
 
 const MIXED_CASE_DEVICE_ID_UPPER: &str = "33D01743-A5F8-443B-A180-B5918096398C";
 const MIXED_CASE_DEVICE_ID_LOWER: &str = "33d01743-a5f8-443b-a180-b5918096398c";
@@ -2792,9 +2792,10 @@ async fn reopening_database_prunes_expired_pairing_with_unconsumed_bootstrap() {
     let path = temporary_database_path();
     let database = Database::open(path.to_path_buf()).await.unwrap();
     database
-        .ensure_device_identity(
+        .save_device(
             "device".to_owned(),
             "secret".to_owned(),
+            None,
             MAIN_BUNDLE_ID.to_owned(),
             PushEnvironment::Production,
         )
@@ -2861,9 +2862,10 @@ async fn reopening_database_normalizes_legacy_device_ids_across_tables() {
 
     assert!(
         database
-            .ensure_device_identity(
+            .save_device(
                 MIXED_CASE_DEVICE_ID_LOWER.to_owned(),
                 "secret-uuid".to_owned(),
+                None,
                 MAIN_BUNDLE_ID.to_owned(),
                 PushEnvironment::Production,
             )
@@ -2908,41 +2910,27 @@ async fn reopening_database_normalizes_legacy_device_ids_across_tables() {
         .unwrap();
     assert!(quota_result.is_ok());
 
+    let request: AnalyticsIngestRequest = serde_json::from_value(analytics_ingest_body(
+        MIXED_CASE_DEVICE_ID_LOWER,
+        "secret-uuid",
+        "transaction-1",
+        serde_json::json!([{
+            "event_id": "event-legacy-migration",
+            "event_type": "ssh_session_completed",
+            "occurred_at_epoch_seconds": 1_715_000_020_i64,
+            "payload": {
+                "session_id": "ssh-session-legacy",
+                "host_key_hash": "host-hash-legacy",
+                "duration_seconds": 120,
+                "was_ready": true,
+                "disconnect_reason": "network_error"
+            }
+        }]),
+    ))
+    .unwrap();
+    let events = request.event_records().unwrap();
     database
-        .ingest_analytics_batch(
-            MIXED_CASE_DEVICE_ID_LOWER.to_owned(),
-            AnalyticsDeviceContextRecord {
-                system_version: None,
-                device_model_identifier: None,
-                device_family: None,
-                locale_identifier: None,
-                preferred_languages_json: None,
-            },
-            "user-hash-1".to_owned(),
-            1_715_000_000_i64,
-            MAIN_BUNDLE_ID.to_owned(),
-            "production".to_owned(),
-            "1.2.3".to_owned(),
-            "45".to_owned(),
-            "main".to_owned(),
-            "ios".to_owned(),
-            vec![AnalyticsEventRecord {
-                event_id: "event-legacy-migration".to_owned(),
-                event_type: AnalyticsEventType::SshSessionCompleted,
-                occurred_at_epoch_seconds: 1_715_000_020_i64,
-                payload_json: serde_json::json!({
-                    "session_id": "ssh-session-legacy",
-                    "host_key_hash": "host-hash-legacy",
-                    "duration_seconds": 120,
-                    "was_ready": true,
-                    "disconnect_reason": "network_error"
-                })
-                .to_string(),
-                access_state: None,
-                saved_host_count: None,
-                sensitive_context: None,
-            }],
-        )
+        .ingest_analytics_batch(request, events)
         .await
         .unwrap();
 
@@ -3109,9 +3097,10 @@ async fn reopening_database_rejects_case_colliding_dictation_rows() {
 
     assert!(
         database
-            .ensure_device_identity(
+            .save_device(
                 MIXED_CASE_DEVICE_ID_LOWER.to_owned(),
                 "secret-uuid".to_owned(),
+                None,
                 MAIN_BUNDLE_ID.to_owned(),
                 PushEnvironment::Production,
             )
@@ -3683,9 +3672,10 @@ async fn ledger_and_operator_budgets_survive_new_devices_and_restarts() {
     for device in ["device-a", "device-b"] {
         assert!(
             database
-                .ensure_device_identity(
+                .save_device(
                     device.to_owned(),
                     "secret".to_owned(),
+                    None,
                     MAIN_BUNDLE_ID.to_owned(),
                     PushEnvironment::Production
                 )
@@ -3793,9 +3783,10 @@ async fn host_identity_alone_cannot_replace_a_connector_but_host_possession_can(
     let database = Database::open(":memory:".into()).await.unwrap();
     for device in ["owner", "new-phone"] {
         database
-            .ensure_device_identity(
+            .save_device(
                 device.to_owned(),
                 "secret".to_owned(),
+                None,
                 MAIN_BUNDLE_ID.to_owned(),
                 PushEnvironment::Production,
             )
@@ -4066,9 +4057,10 @@ async fn daily_operator_spend_is_shared_and_not_refunded_with_the_personal_quota
 async fn strict_admission_allows_an_existing_legacy_device_to_present_its_store_proof() {
     let database = Database::open(":memory:".into()).await.unwrap();
     database
-        .ensure_device_identity(
+        .save_device(
             "old-device".to_owned(),
             "secret".to_owned(),
+            None,
             MAIN_BUNDLE_ID.to_owned(),
             PushEnvironment::Production,
         )

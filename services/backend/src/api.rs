@@ -27,22 +27,20 @@ use crate::dictation::{
 use crate::error::ApiError;
 use crate::logging::{log_value, option_display, token_tail};
 use crate::models::{
-    AnalyticsIngestRequest, BrokerSendResponse, ConnectorRegisterRequest,
+    AnalyticsIngestRequest, AnalyticsValidationError, BrokerSendResponse, ConnectorRegisterRequest,
     ConnectorRegisterResponse, ConnectorSessionTokenRequest, ConnectorSessionTokenResponse,
     DeviceIdentityEnsureRequest, DeviceRecord, DeviceRegistrationRequest,
     DictationTranscriptionRequest, DictationTranscriptionResponse, InternalAlertRequest,
     InternalLiveActivityRequest, InternalLocationRequest, InternalVoipRequest, MAIN_BUNDLE_ID,
-    NotifyRequest, PairingSessionClaimRequest, PairingSessionClaimResponse,
+    NonEmptyString, NotifyRequest, PairingSessionClaimRequest, PairingSessionClaimResponse,
     PairingSessionCompleteRequest, PairingSessionHostStatusRequest,
     PairingSessionHostStatusResponse, PairingSessionResponse, PairingSessionStatusRequest,
     PairingSessionStatusResponse, PushEnvironment, PushType, RelaySessionRequest,
-    SshRelaySessionCreateRequest, SshRelaySessionCreateResponse, ValidatedAnalyticsEvent,
-    normalize_pairing_code,
+    SshRelaySessionCreateRequest, SshRelaySessionCreateResponse, normalize_pairing_code,
 };
 use crate::relay_broker::{RelayBrokerError, relay_peer_channel};
 use crate::relay_tokens::RelayTokenKind;
 use crate::storage::{
-    AnalyticsDeviceContextRecord, AnalyticsEventRecord, AnalyticsIngestFailureRecord,
     AnalyticsIssueCandidate, CompletePairingSessionResult, HostPairingSessionLookupResult,
     current_epoch_seconds,
 };
@@ -141,100 +139,63 @@ async fn ensure_device_identity(
     State(state): State<AppState>,
     Json(request): Json<DeviceIdentityEnsureRequest>,
 ) -> Result<StatusCode, ApiError> {
-    if request.device_id.as_str().len() > 128 || request.device_secret.as_str().len() > 256 {
-        return Err(ApiError::bad_request(
-            "Device credentials exceed supported bounds.",
-        ));
-    }
-    request
-        .validate_bundle_environment()
-        .map_err(|_| ApiError::bad_request("Unsupported bundle/environment pair."))?;
-
-    let admission = registration_admission(
-        &state,
-        request.device_id.as_str(),
-        request.device_secret.as_str(),
-        request
-            .signed_app_transaction
-            .as_ref()
-            .map(|value| value.as_str()),
-    )
-    .await?;
-    let ensured = state
-        .database
-        .ensure_device_identity(
-            request.device_id.as_str().to_owned(),
-            request.device_secret.as_str().to_owned(),
-            request.bundle_id.as_str().to_owned(),
-            request.push_environment,
-        )
-        .await?;
-
-    if !ensured {
-        tracing::warn!(
-            "agentty_backend device_ensure_rejected device_id={}",
-            log_value(request.device_id.as_str()),
-        );
-        return Err(ApiError::unauthorized("Invalid device credentials."));
-    }
-
-    if let Some(identity) = admission {
-        state
-            .database
-            .admit_verified_device(request.device_id.as_str().to_owned(), identity)
-            .await?;
-    }
-    tracing::info!(
-        "agentty_backend device_ensure_ready device_id={} bundle_id={} env={}",
-        log_value(request.device_id.as_str()),
-        request.bundle_id,
-        request.push_environment.as_str(),
-    );
-
-    Ok(StatusCode::NO_CONTENT)
+    save_device(&state, request, None).await
 }
 
 async fn register_device(
     State(state): State<AppState>,
     Json(request): Json<DeviceRegistrationRequest>,
 ) -> Result<StatusCode, ApiError> {
+    if request.apns_token.as_str().len() > 512 {
+        return Err(ApiError::bad_request("Invalid push token length."));
+    }
+    let identity = DeviceIdentityEnsureRequest {
+        device_id: request.device_id,
+        device_secret: request.device_secret,
+        bundle_id: request.bundle_id,
+        push_environment: request.push_environment,
+        signed_app_transaction: request.signed_app_transaction,
+    };
+    save_device(&state, identity, Some(request.apns_token.into_inner())).await
+}
+
+async fn save_device(
+    state: &AppState,
+    request: DeviceIdentityEnsureRequest,
+    apns_token: Option<String>,
+) -> Result<StatusCode, ApiError> {
     if request.device_id.as_str().len() > 128 || request.device_secret.as_str().len() > 256 {
         return Err(ApiError::bad_request(
             "Device credentials exceed supported bounds.",
         ));
-    }
-    if request.apns_token.as_str().len() > 512 {
-        return Err(ApiError::bad_request("Invalid push token length."));
     }
     request
         .validate_bundle_environment()
         .map_err(|_| ApiError::bad_request("Unsupported bundle/environment pair."))?;
 
     let admission = registration_admission(
-        &state,
+        state,
         request.device_id.as_str(),
         request.device_secret.as_str(),
-        request
-            .signed_app_transaction
-            .as_ref()
-            .map(|value| value.as_str()),
+        request.signed_app_transaction,
     )
     .await?;
-    let registered = state
+    let device_id = request.device_id.into_inner();
+    let apns_token_tail = option_display(apns_token.as_deref().map(token_tail));
+    let saved = state
         .database
-        .register_device(
-            request.device_id.as_str().to_owned(),
-            request.device_secret.as_str().to_owned(),
-            request.apns_token.as_str().to_owned(),
+        .save_device(
+            device_id.clone(),
+            request.device_secret.into_inner(),
+            apns_token,
             request.bundle_id.as_str().to_owned(),
             request.push_environment,
         )
         .await?;
-
-    if !registered {
+    if !saved {
         tracing::warn!(
-            "agentty_backend device_register_rejected device_id={}",
-            log_value(request.device_id.as_str()),
+            "agentty_backend device_save_rejected device_id={}",
+            log_value(&device_id),
         );
         return Err(ApiError::unauthorized("Invalid device credentials."));
     }
@@ -242,15 +203,15 @@ async fn register_device(
     if let Some(identity) = admission {
         state
             .database
-            .admit_verified_device(request.device_id.as_str().to_owned(), identity)
+            .admit_verified_device(device_id.clone(), identity)
             .await?;
     }
     tracing::info!(
-        "agentty_backend device_register device_id={} bundle_id={} env={} apns_token_tail={}",
-        log_value(request.device_id.as_str()),
+        "agentty_backend device_saved device_id={} bundle_id={} env={} apns_token_tail={}",
+        log_value(&device_id),
         request.bundle_id,
         request.push_environment.as_str(),
-        token_tail(request.apns_token.as_str()),
+        apns_token_tail,
     );
 
     Ok(StatusCode::NO_CONTENT)
@@ -338,20 +299,12 @@ async fn ingest_analytics_events(
     State(state): State<AppState>,
     Json(request): Json<AnalyticsIngestRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let Some(device) = state
-        .database
-        .device_for_credentials(
-            request.device_id.as_str().to_owned(),
-            request.device_secret.as_str().to_owned(),
-        )
-        .await?
-    else {
-        tracing::warn!(
-            "agentty_backend analytics_auth_rejected device_id={}",
-            log_value(request.device_id.as_str()),
-        );
-        return Err(ApiError::unauthorized("Invalid device credentials."));
-    };
+    let device = authenticate_device_credentials(
+        &state,
+        request.device_id.as_str(),
+        request.device_secret.as_str(),
+    )
+    .await?;
 
     if device.bundle_id != MAIN_BUNDLE_ID || device.push_environment != PushEnvironment::Production
     {
@@ -367,126 +320,16 @@ async fn ingest_analytics_events(
     }
 
     authorize_device(&state, &device.device_id).await?;
-    let raw_device_id = request.device_id.as_str().to_owned();
-    let request_event_diagnostics = request
-        .events
-        .iter()
-        .take(10)
-        .map(|event| format!("{}:{}", event.event_type.as_str(), event.event_id.as_str()))
-        .collect::<Vec<_>>()
-        .join(",");
-    let raw_user_key_hash = Some(hash_text(request.app_transaction_id.as_str()));
-    let raw_bundle_id = Some(request.bundle_id.as_str().to_owned());
-    let raw_app_transaction_environment =
-        Some(request.app_transaction_environment.as_str().to_owned());
-    let raw_app_version = Some(request.app_version.as_str().to_owned());
-    let raw_build_number = Some(request.build_number.as_str().to_owned());
-    let raw_flavor = Some(request.flavor.as_str().to_owned());
-    let raw_platform = Some(request.platform.as_str().to_owned());
-    let raw_event_count = i64::try_from(request.events.len()).unwrap_or(i64::MAX);
-    let validation_diagnostic_source = request.clone();
-    let request = match request.validate() {
-        Ok(request) => request,
-        Err(error) => {
-            let validation_diagnostic = validation_diagnostic_source.validation_diagnostic(&error);
-            let failure_record = AnalyticsIngestFailureRecord {
-                device_id: raw_device_id.clone(),
-                user_key_hash: raw_user_key_hash,
-                bundle_id: raw_bundle_id,
-                app_transaction_environment: raw_app_transaction_environment,
-                app_version: raw_app_version,
-                build_number: raw_build_number,
-                flavor: raw_flavor,
-                platform: raw_platform,
-                error: error.to_string(),
-                event_count: raw_event_count,
-                event_diagnostics: request_event_diagnostics.clone(),
-                failed_event_id: validation_diagnostic.failed_event_id.clone(),
-                failed_event_type: validation_diagnostic.failed_event_type.clone(),
-                validation_field: validation_diagnostic.validation_field.clone(),
-                validation_rule: validation_diagnostic.validation_rule.clone(),
-                payload_version: validation_diagnostic.payload_version,
-                redacted_payload_shape_json: validation_diagnostic
-                    .redacted_payload_shape_json
-                    .clone(),
-            };
-
-            tracing::warn!(
-                "agentty_backend analytics_validation_failed device_id={} error={} events={} failed_event_id={} failed_event_type={} field={} rule={}",
-                log_value(&raw_device_id),
-                log_value(&error.to_string()),
-                log_value(&request_event_diagnostics),
-                log_value(
-                    validation_diagnostic
-                        .failed_event_id
-                        .as_deref()
-                        .unwrap_or("none")
-                ),
-                log_value(
-                    validation_diagnostic
-                        .failed_event_type
-                        .as_deref()
-                        .unwrap_or("none")
-                ),
-                log_value(
-                    validation_diagnostic
-                        .validation_field
-                        .as_deref()
-                        .unwrap_or("none")
-                ),
-                log_value(
-                    validation_diagnostic
-                        .validation_rule
-                        .as_deref()
-                        .unwrap_or("none")
-                ),
-            );
-
-            if let Err(record_error) = state
-                .database
-                .record_analytics_ingest_failure(failure_record)
-                .await
-            {
-                tracing::error!(
-                    "agentty_backend analytics_validation_failure_record_failed device_id={} error={}",
-                    log_value(&raw_device_id),
-                    log_value(&record_error.to_string()),
-                );
-            }
-
-            return Err(ApiError::analytics_validation(
-                error.to_string(),
-                validation_diagnostic.failed_event_id,
-                validation_diagnostic.failed_event_type,
-                validation_diagnostic.validation_field,
-                validation_diagnostic.validation_rule,
-            ));
-        }
+    let events = match request.event_records() {
+        Ok(events) => events,
+        Err(error) => return Err(reject_analytics_batch(&state, request, error).await),
     };
 
     let user_key_hash = hash_text(request.app_transaction_id.as_str());
-    let event_count = request.events.len();
-    let events = request
-        .events
-        .into_iter()
-        .map(analytics_event_record)
-        .collect::<Result<Vec<_>, _>>()?;
-
+    let event_count = events.len();
     state
         .database
-        .ingest_analytics_batch(
-            device.device_id.clone(),
-            analytics_device_context_record(request.device_context.as_ref()),
-            user_key_hash.clone(),
-            request.original_purchase_date_epoch_seconds,
-            request.bundle_id.into_inner(),
-            request.app_transaction_environment.as_str().to_owned(),
-            request.app_version.into_inner(),
-            request.build_number.into_inner(),
-            request.flavor.as_str().to_owned(),
-            request.platform.as_str().to_owned(),
-            events,
-        )
+        .ingest_analytics_batch(request, events)
         .await?;
 
     if let Err(error) = process_analytics_alerts(&state, &device.device_id, &user_key_hash).await {
@@ -508,43 +351,47 @@ async fn ingest_analytics_events(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn analytics_device_context_record(
-    device_context: Option<&crate::models::AnalyticsDeviceContext>,
-) -> AnalyticsDeviceContextRecord {
-    AnalyticsDeviceContextRecord {
-        system_version: device_context.map(|value| value.system_version.as_str().to_owned()),
-        device_model_identifier: device_context
-            .map(|value| value.device_model_identifier.as_str().to_owned()),
-        device_family: device_context.map(|value| value.device_family.as_str().to_owned()),
-        locale_identifier: device_context.map(|value| value.locale_identifier.as_str().to_owned()),
-        preferred_languages_json: device_context.map(|value| {
-            serde_json::Value::Array(
-                value
-                    .preferred_languages
-                    .iter()
-                    .map(|language| serde_json::Value::String(language.as_str().to_owned()))
-                    .collect(),
-            )
-            .to_string()
-        }),
-    }
-}
+async fn reject_analytics_batch(
+    state: &AppState,
+    request: AnalyticsIngestRequest,
+    error: AnalyticsValidationError,
+) -> ApiError {
+    let diagnostic = request.validation_diagnostic(&error);
+    let device_id = request.device_id.as_str().to_owned();
+    let events = request
+        .events
+        .iter()
+        .take(10)
+        .map(|event| format!("{}:{}", event.event_type.as_str(), event.event_id.as_str()))
+        .collect::<Vec<_>>()
+        .join(",");
+    tracing::warn!(
+        "agentty_backend analytics_validation_failed device_id={} error={} events={} failed_event_id={} failed_event_type={} field={} rule={}",
+        log_value(&device_id),
+        log_value(&error.to_string()),
+        log_value(&events),
+        log_value(diagnostic.failed_event_id.as_deref().unwrap_or("none")),
+        diagnostic.failed_event_type.unwrap_or("none"),
+        diagnostic.validation_field.unwrap_or("none"),
+        diagnostic.validation_rule.unwrap_or("none"),
+    );
 
-fn analytics_event_record(
-    event: ValidatedAnalyticsEvent,
-) -> Result<AnalyticsEventRecord, ApiError> {
-    let saved_host_count = event.parsed_payload.saved_host_count();
-    let access_state = event.parsed_payload.access_state()?;
-    let stored_payload = event.parsed_payload.into_storage_payload()?;
-    Ok(AnalyticsEventRecord {
-        event_id: event.event_id.into_inner(),
-        event_type: event.event_type,
-        occurred_at_epoch_seconds: event.occurred_at_epoch_seconds,
-        payload_json: stored_payload.payload_json,
-        access_state,
-        saved_host_count,
-        sensitive_context: stored_payload.sensitive_context,
-    })
+    if let Err(record_error) = state
+        .database
+        .record_analytics_ingest_failure(request, error.to_string(), events, diagnostic.clone())
+        .await
+    {
+        tracing::error!(
+            "agentty_backend analytics_validation_failure_record_failed device_id={} error={}",
+            log_value(&device_id),
+            log_value(&record_error.to_string()),
+        );
+    }
+
+    ApiError::AnalyticsRejected {
+        detail: error.to_string(),
+        diagnostic,
+    }
 }
 
 async fn process_analytics_alerts(
@@ -614,7 +461,7 @@ async fn process_analytics_alerts(
         tracing::info!(
             "agentty_backend analytics_alert_sent user_key_hash_tail={} issue_kind={} signature_key_tail={}",
             token_tail(user_key_hash),
-            issue.issue_kind.as_str(),
+            issue.issue_kind,
             token_tail(&issue.signature_key),
         );
     }
@@ -648,7 +495,7 @@ fn analytics_alert_push_request(
             },
             "agentty.analytics": {
                 "signature_key": issue.signature_key,
-                "issue_kind": issue.issue_kind.as_str(),
+                "issue_kind": issue.issue_kind,
                 "issue_severity": issue.issue_severity.as_str(),
                 "user_key_hash_tail": token_tail(&issue.user_key_hash),
                 "occurrence_count": issue.occurrence_count,
@@ -1964,16 +1811,16 @@ async fn registration_admission(
     state: &AppState,
     device_id: &str,
     secret: &str,
-    signed: Option<&str>,
+    signed: Option<NonEmptyString>,
 ) -> Result<Option<String>, ApiError> {
+    let secret_hash = hash_text(secret);
     if let Some((stored_hash, _)) = state
         .database
         .device_admission(device_id.to_owned())
         .await?
+        && !secrets_match(&stored_hash, &secret_hash)
     {
-        if !secrets_match(&stored_hash, &hash_text(secret)) {
-            return Err(ApiError::unauthorized("Invalid device credentials."));
-        }
+        return Err(ApiError::unauthorized("Invalid device credentials."));
     }
     if let Some(signed) = signed {
         let app_id = state.admission.policy.app_apple_id;
@@ -1982,7 +1829,7 @@ async fn registration_admission(
                 "App Store admission is not configured.",
             ));
         }
-        let signed = signed.to_owned();
+        let signed = signed.into_inner();
         let app =
             tokio::task::spawn_blocking(move || crate::app_transaction::verify(&signed, app_id))
                 .await
@@ -1990,23 +1837,12 @@ async fn registration_admission(
                 .map_err(|_| ApiError::unauthorized("Invalid signed app transaction."))?;
         return Ok(Some(app.identity));
     }
-    let trusted = state
-        .admission
-        .policy
-        .trusts_device(device_id, &hash_text(secret));
-    if trusted {
-        if !state.admission.admit_device(device_id) {
-            return Err(ApiError::ResourceLimit {
-                code: "device_request_limit",
-                detail: "Device request limit reached. Please try again shortly.",
-            });
-        }
-        return Ok(None);
+    let limits = &state.admission.policy;
+    if limits.trusts_device(device_id, &secret_hash) {
+        admit_device_request(state, device_id)?;
+    } else if limits.require_verified_devices {
+        authorize_device(state, device_id).await?;
     }
-    if !state.admission.policy.require_verified_devices {
-        return Ok(None);
-    }
-    authorize_device(state, device_id).await?;
     Ok(None)
 }
 
@@ -2021,23 +1857,27 @@ async fn authorize_device(state: &AppState, device_id: &str) -> Result<(), ApiEr
             detail: "This relay requires a verified App Store installation or an operator-authorized device.",
         });
     };
-    let trusted = state
-        .admission
-        .policy
-        .trusts_device(device_id, &secret_hash);
-    if !trusted && identity.is_none() && state.admission.policy.require_verified_devices {
+    let limits = &state.admission.policy;
+    if limits.require_verified_devices
+        && identity.is_none()
+        && !limits.trusts_device(device_id, &secret_hash)
+    {
         return Err(ApiError::CodedForbidden {
             code: "verification_required",
             detail: "This relay requires a verified App Store installation or an operator-authorized device. Please update AgenTTY.",
         });
     }
-    if !state.admission.admit_device(device_id) {
-        return Err(ApiError::ResourceLimit {
-            code: "device_request_limit",
-            detail: "Device request limit reached. Please try again shortly.",
-        });
+    admit_device_request(state, device_id)
+}
+
+fn admit_device_request(state: &AppState, device_id: &str) -> Result<(), ApiError> {
+    if state.admission.admit_device(device_id) {
+        return Ok(());
     }
-    Ok(())
+    Err(ApiError::ResourceLimit {
+        code: "device_request_limit",
+        detail: "Device request limit reached. Please try again shortly.",
+    })
 }
 
 async fn authenticate_relay_token(
@@ -2073,21 +1913,18 @@ async fn authenticate_device_credentials(
     state: &AppState,
     device_id: &str,
     device_secret: &str,
-) -> Result<(), ApiError> {
-    let authenticated = state
+) -> Result<DeviceRecord, ApiError> {
+    let device = state
         .database
-        .authenticate_device_credentials(device_id.to_owned(), device_secret.to_owned())
+        .device_for_credentials(device_id.to_owned(), device_secret.to_owned())
         .await?;
-
-    if authenticated {
-        Ok(())
-    } else {
+    device.ok_or_else(|| {
         tracing::warn!(
             "agentty_backend device_auth_rejected device_id={}",
             log_value(device_id),
         );
-        Err(ApiError::unauthorized("Invalid device credentials."))
-    }
+        ApiError::unauthorized("Invalid device credentials.")
+    })
 }
 
 async fn issue_relay_session_for_request(

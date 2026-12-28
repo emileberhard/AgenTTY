@@ -560,8 +560,8 @@ enum AgenTTYHostRuntimeProvisioner {
             """
         }.joined(separator: "\n")
         let integrityCheck = runtimePayloadIntegrityCheckScript(
-            successCommand: "printf 'payload_integrity=ok\\n'",
-            failureCommand: "printf 'payload_integrity=invalid\\n'"
+            successCommand: "payload_intact=yes; printf 'payload_integrity=ok\\n'",
+            failureCommand: "payload_intact=no; printf 'payload_integrity=invalid\\n'"
         )
         let sessionNamePath = AgenTTYHostRuntime.tmuxSessionNameRemotePath
         let sessionNameLiteral = SSHClientSession.shellSingleQuoted(AgenTTYHostRuntime.tmuxSessionName)
@@ -638,10 +638,11 @@ enum AgenTTYHostRuntimeProvisioner {
     resolve_real() {
       command_name="$1"
       filtered_path=''
-      old_ifs="$IFS"
-      IFS=':'
-      for entry in $PATH; do
-        if [ "$entry" = "$AGENTTY_BIN" ]; then
+      remaining="$PATH:"
+      while [ -n "$remaining" ]; do
+        entry="${remaining%%:*}"
+        remaining="${remaining#*:}"
+        if [ "${entry%/}" = "$AGENTTY_BIN" ]; then
           continue
         fi
         if [ -z "$filtered_path" ]; then
@@ -650,7 +651,6 @@ enum AgenTTYHostRuntimeProvisioner {
           filtered_path="$filtered_path:$entry"
         fi
       done
-      IFS="$old_ifs"
 
       if [ -n "$filtered_path" ]; then
         PATH="$filtered_path" command -v "$command_name" || true
@@ -677,7 +677,7 @@ enum AgenTTYHostRuntimeProvisioner {
     if [ -z "$codex_path" ]; then
       rm -f "\(AgenTTYHostRuntime.codexWrapperRemotePath)" "\(AgenTTYHostRuntime.codexRealpathRemotePath)" \
         "\(AgenTTYHostRuntime.codexOriginalNotifyRemotePath)"
-    elif "\(AgenTTYHostRuntime.notifyBinaryRemotePath)" preserve-codex-notify >/dev/null 2>&1; then
+    elif [ "$payload_intact" = yes ] && "\(AgenTTYHostRuntime.notifyBinaryRemotePath)" preserve-codex-notify >/dev/null 2>&1; then
       printf 'codex_notify=preserved\\n'
     fi
     """

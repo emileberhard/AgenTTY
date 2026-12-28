@@ -3,6 +3,14 @@ import NIOCore
 import NIOPosix
 import NIOSSH
 
+private nonisolated func nestedError(in error: Error, where matches: (Error) -> Bool) -> Error? {
+    if matches(error) { return error }
+    for case let nested as Error in (error as NSError).userInfo.values {
+        if let match = nestedError(in: nested, where: matches) { return match }
+    }
+    return nil
+}
+
 nonisolated enum AgenTTYSSHTransportFailureClassifier {
     /// NIOSSH reports an unusable cipher/MAC/key-exchange cross-product as
     /// `keyExchangeNegotiationFailure`. Reconnecting cannot fix it, so it has to
@@ -49,19 +57,9 @@ nonisolated enum AgenTTYSSHTransportFailureClassifier {
     }
 
     private static func negotiationFailureError(in error: Error) -> NIOSSHError? {
-        if let sshError = error as? NIOSSHError, isAlgorithmNegotiationFailure(sshError.type) {
-            return sshError
-        }
-
-        let userInfo = (error as NSError).userInfo
-        for value in userInfo.values {
-            if let nestedError = value as? Error,
-               let sshError = negotiationFailureError(in: nestedError) {
-                return sshError
-            }
-        }
-
-        return nil
+        nestedError(in: error) {
+            ($0 as? NIOSSHError).map { isAlgorithmNegotiationFailure($0.type) } ?? false
+        } as? NIOSSHError
     }
 }
 
@@ -93,17 +91,6 @@ nonisolated extension AgenTTYSSHTransportFailureClassifier {
 }
 
 extension SSHClientSession {
-    nonisolated static func logPreview(of data: Data, maxBytes: Int = 80) -> String {
-        let limited = data.prefix(maxBytes)
-        let text = String(decoding: limited, as: UTF8.self)
-            .replacingOccurrences(of: "\r", with: "\\r")
-            .replacingOccurrences(of: "\n", with: "\\n")
-        if data.count > maxBytes {
-            return "\(text)…"
-        }
-        return text
-    }
-
     nonisolated struct TerminalPane: Sendable {
         static let lookup = "\(AgenTTYHostRuntime.tmuxWrapperShellLiteral) display-message -p -t '=\(AgenTTYConnection.tmuxSessionName):' '#{pane_id}:#{pane_pid}'"
         let id: Int
@@ -216,21 +203,11 @@ trap - 0 1 2 15
     nonisolated static func shellSingleQuoted(_ value: String) -> String {
         "'\(value.replacingOccurrences(of: "'", with: "'\"'\"'"))'"
     }
+
     nonisolated static func containsPermanentConnectFailure(_ error: Error) -> Bool {
-        if error is AgenTTYTrustedHostKeyValidationError ||
-            error is AgenTTYSSHAuthenticationError {
-            return true
-        }
-
-        let userInfo = (error as NSError).userInfo
-        for value in userInfo.values {
-            if let nestedError = value as? Error,
-               containsPermanentConnectFailure(nestedError) {
-                return true
-            }
-        }
-
-        return false
+        nestedError(in: error) {
+            $0 is AgenTTYTrustedHostKeyValidationError || $0 is AgenTTYSSHAuthenticationError
+        } != nil
     }
 
     nonisolated static func connectFailureOutcome(
@@ -398,18 +375,9 @@ trap - 0 1 2 15
         )
     }
 
-    nonisolated static func containsConnectTimeout(_ error: Error) -> Bool {
-        if let channelError = error as? ChannelError, case .connectTimeout = channelError {
-            return true
-        }
-
-        let userInfo = (error as NSError).userInfo
-        for value in userInfo.values {
-            if let nestedError = value as? Error, containsConnectTimeout(nestedError) {
-                return true
-            }
-        }
-
-        return false
+    nonisolated private static func containsConnectTimeout(_ error: Error) -> Bool {
+        nestedError(in: error) {
+            if case ChannelError.connectTimeout = $0 { true } else { false }
+        } != nil
     }
 }

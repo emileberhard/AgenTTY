@@ -45,14 +45,10 @@ nonisolated enum AgenTTYHostRuntime {
 
     static let bootstrapLaunchCommand: String = {
         let bootstrapCommand = #"exec "$HOME/.agentty/bin/agentty-bootstrap""#
-        return "exec /bin/sh -lc \(shellSingleQuoted(bootstrapCommand))"
+        return "exec /bin/sh -lc \(SSHClientSession.shellSingleQuoted(bootstrapCommand))"
     }()
 
     static func terminfoEntryRemotePath(relativePath: String) -> String {
         "\(terminfoRootRemotePath)/\(relativePath)"
-    }
-
-    private static func shellSingleQuoted(_ value: String) -> String {
-        "'\(value.replacingOccurrences(of: "'", with: "'\"'\"'"))'"
     }
 }

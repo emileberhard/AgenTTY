@@ -52,8 +52,8 @@ NIOSSH comes from AgenTTY's fork (`emileberhard/swift-nio-ssh`, branch `agentty-
 2. Uses `AgenTTYSSHAuthenticationDelegate` with either a host-selected private key or a temporary password bootstrap credential
 3. Uses `TOFUHostKeysDelegate` with per-host trust validation/persistence
 4. Starts the pre-shell provisioner only after `RootSSHDiagnosticsHandler` sees the fork's `UserAuthSuccessEvent`, so a rejected key or host key never runs host commands. If the host is in `.passwordBootstrap(...)`, the provisioner first installs the named key line into `~/.ssh/authorized_keys`, converts the saved host auth to `.key(...)`, and deletes the stored password credential
-5. Prepares the host runtime, then creates the shell child channel with `ShellChannelHandler` for PTY I/O
-6. Reports `SSHClientSession.Progress` (`signingIn` after TCP connects, `preparingHost` after auth, `startingTerminal` before the shell channel) through `progressHandler`; the reconnect screen shows it in its detail row
+5. Opens the shell child channel with `ShellChannelHandler` in parallel with runtime preparation. PTY startup waits for both
+6. Reports `SSHClientSession.Progress` (`signingIn` after TCP connects, `preparingHost` after auth, `startingTerminal` before PTY startup) through `progressHandler`; the reconnect screen shows it in its detail row
 7. Sends `PseudoTerminalRequest` (using latest known window size) then `ExecRequest` with the app-bundled tmux bootstrap script
 8. On success: calls `readyHandler()`, flushes any queued outbound data
 
@@ -76,7 +76,7 @@ The three app-side schemes live in `Common/SSH/Transport/`:
 
 ## Host Runtime and Tmux Bootstrap
 
-Before the shell channel opens, AgenTTY provisions a private host runtime under `~/.agentty/`:
+Before requesting a PTY, AgenTTY provisions a private host runtime under `~/.agentty/`:
 - `bin/` public wrappers (`tmux`, `agentty-bootstrap`, `agentty-shell`, `agentty-log`, `agentty-manifest`, `agentty-notify`, `claude`, `codex`)
 - `libexec/` private host-runtime binaries (`tmux`, `agentty-notify`)
 - `share/terminfo/` managed terminfo entries used by tmux attach and pane shells

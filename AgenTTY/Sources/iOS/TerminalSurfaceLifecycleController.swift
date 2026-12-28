@@ -36,10 +36,6 @@ final class TerminalSurfaceLifecycleController {
         applySurfaceVisibility(attached, reason: "didMoveToWindow")
     }
 
-    func setSurfaceFocus(_ focused: Bool, reason: String) {
-        applySurfaceFocus(focused, reason: reason)
-    }
-
     private func registerLifecycleObservers() {
         let center = NotificationCenter.default
         center.addObserver(
@@ -77,7 +73,7 @@ final class TerminalSurfaceLifecycleController {
         guard let host else { return }
         host.handleApplicationDidBecomeActive()
         let attached = host.isSurfaceAttachedToWindow
-        applySurfaceFocus(attached, reason: "didBecomeActive")
+        setSurfaceFocus(attached, reason: "didBecomeActive")
         if attached {
             host.sendSyntheticTerminalFocusRefresh(reason: .didBecomeActive)
         }
@@ -85,7 +81,7 @@ final class TerminalSurfaceLifecycleController {
 
     private func handleDeactivation(reason: String) {
         onWillDeactivate()
-        applySurfaceFocus(false, reason: reason)
+        setSurfaceFocus(false, reason: reason)
         applySurfaceVisibility(false, reason: reason)
     }
 
@@ -99,7 +95,7 @@ final class TerminalSurfaceLifecycleController {
         )
     }
 
-    private func applySurfaceFocus(_ focused: Bool, reason: String) {
+    func setSurfaceFocus(_ focused: Bool, reason: String) {
         guard let host, let surface = unsafe host.ghosttySurface else { return }
         if lastFocusedState == focused { return }
         lastFocusedState = focused

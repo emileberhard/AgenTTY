@@ -72,17 +72,6 @@ install-exp $device="":
 install-main $device="":
     scripts/iphone-iteration --flavor main --delivery direct --device "$device"
 
-# Record an Instruments diagnostics suite on a cabled device; see scripts/ios-perf-suite --help
-[group('phone')]
-[positional-arguments]
-perf-suite *args:
-    scripts/ios-perf-suite "$@"
-
-# Analyze a recorded diagnostics run again
-[group('phone')]
-perf-analyze $run_dir $process_name="AgenTTY_iOS_Dev":
-    scripts/ios-perf-analyze --run-dir "$run_dir" --process-name "$process_name"
-
 # Run the backend locally
 [group('backend')]
 run-backend:
