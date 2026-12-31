@@ -430,26 +430,39 @@ async fn internal_alert_accepts_authorized_caller() {
 }
 
 #[tokio::test]
-async fn internal_alert_rejects_disallowed_topic() {
-    let (app, _) = make_app(default_internal_clients()).await;
+async fn internal_alert_checks_the_exact_caller_topic() {
+    for (topic, expected) in [
+        ("emileberhard.PingBooks", StatusCode::FORBIDDEN),
+        (
+            "io.github.emileberhard.remotecoder-gpui.ios",
+            StatusCode::OK,
+        ),
+        ("io.github.emileberhard.remotecoder-gpui", StatusCode::OK),
+        (
+            "io.github.emileberhard.remotecoder-gpui.ios.voip",
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let (app, _) = make_app(default_internal_clients()).await;
 
-    let response = app
-        .oneshot(json_request(
-            "/v1/internal/alert",
-            serde_json::json!({
-                "topic": "emileberhard.PingBooks",
-                "push_environment": "production",
-                "device_token": "device-token-1",
-                "title": "RemoteCoder",
-                "body": "done",
-                "mutable_content": false
-            }),
-            Some("Bearer token-remotecoder".to_owned()),
-        ))
-        .await
-        .unwrap();
+        let response = app
+            .oneshot(json_request(
+                "/v1/internal/alert",
+                serde_json::json!({
+                    "topic": topic,
+                    "push_environment": "production",
+                    "device_token": "device-token-1",
+                    "title": "RemoteCoder",
+                    "body": "done",
+                    "mutable_content": false
+                }),
+                Some("Bearer token-remotecoder".to_owned()),
+            ))
+            .await
+            .unwrap();
 
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(response.status(), expected, "{topic}");
+    }
 }
 
 #[tokio::test]
@@ -667,6 +680,12 @@ async fn internal_voip_rejects_other_callers_topics_and_extra_payload() {
         (
             "token-pingbooks",
             "emileberhard.RemoteCoder",
+            false,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "token-remotecoder",
+            "io.github.emileberhard.remotecoder-gpui.ios",
             false,
             StatusCode::FORBIDDEN,
         ),

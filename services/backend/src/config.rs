@@ -162,7 +162,6 @@ pub struct InternalCallerSpec {
     pub legacy_env_key: Option<&'static str>,
     pub name: &'static str,
     pub allowed_push_types: &'static [PushType],
-    pub allowed_topics: &'static [&'static str],
 }
 
 impl InternalCaller {
@@ -182,14 +181,12 @@ impl InternalCaller {
                     PushType::Location,
                     PushType::Voip,
                 ],
-                allowed_topics: &["emileberhard.RemoteCoder"],
             },
             Self::PingBooks => InternalCallerSpec {
                 env_key: "AGENTTY_BACKEND_PINGBOOKS_TOKEN",
                 legacy_env_key: Some("AGENTTY_NOTIFY_RELAY_PINGBOOKS_TOKEN"),
                 name: "pingbooks",
                 allowed_push_types: &[PushType::Alert],
-                allowed_topics: &["emileberhard.PingBooks"],
             },
         }
     }
@@ -202,8 +199,19 @@ impl InternalCaller {
         self.spec().allowed_push_types.contains(&push_type)
     }
 
-    pub fn allows_topic(self, topic: &str) -> bool {
-        self.spec().allowed_topics.contains(&topic)
+    pub fn allows_topic(self, push_type: PushType, topic: &str) -> bool {
+        match self {
+            Self::RemoteCoder => {
+                topic == "emileberhard.RemoteCoder"
+                    || (push_type == PushType::Alert
+                        && matches!(
+                            topic,
+                            "io.github.emileberhard.remotecoder-gpui.ios"
+                                | "io.github.emileberhard.remotecoder-gpui"
+                        ))
+            }
+            Self::PingBooks => topic == "emileberhard.PingBooks",
+        }
     }
 }
 

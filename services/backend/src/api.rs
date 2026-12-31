@@ -1788,7 +1788,7 @@ fn authorize_internal_push(
             "Caller not allowed to send this push type.",
         ));
     }
-    if !caller.allows_topic(topic) {
+    if !caller.allows_topic(push_type, topic) {
         tracing::warn!(
             "agentty_backend internal_auth_rejected caller={} push_type={} topic={} reason=disallowed_topic",
             caller.as_str(),
