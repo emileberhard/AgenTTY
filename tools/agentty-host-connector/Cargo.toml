@@ -9,7 +9,7 @@ description = "Persistent AgenTTY SSH relay connector."
 [dependencies]
 anyhow = "1.0.104"
 futures-util = "0.3.34"
-reqwest = { version = "0.12.28", default-features = false, features = ["http2", "json", "rustls-tls-native-roots"] }
+reqwest = { version = "0.13.6", default-features = false, features = ["http2", "json", "rustls"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "time"] }
