@@ -494,9 +494,12 @@ async fn internal_live_activity_requires_allowed_push_type() {
 async fn internal_live_activity_derives_topic_and_returns_json() {
     let (app, sender) = make_app(default_internal_clients()).await;
 
-    for (event, timestamp, count) in [("update", 10, 1), ("end", 30, 0)] {
+    for (bundle, event, timestamp, count) in [
+        ("emileberhard.RemoteCoder", "update", 10, 1),
+        ("io.github.emileberhard.remotecoder-gpui.ios", "end", 30, 0),
+    ] {
         let mut request = serde_json::json!({
-            "bundle_id": "emileberhard.RemoteCoder",
+            "bundle_id": bundle,
             "push_environment": "production",
             "device_token": "device-token-1",
             "event": event,
@@ -536,10 +539,7 @@ async fn internal_live_activity_derives_topic_and_returns_json() {
         assert_eq!(response.status(), StatusCode::OK);
         let body = response_json(response).await;
         assert_eq!(body["push_type"], "liveactivity");
-        assert_eq!(
-            body["topic"],
-            "emileberhard.RemoteCoder.push-type.liveactivity"
-        );
+        assert_eq!(body["topic"], format!("{bundle}.push-type.liveactivity"));
 
         let calls = sender.calls.lock().unwrap();
         let push = calls.last().unwrap();
@@ -643,7 +643,7 @@ async fn exhausted_public_budget_rejects_speech_but_delivers_authorized_voip() {
         .oneshot(json_request(
             "/v1/internal/voip",
             serde_json::json!({
-                "bundle_id": "emileberhard.RemoteCoder",
+                "bundle_id": "io.github.emileberhard.remotecoder-gpui.ios",
                 "push_environment": "development",
                 "device_token": "voip-token",
                 "call_id": "a8d0fd55-f9dc-48a2-8874-f49c08d728e1",
@@ -658,7 +658,10 @@ async fn exhausted_public_budget_rejects_speech_but_delivers_authorized_voip() {
     let calls = sender.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].push_type, PushType::Voip);
-    assert_eq!(calls[0].topic, "emileberhard.RemoteCoder.voip");
+    assert_eq!(
+        calls[0].topic,
+        "io.github.emileberhard.remotecoder-gpui.ios.voip"
+    );
     assert_eq!(calls[0].expiration, Some(0));
     assert_eq!(calls[0].collapse_id, None);
     assert_eq!(
@@ -685,7 +688,7 @@ async fn internal_voip_rejects_other_callers_topics_and_extra_payload() {
         ),
         (
             "token-remotecoder",
-            "io.github.emileberhard.remotecoder-gpui.ios",
+            "io.github.emileberhard.remotecoder-gpui",
             false,
             StatusCode::FORBIDDEN,
         ),

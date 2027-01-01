@@ -203,12 +203,10 @@ impl InternalCaller {
         match self {
             Self::RemoteCoder => {
                 topic == "emileberhard.RemoteCoder"
-                    || (push_type == PushType::Alert
-                        && matches!(
-                            topic,
-                            "io.github.emileberhard.remotecoder-gpui.ios"
-                                | "io.github.emileberhard.remotecoder-gpui"
-                        ))
+                    || (topic == "io.github.emileberhard.remotecoder-gpui.ios"
+                        && push_type != PushType::Location)
+                    || (topic == "io.github.emileberhard.remotecoder-gpui"
+                        && push_type == PushType::Alert)
             }
             Self::PingBooks => topic == "emileberhard.PingBooks",
         }
