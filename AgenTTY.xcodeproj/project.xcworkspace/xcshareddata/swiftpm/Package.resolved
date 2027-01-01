@@ -60,7 +60,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/emileberhard/swift-nio-ssh.git",
       "state" : {
-        "revision" : "3e335566feb029e5013f2098b57d3d499e38223a"
+        "revision" : "468375193d0d1d669814d1547802147616b76d19"
       }
     },
     {

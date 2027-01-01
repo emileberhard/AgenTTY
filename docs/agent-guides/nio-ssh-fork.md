@@ -35,6 +35,7 @@ before publication, and upstream 0.15.5 was merged later. Published revisions ar
 | `70ea92e` | New protocol requirement `decryptFirstBlock(_:sequenceNumber:)` with a defaulting extension | Upstream ships no cipher that encrypts the length field independently, so no upstream conformer needs the number. |
 | `e9f48ee` | Defaulted (nil-algorithm) offers sign the algorithm name that goes on the wire | Upstream has no RSA keys, so upstream's `nil` path cannot diverge; here a defaulted RSA offer signed a payload naming `ssh-rsa` while the wire carried `rsa-sha2-512`, which real servers reject. AgenTTY itself always passes an explicit algorithm per ladder rung. |
 | `c0abff8` | `mlkem768x25519-sha256` post-quantum key exchange, preferred over the elliptic-curve methods | Upstream pull request [#235](https://github.com/apple/swift-nio-ssh/pull/235), adapted to this fork's host-key binding and key expansion. Drop it when upstream releases that change. |
+| `867dff6` | Channel messages wait while a server renews its keys instead of being refused, which lost typed input and could stop a download | Upstream pull request [#253](https://github.com/apple/swift-nio-ssh/pull/253), unchanged. Drop it when upstream releases a fix. |
 
 Two deliberate divergences worth knowing before you "fix" them:
 
