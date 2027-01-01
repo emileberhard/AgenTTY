@@ -2,7 +2,7 @@
 
 Ghostty-based SSH terminal for iPhone and iPad, iOS 26+. Read
 [docs/architecture.md](docs/architecture.md), its goals, decisions and what is
-expensive to change, before changing a boundary. `CLAUDE.md` links to this file.
+expensive to change, before changing a boundary.
 
 ## Ownership
 
