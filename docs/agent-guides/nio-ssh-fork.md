@@ -10,7 +10,7 @@ Upstream `swift-nio-ssh` supports Ed25519 and ECDSA only, and it reports every u
 
 - **Repo:** `https://github.com/emileberhard/swift-nio-ssh.git`
 - **Branch:** `agentty-nio-ssh` (the default branch; upstream history is preserved)
-- **Base:** `3ec281496f28a3b6581afd946b759e2642f5cd8d`, upstream tag `0.15.0`
+- **Base:** `e5c5ca7f3a57d8a5361e8c773c9ef98d8db3ca7e`, upstream tag `0.15.5`
 - **Pinned by revision** in `AgenTTY.xcodeproj`, recorded in its `Package.resolved`
 
 Pinning by revision rather than branch is deliberate: `Package.resolved` is the canonical lock for local builds and releases, and a moving branch would let an unreviewed fork commit into a TestFlight archive.
@@ -20,7 +20,7 @@ Pinning by revision rather than branch is deliberate: `Package.resolved` is the 
 ## The delta
 
 The original ten-commit compatibility series was rebased mechanically onto 0.15.0
-before publication. Published revisions are immutable. `FORK.md` in the fork repo is the authoritative per-commit rationale — read it before changing any of this. Summary:
+before publication, and upstream 0.15.5 was merged later. Published revisions are immutable. `FORK.md` in the fork repo is the authoritative per-commit rationale — read it before changing any of this. Summary:
 
 | Commit | Change | Why it can't be upstreamed as-is |
 |--------|--------|----------------------------------|
@@ -34,6 +34,7 @@ before publication. Published revisions are immutable. `FORK.md` in the fork rep
 | `3c2414e` | `FORK.md` + a single macOS `ci.yml` replacing upstream's reusable swift-nio workflows | Fork housekeeping. |
 | `70ea92e` | New protocol requirement `decryptFirstBlock(_:sequenceNumber:)` with a defaulting extension | Upstream ships no cipher that encrypts the length field independently, so no upstream conformer needs the number. |
 | `e9f48ee` | Defaulted (nil-algorithm) offers sign the algorithm name that goes on the wire | Upstream has no RSA keys, so upstream's `nil` path cannot diverge; here a defaulted RSA offer signed a payload naming `ssh-rsa` while the wire carried `rsa-sha2-512`, which real servers reject. AgenTTY itself always passes an explicit algorithm per ladder rung. |
+| `c0abff8` | `mlkem768x25519-sha256` post-quantum key exchange, preferred over the elliptic-curve methods | Upstream pull request [#235](https://github.com/apple/swift-nio-ssh/pull/235), adapted to this fork's host-key binding and key expansion. Drop it when upstream releases that change. |
 
 Two deliberate divergences worth knowing before you "fix" them:
 
@@ -50,6 +51,7 @@ Changing or losing any of these breaks the app build, so they are the contract t
 - `NIOSSHUserAuthenticationOffer.Offer.PrivateKey.init(privateKey:signatureAlgorithm:)` — how the ladder picks a rung. `nil` reproduces upstream's bytes exactly.
 - `NIOSSHError.negotiationFailure: NegotiationFailure?` with `Component` (`keyExchange`, `hostKey`, `encryption`, `mac`, `transportProtection`, `asymmetricNegotiation`) — read by `AgenTTYSSHTransportFailureClassifier`, which collapses the six components onto four.
 - `NIOSSHTransportProtection.decryptFirstBlock(_:sequenceNumber:)` — implemented by `ChaCha20Poly1305TransportProtection`. The default implementation forwards to `decryptFirstBlock(_:)`, so the AES-CTR schemes are unaffected.
+- `mlkem768x25519-sha256` — not an API, but without it every session falls back to an elliptic-curve exchange that can be recorded now and decrypted later. iOS 26 and later provide the ML-KEM primitive.
 - RFC 4253 §7.2 key expansion — not an API, but `ChaCha20Poly1305TransportProtection` silently gets a 32-byte key instead of 64 without it.
 
 ## Working on the fork
@@ -65,12 +67,13 @@ On each upstream `swift-nio-ssh` release, re-check whether RSA support has lande
 
 ## Security baseline and dependency compatibility
 
-The 0.15.0 base includes the upstream 0.14.1 fix for
+The 0.15.5 base stops a hostile server from crashing the app through the packet length
+or filling memory after a protocol error. It also includes the upstream 0.14.1 fix for
 [GHSA-998x-vgvp-xwpc](https://github.com/apple/swift-nio-ssh/security/advisories/GHSA-998x-vgvp-xwpc),
 an unauthenticated out-of-bounds stack write from an oversized ECDSA signature.
 The recovered 0.12.0 fork was affected. Keep this fix when maintaining the delta.
 
-AgenTTY pins swift-nio 2.104.0, above the 2.100.0 fixes for
+AgenTTY pins swift-nio 2.105.3, above the 2.100.0 fixes for
 GHSA-rj37-6j9x-74q6, GHSA-r3rc-9hpw-54v9 and GHSA-cq87-8r7h-962v.
 The swift-crypto 4.5.2 pin fixes
 [GHSA-8q93-f6xh-4f6f](https://github.com/apple/swift-crypto/security/advisories/GHSA-8q93-f6xh-4f6f),

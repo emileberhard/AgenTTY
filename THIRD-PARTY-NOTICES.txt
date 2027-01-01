@@ -1621,7 +1621,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
 ==============================================================================
-Swift: swift-nio-ssh @ ee3fd9f859d446c4f35ff768d9d79da864ae5e97
+Swift: swift-nio-ssh @ 3e335566feb029e5013f2098b57d3d499e38223a
 Source: https://github.com/emileberhard/swift-nio-ssh.git
 ==============================================================================
 

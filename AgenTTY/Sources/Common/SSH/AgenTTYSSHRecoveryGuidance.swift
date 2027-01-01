@@ -349,7 +349,7 @@ nonisolated enum AgenTTYSSHRecoveryGuidance {
         case .keyExchange:
             return AgenTTYSSHRecoveryDescription(
                 title: "No Shared Key Exchange Method",
-                message: "AgenTTY and this host could not agree on a key exchange method. AgenTTY supports curve25519-sha256 and ecdh-sha2-nistp256/384/521.\(offeredSuffix)",
+                message: "AgenTTY and this host could not agree on a key exchange method. AgenTTY supports mlkem768x25519-sha256, curve25519-sha256, and ecdh-sha2-nistp256/384/521.\(offeredSuffix)",
                 suggestions: [
                     AgenTTYSSHRecoverySuggestion(
                         icon: "arrow.triangle.2.circlepath",

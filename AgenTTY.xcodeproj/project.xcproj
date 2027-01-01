@@ -33,7 +33,7 @@
       "kind": "remote",
       "repository": "https://github.com/emileberhard/swift-nio-ssh.git",
       "version": {
-        "revision": "ee3fd9f859d446c4f35ff768d9d79da864ae5e97",
+        "revision": "3e335566feb029e5013f2098b57d3d499e38223a",
       },
     }, {
       "kind": "local",
