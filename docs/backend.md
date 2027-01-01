@@ -84,7 +84,10 @@ existing rejection, because installed apps map them.
 
 Internal companion-client endpoints accept only RemoteCoder and PingBooks, using env-configured bearer tokens.
 `/v1/internal/alert`, `live-activity`, `location` and `voip` each send one push
-type to the topics that caller may use.
+type to the topics that caller may use. RemoteCoder can also send plain alerts
+to `io.github.emileberhard.remotecoder-gpui.ios` and
+`io.github.emileberhard.remotecoder-gpui`. Neither topic permits the other
+push types.
 
 The live activity endpoint accepts an optional numeric `priority` (5 or 10,
 default 10) for the APNs header and an optional `relevance_score` (0–255)
